@@ -2,8 +2,6 @@
 Description=Rust and ffmpeg based playout solution
 Wants=network-online.target
 After=network-online.target remote-fs.target
-# A 24/7 playout must come back after any number of crashes. Without this,
-# systemd gives up for good once the default start limit is reached.
 StartLimitIntervalSec=0
 
 [Service]
