@@ -4,6 +4,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use jiff::SignedDuration;
@@ -20,13 +21,21 @@ use crate::{
             modified_time, probe_media, time_in_seconds, utc_offset_change,
         },
     },
-    utils::{config::PlayoutConfig, time_machine::time_now},
+    utils::{
+        config::PlayoutConfig,
+        playlist::{
+            archived_infinite_playlist, infinite_broadcast_date, infinite_loop_start,
+            stored_playlist,
+        },
+        time_machine::time_now,
+    },
 };
 
 const NEXT_START_THRESHOLD: f64 = 1.5;
 const IS_CLOSE_THRESHOLD: f64 = 2.0;
 const CLIP_DURATION_ADJUSTMENT_THRESHOLD: f64 = 0.5;
 const LAST_CLIP_EXTENSION_LIMIT: f64 = 5.0;
+const INFINITE_ARCHIVE_SCAN_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq)]
 enum LastClipEnd {
@@ -106,6 +115,7 @@ pub struct CurrentProgram {
     last_json_path: Option<String>,
     last_node_ad: bool,
     end_padding: bool,
+    infinite_archive_scan: Option<(String, Instant)>,
 }
 
 /// Prepare a playlist iterator.
@@ -113,12 +123,16 @@ impl CurrentProgram {
     pub async fn new(manager: ChannelManager) -> Self {
         let config = manager.config.read().await.clone();
         let is_alive = manager.is_alive.clone();
-        let date = get_date(
-            true,
-            config.playlist.start_sec.unwrap(),
-            true,
-            &config.channel.timezone,
-        );
+        let date = if config.playlist.infinit {
+            infinite_broadcast_date(&config)
+        } else {
+            get_date(
+                true,
+                config.playlist.start_sec.unwrap(),
+                true,
+                &config.channel.timezone,
+            )
+        };
 
         Self {
             channel_id: config.general.channel_id,
@@ -133,6 +147,7 @@ impl CurrentProgram {
             last_json_path: None,
             last_node_ad: false,
             end_padding: false,
+            infinite_archive_scan: None,
         }
     }
 
@@ -141,36 +156,89 @@ impl CurrentProgram {
     async fn load_or_update_playlist(&mut self) {
         let mut get_current = false;
         let mut reload = false;
+        let mut source = self.json_playlist.path.clone();
 
-        if let Some(path) = self.json_playlist.path.clone() {
-            if (Path::new(&path).is_file() || is_remote(&path))
-                && self.json_playlist.modified != modified_time(&path).await
+        let infinite_directory =
+            self.config.playlist.infinit && self.config.channel.playlists.is_dir();
+        if infinite_directory {
+            let today = infinite_broadcast_date(&self.config);
+            let first_lookup = self.infinite_archive_scan.is_none();
+            let today_path = stored_playlist(&self.config, &today).await;
+            let scan_due = self
+                .infinite_archive_scan
+                .as_ref()
+                .is_none_or(|(date, last)| {
+                    *date != today || last.elapsed() >= INFINITE_ARCHIVE_SCAN_INTERVAL
+                });
+            let selected = if let Some(path) = today_path {
+                self.infinite_archive_scan = Some((today.clone(), Instant::now()));
+                Some((today.clone(), path))
+            } else if scan_due
+                || (source.is_some() && stored_playlist(&self.config, &self.date).await.is_none())
+            {
+                let candidate = archived_infinite_playlist(&self.config, &today).await;
+                self.infinite_archive_scan = Some((today.clone(), Instant::now()));
+                candidate
+            } else {
+                source.as_ref().map(|path| (self.date.clone(), path.into()))
+            };
+            let (date, path) = selected.map_or((today, None), |(date, path)| {
+                (date, Some(path.to_string_lossy().into_owned()))
+            });
+
+            if first_lookup || path != source || self.date != date {
+                self.date = date;
+                source = path;
+                get_current = true;
+            }
+        }
+
+        if !get_current && let Some(path) = &source {
+            if (Path::new(path).is_file() || is_remote(path))
+                && self.json_playlist.modified != modified_time(path).await
             {
                 info!(channel = self.channel_id; "Reload playlist <span class=\"log-addr\">{path}</span>");
                 self.manager.list_init.store(true, Ordering::SeqCst);
                 get_current = true;
                 reload = true;
             }
-        } else {
+        } else if !infinite_directory && source.is_none() {
             get_current = true;
         }
 
         if get_current {
-            self.json_playlist = read_json(
-                &self.manager,
-                &mut self.config,
-                self.manager.current_list.clone(),
-                self.json_playlist.path.clone(),
-                self.is_alive.clone(),
-                self.date.clone(),
-            )
-            .await;
+            let date = if self.config.playlist.infinit
+                && !infinite_directory
+                && !is_remote(&self.config.channel.playlists.to_string_lossy())
+            {
+                infinite_broadcast_date(&self.config)
+            } else {
+                self.date.clone()
+            };
 
-            if !reload {
-                if let Some(file) = &self.json_playlist.path {
-                    info!(channel = self.channel_id; "Read playlist: <span class=\"log-addr\">{file}</span>");
-                }
+            self.json_playlist = if infinite_directory && source.is_none() {
+                JsonPlaylist::new(date, self.start_sec)
+            } else {
+                read_json(
+                    &self.manager,
+                    &mut self.config,
+                    self.manager.current_list.clone(),
+                    source,
+                    self.is_alive.clone(),
+                    date,
+                )
+                .await
+            };
 
+            if self.config.playlist.infinit {
+                self.manager.list_init.store(true, Ordering::SeqCst);
+            }
+
+            if !reload && let Some(file) = &self.json_playlist.path {
+                info!(channel = self.channel_id; "Read playlist: <span class=\"log-addr\">{file}</span>");
+            }
+
+            if !reload || self.config.playlist.infinit {
                 let new_date = self.json_playlist.date.clone();
 
                 let last_date_mismatch = {
@@ -203,6 +271,11 @@ impl CurrentProgram {
 
     // Check if day is past and it is time for a new playlist.
     async fn check_for_playlist(&mut self, seek: bool) -> bool {
+        if self.config.playlist.infinit {
+            self.load_or_update_playlist().await;
+            return false;
+        }
+
         let (delta, total_delta) = get_delta(
             &self.config,
             &time_in_seconds(&self.config.channel.timezone),
@@ -305,20 +378,30 @@ impl CurrentProgram {
     async fn last_next_ad(&mut self, node: &mut Media) {
         let index = self.manager.current_index.load(Ordering::SeqCst);
         let list = self.manager.current_list.lock().await;
-        let length = list.len();
-
-        if index + 1 < length && list[index + 1].ad {
+        if list
+            .iter()
+            .skip(index.saturating_add(1))
+            .find(|item| !item.skip)
+            .is_some_and(|item| item.ad)
+        {
             node.next_ad = true;
         }
 
-        if index > 0 && index < length && list[index - 1].ad {
+        if index < list.len()
+            && list
+                .iter()
+                .take(index)
+                .rev()
+                .find(|item| !item.skip)
+                .is_some_and(|item| item.ad)
+        {
             node.last_ad = true;
         }
     }
 
     // Get current time and when we are before start time,
     // we add full seconds of a day to it.
-    fn get_current_time(&mut self) -> f64 {
+    fn get_current_time(&self) -> f64 {
         let mut time_sec = time_in_seconds(&self.config.channel.timezone);
 
         if time_sec < self.start_sec {
@@ -330,9 +413,27 @@ impl CurrentProgram {
 
     // On init or reload we need to seek for the current clip.
     async fn get_current_clip(&mut self) {
+        if self.config.playlist.infinit {
+            let length = self.json_playlist.length.unwrap_or_default();
+            if length.is_finite() && length > 0.0 {
+                let now = time_now(&self.config.channel.timezone);
+                let phase = infinite_loop_start(&self.config, &self.json_playlist.date)
+                    .map(|start| now.timestamp().duration_since(start).as_secs_f64())
+                    .unwrap_or_else(|| self.get_current_time() - self.start_sec)
+                    .max(0.0)
+                    .rem_euclid(length);
+
+                self.set_loop_begin(self.get_current_time() - phase).await;
+            }
+        }
+
         let mut time_sec = self.get_current_time();
 
-        let time_shift = self.manager.channel.lock().await.time_shift;
+        let time_shift = if self.config.playlist.infinit {
+            0.0
+        } else {
+            self.manager.channel.lock().await.time_shift
+        };
 
         if time_shift != 0.0 {
             info!(
@@ -343,19 +444,13 @@ impl CurrentProgram {
             time_sec += time_shift;
         }
 
-        let playlist_len_opt = self.json_playlist.length;
-
-        if self.config.playlist.infinit
-            && let Some(playlist_len) = playlist_len_opt
-            && playlist_len < 86400.0
-            && time_sec > playlist_len + self.start_sec
-        {
-            self.recalculate_begin(true).await;
-        }
-
         let playlist = self.manager.current_list.lock().await;
 
         for (i, item) in playlist.iter().enumerate() {
+            if item.skip {
+                continue;
+            }
+
             let start = item
                 .begin
                 .unwrap_or(self.config.playlist.start_sec.unwrap_or_default());
@@ -390,8 +485,12 @@ impl CurrentProgram {
 
             trace!("Clip from init: {}", node_clone.source);
 
-            let elapsed = time_sec
-                - (node_clone.begin.unwrap() - self.manager.channel.lock().await.time_shift);
+            let shift = if self.config.playlist.infinit {
+                0.0
+            } else {
+                self.manager.channel.lock().await.time_shift
+            };
+            let elapsed = time_sec - (node_clone.begin.unwrap() - shift);
             apply_init_seek(&mut node_clone, elapsed);
 
             self.last_next_ad(&mut node_clone).await;
@@ -434,27 +533,8 @@ impl CurrentProgram {
         self.manager.current_index.fetch_add(1, Ordering::SeqCst);
     }
 
-    async fn recalculate_begin(&mut self, extend: bool) {
-        debug!(channel = self.channel_id; "Infinit playlist reaches end, recalculate clip begins. Extend: <span class=\"log-number\">{extend}</span>");
-
-        let mut time_sec = time_in_seconds(&self.config.channel.timezone);
-
-        if extend {
-            // Calculate the elapsed time since the playlist start
-            let elapsed_sec = if time_sec >= self.start_sec {
-                time_sec - self.start_sec
-            } else {
-                time_sec + 86400.0 - self.start_sec
-            };
-
-            // Time passed within the current playlist loop
-            let time_in_current_loop = elapsed_sec % self.json_playlist.length.unwrap();
-
-            // Adjust the start time so that the playlist starts at the correct point in time
-            time_sec -= time_in_current_loop;
-        }
-
-        self.json_playlist.start_sec = Some(time_sec);
+    async fn set_loop_begin(&mut self, begin: f64) {
+        self.json_playlist.start_sec = Some(begin);
         set_defaults(&self.config, &mut self.json_playlist);
         self.manager
             .current_list
@@ -589,11 +669,14 @@ impl CurrentProgram {
     }
 
     /// Generate the source CMD, or when clip not exist, get a dummy.
-    pub async fn gen_source(&mut self, mut node: Media, last_index: usize) {
+    async fn gen_source(&mut self, mut node: Media, last_index: usize) {
         let node_index = node.index.unwrap_or_default();
         let duration = node.out - node.seek;
 
-        if node.duration > 0.0 && duration < 1.0 {
+        // A scheduled Infinite slot may have less than a second left after a seek.
+        let resumed_infinite_slot = self.config.playlist.infinit && node.graphics_elapsed > 0.0;
+
+        if node.is_short_slot() && !resumed_infinite_slot {
             warn!(
                 channel = self.channel_id;
                 "Skip clip that is less then one second long (<span class=\"log-number\">{duration:.3}</span>)."
@@ -793,6 +876,39 @@ impl CurrentProgram {
         self.last_json_path.clone_from(&self.json_playlist.path);
         self.last_node_ad = self.current_node.last_ad;
 
+        if self.config.playlist.infinit {
+            let target = {
+                let control = self.manager.playback_control.lock().await;
+                let target = self.manager.navigation_target.lock().await.take();
+
+                // The previous clip may have finished before the engine could
+                // consume the interrupt. Do not carry it into the chosen clip.
+                if target.is_some() {
+                    control.take_navigation();
+                }
+
+                target
+            };
+
+            if let Some(index) = target {
+                let list = self.manager.current_list.lock().await;
+                let target = list.get(index).cloned();
+                let last_index = list.len().saturating_sub(1);
+                drop(list);
+
+                if let Some(mut node) =
+                    target.filter(|node| !node.skip && node.is_infinite_slot_playable())
+                {
+                    self.manager.current_index.store(index, Ordering::SeqCst);
+                    self.last_next_ad(&mut node).await;
+                    self.gen_source(node, last_index).await;
+                    self.manager.current_index.fetch_add(1, Ordering::SeqCst);
+
+                    return Some(self.current_node.clone());
+                }
+            }
+        }
+
         let now = time_in_seconds(&self.config.channel.timezone);
         let (_, remaining) = get_delta(&self.config, &now);
 
@@ -820,23 +936,37 @@ impl CurrentProgram {
         let list_init = self.manager.list_init.load(Ordering::SeqCst);
         self.check_for_playlist(list_init).await;
 
-        if list_init {
+        if list_init || self.manager.list_init.load(Ordering::SeqCst) {
             self.handle_playlist_init().await;
             return Some(self.current_node.clone());
         }
 
-        let index = self.manager.current_index.load(Ordering::SeqCst);
+        let current_index = self.manager.current_index.load(Ordering::SeqCst);
 
         let current_list = self.manager.current_list.lock().await;
         let length = current_list.len();
 
-        if index < length {
-            let mut node = current_list[index].clone();
+        let next = current_list
+            .iter()
+            .enumerate()
+            .skip(current_index)
+            .find(|(_, item)| !item.skip);
+
+        if let Some((index, node)) = next {
+            let mut node = node.clone();
             let is_last = index == length - 1;
             drop(current_list);
 
+            if index != current_index {
+                self.manager.current_index.store(index, Ordering::SeqCst);
+            }
+
             self.last_next_ad(&mut node).await;
-            self.timed_source(node, is_last, length - 1).await;
+            if self.config.playlist.infinit {
+                self.gen_source(node, length - 1).await;
+            } else {
+                self.timed_source(node, is_last, length - 1).await;
+            }
 
             self.manager.current_index.fetch_add(1, Ordering::SeqCst);
             return Some(self.current_node.clone());
@@ -857,21 +987,27 @@ impl CurrentProgram {
         }
 
         // Get first clip from next playlist
-        let mut first_node = {
-            let list = self.manager.current_list.lock().await;
-            list.first()?.clone()
-        };
-
         if self.config.playlist.infinit {
-            self.recalculate_begin(false).await;
+            self.set_loop_begin(self.get_current_time()).await;
         }
 
-        self.manager.current_index.store(0, Ordering::SeqCst);
+        let (first_index, mut first_node) = {
+            let list = self.manager.current_list.lock().await;
+            let (index, node) = list.iter().enumerate().find(|(_, item)| !item.skip)?;
+
+            (index, node.clone())
+        };
+
+        self.manager
+            .current_index
+            .store(first_index, Ordering::SeqCst);
         self.last_next_ad(&mut first_node).await;
         first_node.last_ad = self.last_node_ad;
 
         self.gen_source(first_node, 0).await;
-        self.manager.current_index.store(1, Ordering::SeqCst);
+        self.manager
+            .current_index
+            .store(first_index + 1, Ordering::SeqCst);
 
         Some(self.current_node.clone())
     }
@@ -950,6 +1086,320 @@ mod tests {
                 });
             });
         }
+    }
+
+    #[test]
+    fn infinite_playlist_caches_empty_archive_scans_but_detects_today_immediately() {
+        use super::{INFINITE_ARCHIVE_SCAN_INTERVAL, Instant};
+        use crate::{test_support::channel_manager, utils::time_machine::with_mock_time};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (manager, pool) = runtime.block_on(channel_manager());
+        let (root, storage) = runtime.block_on(async {
+            let mut config = manager.config.write().await;
+            config.channel.timezone = Some(jiff::tz::TimeZone::UTC);
+            config.general.skip_validation = true;
+            config.playlist.infinit = true;
+
+            (
+                config.channel.playlists.clone(),
+                config.channel.storage.clone(),
+            )
+        });
+        let store = |date: &str| {
+            let path = root.join("2026/11").join(format!("{date}.json"));
+            let contents = format!(
+                r#"{{"date":"{date}","program":[{{"source":"{date}.mp4","in":0.0,"out":30.0,"duration":30.0}}]}}"#
+            );
+
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, contents).unwrap();
+
+            path.to_string_lossy().into_owned()
+        };
+
+        with_mock_time("2026-11-28T12:00:00Z", || {
+            runtime.block_on(async {
+                let mut program = super::CurrentProgram::new(manager.clone()).await;
+
+                program.load_or_update_playlist().await;
+                manager
+                    .list_init
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                let archived = store("2026-11-27");
+                let first_scan = program.infinite_archive_scan.clone();
+
+                program.load_or_update_playlist().await;
+
+                assert!(program.json_playlist.path.is_none());
+                assert!(!manager.list_init.load(std::sync::atomic::Ordering::SeqCst));
+                assert_eq!(program.infinite_archive_scan, first_scan);
+
+                program.infinite_archive_scan.as_mut().unwrap().1 =
+                    Instant::now() - INFINITE_ARCHIVE_SCAN_INTERVAL;
+                program.load_or_update_playlist().await;
+
+                assert_eq!(
+                    program.json_playlist.path.as_deref(),
+                    Some(archived.as_str())
+                );
+
+                let today = store("2026-11-28");
+
+                program.load_or_update_playlist().await;
+
+                assert_eq!(program.json_playlist.path.as_deref(), Some(today.as_str()));
+
+                std::fs::remove_file(today).unwrap();
+                program.load_or_update_playlist().await;
+
+                assert_eq!(
+                    program.json_playlist.path.as_deref(),
+                    Some(archived.as_str())
+                );
+            });
+        });
+
+        runtime.block_on(pool.close());
+        std::fs::remove_dir_all(storage).unwrap();
+    }
+
+    #[test]
+    fn infinite_playlist_resumes_and_reloads_across_broadcast_days() {
+        use super::{CurrentProgram, Ordering};
+        use crate::{
+            player::utils::{JsonPlaylist, json_writer},
+            test_support::channel_manager,
+            utils::{
+                control::{PlayerCtl, control_state},
+                time_machine::with_mock_time,
+            },
+        };
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (manager, pool) = runtime.block_on(channel_manager());
+        let (root, storage) = runtime.block_on(async {
+            let mut config = manager.config.write().await;
+            config.channel.timezone = Some(jiff::tz::TimeZone::UTC);
+            config.general.skip_validation = true;
+            config.playlist.start_sec = Some(21_600.0);
+            config.playlist.infinit = true;
+
+            (
+                config.channel.playlists.clone(),
+                config.channel.storage.clone(),
+            )
+        });
+        let date = "2026-12-31";
+        let path = root.join("2026/12/2026-12-31.json");
+        let picture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests_assets/storage/media_mix/still.jpg");
+        let save = |path: &std::path::Path, date: &str, labels: &[&str]| {
+            let playlist = JsonPlaylist {
+                date: date.into(),
+                program: labels
+                    .iter()
+                    .flat_map(|label| {
+                        [
+                            Media {
+                                title: Some("short".into()),
+                                source: picture.to_string_lossy().into_owned(),
+                                out: 0.5,
+                                duration: 0.5,
+                                ..Media::default()
+                            },
+                            Media {
+                                source: picture.to_string_lossy().into_owned(),
+                                title: Some((*label).into()),
+                                duration: 15.0,
+                                out: 15.0,
+                                ..Media::default()
+                            },
+                        ]
+                    })
+                    .collect(),
+                ..JsonPlaylist::default()
+            };
+
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            runtime.block_on(json_writer(path, playlist)).unwrap();
+        };
+
+        save(&path, date, &["first", "second"]);
+
+        let mut program = with_mock_time("2027-01-01T05:42:21Z", || {
+            runtime.block_on(async {
+                let mut program = CurrentProgram::new(manager.clone()).await;
+
+                manager.list_init.store(true, Ordering::SeqCst);
+                let node = program.next().await.unwrap();
+
+                assert_eq!(node.title.as_deref(), Some("second"));
+                assert_eq!(node.index, Some(3));
+                assert!((node.out - 9.0).abs() < 0.3, "{}", node.out);
+                assert_eq!(*manager.current_date.lock().await, date);
+
+                program
+            })
+        });
+
+        with_mock_time("2027-01-01T05:42:30Z", || {
+            runtime.block_on(async {
+                let node = program.next().await.unwrap();
+
+                assert_eq!(node.title.as_deref(), Some("first"));
+                assert_eq!(node.index, Some(1));
+            });
+        });
+
+        with_mock_time("2027-01-01T05:42:32Z", || {
+            runtime.block_on(async {
+                for (command, title) in [
+                    (PlayerCtl::Next, "second"),
+                    (PlayerCtl::Back, "first"),
+                    (PlayerCtl::Back, "second"),
+                    (PlayerCtl::Next, "first"),
+                ] {
+                    let response = control_state(&pool, &manager, &command).await.unwrap();
+                    let node = program.next().await.unwrap();
+
+                    assert_eq!(response["media"]["title"], title);
+                    assert_eq!(node.title.as_deref(), Some(title));
+                    assert!(!node.skip);
+                    assert!(!manager.playback_control.lock().await.take_navigation());
+                }
+            });
+        });
+
+        save(&path, date, &["edited"]);
+
+        with_mock_time("2027-01-01T07:42:35Z", || {
+            runtime.block_on(async {
+                let node = program.next().await.unwrap();
+
+                assert_eq!(node.title.as_deref(), Some("edited"));
+                assert!((node.out - 10.0).abs() < 0.3, "{}", node.out);
+
+                manager.list_init.store(true, Ordering::SeqCst);
+                let resumed = program.next().await.unwrap();
+
+                assert_eq!(resumed.title.as_deref(), Some("edited"));
+                assert!((resumed.out - node.out).abs() < 0.3);
+            });
+        });
+
+        with_mock_time("2027-01-01T07:42:44.500Z", || {
+            runtime.block_on(async {
+                manager.list_init.store(true, Ordering::SeqCst);
+                let tail = program.next().await.unwrap();
+
+                assert_eq!(tail.title.as_deref(), Some("edited"));
+                assert!(!tail.skip);
+                assert!((tail.out - 0.5).abs() < 0.3, "{}", tail.out);
+            });
+        });
+
+        let newer = root.join("2027/01/2027-01-02.json");
+        save(&newer, "2027-01-02", &["new"]);
+
+        with_mock_time("2027-01-02T05:59:55Z", || {
+            runtime.block_on(async {
+                assert_eq!(
+                    program.next().await.unwrap().title.as_deref(),
+                    Some("edited")
+                );
+            });
+        });
+        with_mock_time("2027-01-02T06:00:05Z", || {
+            runtime.block_on(async {
+                assert_eq!(program.next().await.unwrap().title.as_deref(), Some("new"));
+            });
+        });
+
+        runtime.block_on(pool.close());
+        std::fs::remove_dir_all(storage).unwrap();
+    }
+
+    #[test]
+    fn infinite_fixed_playlist_refreshes_the_status_date_and_keeps_elapsed_after_midnight() {
+        use tokio::time::{Duration, Instant};
+
+        use super::CurrentProgram;
+        use crate::{
+            player::utils::{JsonPlaylist, get_data_map, json_writer},
+            test_support::channel_manager,
+            utils::time_machine::with_mock_time,
+        };
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (manager, pool) = runtime.block_on(channel_manager());
+        let storage = runtime.block_on(async {
+            let mut config = manager.config.write().await;
+            config.channel.timezone = Some(jiff::tz::TimeZone::UTC);
+            config.general.skip_validation = true;
+            config.playlist.start_sec = Some(21_600.0);
+            config.playlist.infinit = true;
+            config.channel.playlists = config.channel.storage.join("fixed.json");
+
+            config.channel.storage.clone()
+        });
+        let path = storage.join("fixed.json");
+        let save = |date: &str| {
+            runtime
+                .block_on(json_writer(
+                    &path,
+                    JsonPlaylist {
+                        date: date.into(),
+                        program: vec![media(0.0, 30.0, 30.0)],
+                        ..JsonPlaylist::default()
+                    },
+                ))
+                .unwrap();
+        };
+
+        save("2026-11-27");
+
+        with_mock_time("2026-11-29T02:00:12Z", || {
+            let mut program = runtime.block_on(async {
+                let mut program = CurrentProgram::new(manager.clone()).await;
+
+                program.load_or_update_playlist().await;
+
+                assert_eq!(*manager.current_date.lock().await, "2026-11-27");
+
+                program
+            });
+
+            save("2026-11-28");
+
+            runtime.block_on(async {
+                // Force the timestamp comparison independently of filesystem clock precision.
+                program.json_playlist.modified = None;
+                program.load_or_update_playlist().await;
+
+                let mut node = media(12.0, 30.0, 30.0);
+                node.begin = Some(26.0 * 3600.0);
+                *manager.current_media.lock().await =
+                    Some((node, Instant::now() - Duration::from_secs(3)));
+
+                let status = get_data_map(&manager).await;
+
+                assert_eq!(status["playlist_date"], "2026-11-28");
+                assert!((status["elapsed"].as_f64().unwrap() - 15.0).abs() < 0.1);
+            });
+        });
+
+        runtime.block_on(pool.close());
+        std::fs::remove_dir_all(storage).unwrap();
     }
 
     #[test]

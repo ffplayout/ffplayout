@@ -1,5 +1,110 @@
 use super::*;
 
+#[cfg(unix)]
+#[tokio::test]
+#[serial]
+async fn atomic_playlist_save_refuses_to_split_hard_links() {
+    let fixture = security_fixture().await;
+    let user = access_token(&fixture.state, 1).await;
+    let month = fixture.root.join("playlists/2026/11");
+    let original = month.join("2026-11-16.json");
+    let alias = month.join("2026-11-17.json");
+
+    std::fs::create_dir_all(&month).unwrap();
+    std::fs::write(&original, br#"{"date":"2026-11-16","program":[]}"#).unwrap();
+    std::fs::hard_link(&original, &alias).unwrap();
+
+    let response = fixture.app.clone().oneshot(json_request(
+        "POST",
+        "/api/playlist/1",
+        Some(&user),
+        json!({"date": "2026-11-16", "program": [{"source": "new.mp4", "in": 0, "out": 30, "duration": 30}]}),
+    )).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    assert!(String::from_utf8_lossy(&body).contains("hard-linked playlist"));
+    assert_eq!(
+        std::fs::read(original).unwrap(),
+        br#"{"date":"2026-11-16","program":[]}"#
+    );
+    assert_eq!(
+        std::fs::read(alias).unwrap(),
+        br#"{"date":"2026-11-16","program":[]}"#
+    );
+    assert_eq!(std::fs::read_dir(month).unwrap().count(), 2);
+}
+
+#[tokio::test]
+#[serial]
+async fn infinite_playlist_editor_saves_to_the_active_file() {
+    let fixture = security_fixture().await;
+    let user = access_token(&fixture.state, 1).await;
+    let manager = fixture.state.controller.read().await.get(1).unwrap();
+    manager.config.write().await.playlist.infinit = true;
+
+    for (date, source) in [
+        ("2000-12-31", "old.mp4"),
+        ("2001-01-01", "current.mp4"),
+        ("9999-01-01", "future.mp4"),
+    ] {
+        let response = fixture.app.clone().oneshot(json_request(
+            "POST",
+            "/api/playlist/1",
+            Some(&user),
+            json!({"date": date, "program": [{"source": source, "in": 0.0, "out": 30.0, "duration": 30.0}]}),
+        )).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    let read = |query: &str| {
+        fixture.app.clone().oneshot(json_request(
+            "GET",
+            &format!("/api/playlist/1?{query}"),
+            Some(&user),
+            json!({}),
+        ))
+    };
+    let response = read("active=true").await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let mut active: serde_json::Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(active["date"], "2001-01-01");
+    assert_eq!(active["program"][0]["source"], "current.mp4");
+    assert!(active["loop_start"].is_i64());
+
+    active["program"][0]["source"] = json!("edited.mp4");
+    let response = fixture
+        .app
+        .clone()
+        .oneshot(json_request("POST", "/api/playlist/1", Some(&user), active))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = read("date=2001-01-01").await.unwrap();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let stored: serde_json::Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(stored["program"][0]["source"], "edited.mp4");
+    assert!(stored.get("loop_start").is_none());
+    assert_eq!(
+        read("date=2001-01-02").await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+}
+
 #[tokio::test]
 #[serial]
 async fn playlist_dates_cannot_escape_the_channel_directory() {

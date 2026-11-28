@@ -184,7 +184,8 @@ impl PlaybackControl {
         self.restart.swap(false, Ordering::SeqCst)
     }
 
-    pub(crate) fn take_navigation(&self) -> bool {
+    /// Consume a committed navigation request that the caller has already handled.
+    pub fn take_navigation(&self) -> bool {
         let mut state = self
             .navigation
             .lock()

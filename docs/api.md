@@ -210,12 +210,24 @@ payloads, persistence, preparation limits and layer-state semantics, and
 | Method | Endpoint | Access | Description |
 | --- | --- | --- | --- |
 | `GET` | `/api/playlist/{id}?date=YYYY-MM-DD` | `GA, CA, U` | Read a playlist. |
+| `GET` | `/api/playlist/{id}?active=true` | `GA, CA, U` | Read the active infinite playlist and its loop start in Unix milliseconds. |
 | `POST` | `/api/playlist/{id}` | `GA, CA, U` | Save a complete playlist JSON document. |
 | `POST` | `/api/playlist/{id}/generate/{date}` | `GA, CA, U` | Generate and save a playlist. Body is optional: `{ "paths": ["..."], "shuffle": true, "template": { ... } }`. |
 | `DELETE` | `/api/playlist/{id}/{date}` | `GA, CA, U` | Delete a playlist. |
 | `GET` | `/api/program/{id}` | `GA, CA, U` | Read programme items. Optional `start_after` and `start_before` query parameters accept local ISO date-times. |
 | `GET` | `/api/log/{id}` | `GA, CA, U` | Read a log. Optional query parameters: `date`, `timezone`, `download`. |
 | `GET` | `/api/system/{id}` | `GA, CA, U` | Read system statistics for the channel. |
+
+For a local infinite playlist directory, `active=true` selects the newest
+playlist dated on or before the current broadcast day. Use the returned
+`date` when saving changes to that file. If no file is available, the
+response contains an empty program dated for the current broadcast day.
+A configured local JSON file remains the target for reading and saving.
+Playlist saves atomically replace the file and follow any configured symbolic
+link. On Linux and macOS, the replacement preserves owner, group, permissions
+and access ACLs. The save returns a conflict if those settings cannot be
+preserved or the target has multiple hard links. Use symbolic links to share
+the same file across several dates.
 
 Playlist items identify advertisements with `"ad": true`. The field is omitted
 for regular content and defaults to `false` when absent. For compatibility,

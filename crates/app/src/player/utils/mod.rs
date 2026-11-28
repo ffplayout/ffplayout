@@ -1,7 +1,7 @@
 use std::{
     ffi::OsStr,
     fmt,
-    io::Error,
+    io::{Error, ErrorKind, Write},
     path::{Path, PathBuf},
     process::exit,
     str::FromStr,
@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize, de::Deserializer};
 use serde_json::{Map, Value, json};
 use tokio::{
     fs::{File, metadata},
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncReadExt,
     sync::Semaphore,
     task,
 };
@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 pub mod import;
 pub mod json_serializer;
 pub mod json_validate;
+mod playlist_file;
 
 use crate::{
     player::controller::{
@@ -38,7 +39,7 @@ use crate::{
         ProcessUnit::{self, *},
     },
     utils::{
-        config::{OutputMode::*, PlayoutConfig},
+        config::{OutputMode::*, PlayoutConfig, ProcessMode},
         errors::ProcessError,
         time_machine::time_now,
     },
@@ -192,28 +193,39 @@ pub fn get_media_map(media: Media) -> Value {
 
 /// prepare json object for response
 pub async fn get_data_map(manager: &ChannelManager) -> Map<String, Value> {
-    let media = manager
-        .current_media
-        .lock()
-        .await
-        .clone()
-        .unwrap_or_else(Media::default);
+    let current = manager.current_media.lock().await.clone();
+    let (media, started_at) = current.map_or_else(
+        || (Media::default(), None),
+        |(media, started_at)| (media, Some(started_at)),
+    );
     let channel = manager.channel.lock().await.clone();
-    let (config, listeners) = {
+    let (config, listeners, infinite) = {
         let saved = manager.config.read().await;
-        (saved.processing.clone(), saved.ingest.listeners.clone())
+        (
+            saved.processing.clone(),
+            saved.ingest.listeners.clone(),
+            saved.playlist.infinit,
+        )
     };
     let playback_control = manager.playback_control.lock().await.clone();
     let (ingest_is_alive, ingest_listener_id) = playback_control.live_status();
     let ingest_listener = ingest_listener_id.and_then(|id| manager.running_listener_label(id));
 
     let mut data_map = Map::new();
-    let current_time = time_in_seconds(&channel.timezone);
     let shift = channel.time_shift;
-    let begin = media.begin.unwrap_or(0.0) - shift;
-    let played_time = current_time - begin;
+    let played_time = if infinite && config.mode == ProcessMode::Playlist {
+        // The UI subtracts this source position from the clip's out point.
+        // A monotonic clock keeps it independent of midnight and clock changes.
+        started_at.map_or(0.0, |start| media.seek + start.elapsed().as_secs_f64())
+    } else {
+        time_in_seconds(&channel.timezone) - (media.begin.unwrap_or(0.0) - shift)
+    };
 
     data_map.insert("index".to_string(), json!(media.index));
+    if infinite {
+        let date = manager.current_date.lock().await;
+        data_map.insert("playlist_date".into(), json!(*date));
+    }
     data_map.insert("ingest".to_string(), json!(ingest_is_alive));
     let ingest_control = playback_control.live_ingest();
     let statuses = ingest_control.snapshot();
@@ -349,6 +361,16 @@ pub struct Media {
 }
 
 impl Media {
+    pub(super) fn is_short_slot(&self) -> bool {
+        self.duration > 0.0 && self.out - self.seek < 1.0
+    }
+
+    pub(crate) fn is_infinite_slot_playable(&self) -> bool {
+        let duration = self.out - self.seek;
+
+        duration.is_finite() && duration >= 1.0
+    }
+
     pub async fn new(index: usize, src: &str, do_probe: bool) -> Self {
         let source_is_live = is_live_source(src);
         let mut duration = if is_image_source(src) {
@@ -539,17 +561,62 @@ pub async fn json_reader(path: &PathBuf) -> Result<JsonPlaylist, Error> {
     Ok(p)
 }
 
-pub async fn json_writer(path: &PathBuf, data: JsonPlaylist) -> Result<(), Error> {
-    let mut f = File::options()
-        .write(true)
-        .truncate(true)
-        .create(true)
-        .open(path)
-        .await?;
-    let contents = serde_json::to_string_pretty(&data)?;
-    f.write_all(contents.as_bytes()).await?;
+pub async fn json_writer(path: &Path, data: JsonPlaylist) -> Result<(), Error> {
+    let path = path.to_path_buf();
 
-    Ok(())
+    task::spawn_blocking(move || {
+        // Resolve aliases before replacing the file so shared playlist links survive.
+        let target = crate::utils::paths::resolve_existing_ancestor(&path)?;
+        let original = match std::fs::metadata(&target) {
+            Ok(metadata) if metadata.is_file() => Some((std::fs::File::open(&target)?, metadata)),
+            Ok(_) => {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "Playlist target is not a regular file",
+                ));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        let temporary = target.with_file_name(format!(".playlist-{}.tmp", uuid::Uuid::new_v4()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if original.is_some() {
+            use std::os::unix::fs::OpenOptionsExt;
+
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        let result = (|| {
+            serde_json::to_writer_pretty(&mut file, &data)?;
+            file.flush()?;
+
+            if let Some((source, metadata)) = original {
+                playlist_file::preserve_metadata(&source, &metadata, &file).map_err(|error| {
+                    if error.kind() == ErrorKind::InvalidInput {
+                        error
+                    } else {
+                        Error::new(
+                            ErrorKind::InvalidInput,
+                            format!("Cannot preserve playlist file metadata: {error}"),
+                        )
+                    }
+                })?;
+            }
+
+            drop(file);
+
+            std::fs::rename(&temporary, &target)
+        })();
+
+        if result.is_err() {
+            let _ = std::fs::remove_file(temporary);
+        }
+
+        result
+    })
+    .await?
 }
 
 /// Get current time in seconds.
@@ -571,7 +638,7 @@ pub fn get_date(seek: bool, start: f64, get_next: bool, timezone: &Option<TimeZo
     let day = SignedDuration::from_secs(86_400);
 
     if seek && start > seconds {
-        return local.saturating_sub(day).date().to_string();
+        return local.date().yesterday().unwrap_or(local.date()).to_string();
     }
 
     if start == 0.0 && get_next && seconds > 86397.9 {

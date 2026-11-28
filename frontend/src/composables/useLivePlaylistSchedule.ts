@@ -17,6 +17,8 @@ export function useLivePlaylistSchedule(
     const serverOffset = ref(0)
     const program = shallowRef<ScheduledClip[]>([])
     const loadedDate = ref('')
+    const fileDate = ref('')
+    const loopStart = ref<number>()
     const schedule = computed(() => {
         const config = options()
         return broadcastPosition(tick.value + serverOffset.value, config.timezone, config.start, config.shift)
@@ -25,8 +27,11 @@ export function useLivePlaylistSchedule(
         const config = options()
         if (!config.active || loadedDate.value !== schedule.value.date) return undefined
         if (!config.channel) return undefined
-        const position = scheduledClipAt(program.value, schedule.value.elapsed, config.length, config.infinite)
-        return position ? { ...position, channel: config.channel, date: loadedDate.value } : undefined
+        const elapsed = config.infinite && loopStart.value !== undefined
+            ? Math.max(0, (tick.value + serverOffset.value - loopStart.value) / 1000)
+            : schedule.value.elapsed
+        const position = scheduledClipAt(program.value, elapsed, config.length, config.infinite)
+        return position ? { ...position, channel: config.channel, date: fileDate.value } : undefined
     })
     let request: AbortController | undefined
     let lastFetch = 0
@@ -38,17 +43,20 @@ export function useLivePlaylistSchedule(
         const date = schedule.value.date
         lastFetch = Date.now()
         try {
-            const response = await authFetchRaw(`/api/playlist/${config.channel}?date=${date}`, {
+            const query = config.infinite ? 'active=true' : `date=${date}`
+            const response = await authFetchRaw(`/api/playlist/${config.channel}?${query}`, {
                 signal: controller.signal,
                 cache: 'no-store',
             })
             if (!response.ok) throw new Error('Playlist unavailable')
-            const data = (await response.json()) as { program?: ScheduledClip[] }
+            const data = (await response.json()) as { date?: string; program?: ScheduledClip[]; loop_start?: number }
             if (controller.signal.aborted) return
             const serverDate = Date.parse(response.headers.get('Date') ?? '')
             if (Number.isFinite(serverDate)) serverOffset.value = serverDate - Date.now()
             program.value = data.program ?? []
             loadedDate.value = date
+            fileDate.value = (config.infinite && data.date) || date
+            loopStart.value = data.loop_start
         } catch {
             if (!controller.signal.aborted) {
                 program.value = []
@@ -64,6 +72,7 @@ export function useLivePlaylistSchedule(
             () => options().channel,
             () => options().timezone,
             () => options().start,
+            () => options().infinite,
             () => schedule.value.date,
         ],
         () => {

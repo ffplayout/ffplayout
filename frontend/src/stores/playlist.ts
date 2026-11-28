@@ -40,11 +40,13 @@ export const usePlaylist = defineStore('playlist', {
     state: () => ({
         playlist: [] as PlaylistItem[],
         savedContent: editedContent([]),
+        playlistRequestId: 0,
         isLoading: true,
         listDate: dayjs().format('YYYY-MM-DD'),
         progressValue: 0,
         current: {} as PlaylistItem,
         currentIndex: 0,
+        activePlaylistDate: '',
         liveScheduledClip: undefined as ScheduledPlaylistPosition | undefined,
         ingestRuns: false,
         ingestInputs: [] as LiveInputStatus[],
@@ -70,25 +72,41 @@ export const usePlaylist = defineStore('playlist', {
             this.savedContent = editedContent(playlist ?? this.playlist)
         },
 
-        async getPlaylist(date: string) {
+        async getPlaylist(date: string, replaceDraft = false) {
             const authStore = useAuth()
             const configStore = useConfig()
             const indexStore = useIndex()
             const channel = configStore.channels[configStore.i]?.id
+            const infinite = configStore.playoutSaved.playlist.infinit
+            const query = infinite ? 'active=true' : `date=${date}`
+            const requestId = ++this.playlistRequestId
+            const isCurrentRequest = () =>
+                requestId === this.playlistRequestId && channel === configStore.channels[configStore.i]?.id
 
-            await authFetch<Playlist>(`/api/playlist/${channel}?date=${date}`, {
+            await authFetch<Playlist>(`/api/playlist/${channel}?${query}`, {
                 method: 'GET',
                 headers: authStore.authHeader,
             })
                 .then((data: Playlist) => {
-                    if (data.program) {
-                        const programData = processPlaylist(date, data.program, false)
+                    if (!isCurrentRequest()) return
+                    if (data?.program) {
+                        const loadedDate = infinite ? data.date : date
+                        if (infinite) {
+                            if (!replaceDraft && channel === this.last_channel && this.hasUnsavedChanges) {
+                                return
+                            }
+                            this.listDate = loadedDate
+                        }
+
+                        const programData = processPlaylist(loadedDate, data.program, false)
 
                         if (
                             channel === this.last_channel &&
                             this.playlist.length > 0 &&
                             programData.length > 0 &&
-                            (this.playlist[0]?.date === date || configStore.playout.playlist.infinit) &&
+                            !infinite &&
+                            !replaceDraft &&
+                            this.playlist[0]?.date === date &&
                             differenceWith(this.playlist, programData, (a, b) => {
                                 return isEqual(omit(a, ['uid']), omit(b, ['uid']))
                             }).length > 0
@@ -101,6 +119,11 @@ export const usePlaylist = defineStore('playlist', {
                     }
                 })
                 .catch((e) => {
+                    if (!isCurrentRequest()) return
+                    if (infinite && channel === this.last_channel && this.hasUnsavedChanges) {
+                        indexStore.msgAlert('error', e.message, 5)
+                        return
+                    }
                     if (e.status >= 400) {
                         indexStore.msgAlert('error', e.message, 5)
 
@@ -110,6 +133,7 @@ export const usePlaylist = defineStore('playlist', {
                         }
                     } else if (
                         channel === this.last_channel &&
+                        !infinite &&
                         this.playlist.length > 0 &&
                         this.playlist[0]?.date === date
                     ) {
@@ -120,13 +144,14 @@ export const usePlaylist = defineStore('playlist', {
                     }
                 })
 
-            this.last_channel = channel ?? 0
+            if (isCurrentRequest()) this.last_channel = channel ?? 0
         },
 
         setStatus(item: PlayoutStatus) {
             this.playoutIsRunning = true
             this.current = item.media
             this.currentIndex = item.index
+            this.activePlaylistDate = item.playlist_date ?? ''
             this.elapsedSec = item.elapsed
             this.ingestRuns = item.ingest
             this.ingestInputs = item.ingest_inputs ?? []

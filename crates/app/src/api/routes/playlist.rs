@@ -3,6 +3,7 @@ use axum::{
     extract::{Path, Query, State},
 };
 use protect_axum::authorities::AuthDetails;
+use serde::Serialize;
 
 use crate::{
     api::{
@@ -15,10 +16,20 @@ use crate::{
     utils::{
         errors::ServiceError,
         playlist::{
-            delete_playlist, generate_playlist, playlist_path, read_playlist, write_playlist,
+            active_infinite_playlist, delete_playlist, generate_playlist, infinite_broadcast_date,
+            infinite_loop_start, loaded_playlist_date, playlist_path, read_playlist,
+            write_playlist,
         },
     },
 };
+
+#[derive(Serialize)]
+pub struct PlaylistResponse {
+    #[serde(flatten)]
+    playlist: JsonPlaylist,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    loop_start: Option<i64>,
+}
 
 /// #### ffplayout Playlist Operations
 ///
@@ -34,7 +45,7 @@ pub async fn get_playlist(
     Query(obj): Query<DateObj>,
     user: AuthUser,
     details: AuthDetails<Role>,
-) -> Result<Json<JsonPlaylist>, ServiceError> {
+) -> Result<Json<PlaylistResponse>, ServiceError> {
     ensure_any_authority(
         &details,
         &[&Role::GlobalAdmin, &Role::ChannelAdmin, &Role::User],
@@ -49,10 +60,42 @@ pub async fn get_playlist(
 
     let config = manager.config.read().await.clone();
 
-    match read_playlist(&config, obj.date).await {
-        Ok(playlist) => Ok(Json(playlist)),
-        Err(e) => Err(e),
+    if obj.active && config.playlist.infinit {
+        let today = infinite_broadcast_date(&config);
+        let Some((date, _)) = active_infinite_playlist(&config, &today).await else {
+            return Ok(Json(PlaylistResponse {
+                playlist: JsonPlaylist {
+                    date: today,
+                    ..JsonPlaylist::default()
+                },
+                loop_start: None,
+            }));
+        };
+        let mut playlist = read_playlist(&config, date.clone()).await?;
+
+        playlist.date = loaded_playlist_date(
+            &config,
+            &playlist.date,
+            &date,
+            config.channel.playlists.is_dir(),
+        )
+        .to_owned();
+
+        let loop_start =
+            infinite_loop_start(&config, &playlist.date).map(jiff::Timestamp::as_millisecond);
+
+        return Ok(Json(PlaylistResponse {
+            playlist,
+            loop_start,
+        }));
     }
+
+    let playlist = read_playlist(&config, obj.date).await?;
+
+    Ok(Json(PlaylistResponse {
+        playlist,
+        loop_start: None,
+    }))
 }
 
 /// **Save playlist**

@@ -285,6 +285,8 @@ where
 pub struct DateObj {
     #[serde(default)]
     date: String,
+    #[serde(default)]
+    active: bool,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]

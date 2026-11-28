@@ -84,7 +84,8 @@ pub fn set_defaults(config: &PlayoutConfig, playlist: &mut JsonPlaylist) {
         item.index = Some(i);
         item.last_ad = false;
         item.next_ad = false;
-        item.skip = false;
+        let duration = item.out - item.seek;
+        item.skip = config.playlist.infinit && !item.is_infinite_slot_playable();
         item.graphics_elapsed = 0.0;
 
         for path in [&mut item.source, &mut item.audio] {
@@ -94,9 +95,10 @@ pub fn set_defaults(config: &PlayoutConfig, playlist: &mut JsonPlaylist) {
             }
         }
 
-        let dur = item.out - item.seek;
-        start_sec += dur;
-        length += dur;
+        if !item.skip {
+            start_sec += duration;
+            length += duration;
+        }
     }
 
     playlist.length = Some(length);
@@ -207,11 +209,13 @@ pub async fn read_json(
             }
         };
 
-        // An explicitly selected file is reusable on any broadcast day. Its
-        // embedded date must not repeatedly trigger the next-day reload path.
-        if !uses_daily_playlists {
-            playlist.date.clone_from(&date);
-        }
+        playlist.date = crate::utils::playlist::loaded_playlist_date(
+            config,
+            &playlist.date,
+            &date,
+            uses_daily_playlists,
+        )
+        .to_owned();
 
         // catch empty program list
         if playlist.program.is_empty() {

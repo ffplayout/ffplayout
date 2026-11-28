@@ -587,7 +587,7 @@ async function deletePlaylist(del: boolean) {
             <button
                 class="btn btn-sm btn-primary join-item"
                 :title="t('player.reset')"
-                @click=";((playlistStore.playlist.length = 0), playlistTable.getPlaylist())"
+                @click="playlistTable.getPlaylist(true)"
             >
                 <i class="bi-arrow-counterclockwise" />
             </button>

@@ -10,7 +10,7 @@ use ff_engine::{
     LogLevel, LogoConfig, LogoFade, OutputConfig, RecordingConfig, TextOverlayState,
 };
 use log::*;
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -113,6 +113,7 @@ pub async fn player(manager: ChannelManager) -> Result<(), ServiceError> {
     {
         let saved = manager.config.read().await;
         let mut control = manager.playback_control.lock().await;
+        *manager.navigation_target.lock().await = None;
         *control = playout.playback_control();
         control.live_ingest().configure_automatic(
             config
@@ -325,8 +326,6 @@ async fn play_loop(
     manual::begin_restore(&manager).await;
 
     while let Some(node) = node_sources.next().await {
-        *manager.current_media.lock().await = Some(node.clone());
-
         if cancel_token
             .as_ref()
             .is_some_and(CancellationToken::is_cancelled)
@@ -338,6 +337,8 @@ async fn play_loop(
         if node.skip {
             continue;
         }
+
+        *manager.current_media.lock().await = Some((node.clone(), Instant::now()));
 
         if let Some(diagnostics) = &diagnostics {
             diagnostics

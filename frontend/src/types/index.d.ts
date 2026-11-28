@@ -181,6 +181,7 @@ declare global {
     interface Playlist {
         channel: string
         date: string
+        loop_start?: number
         program: PlaylistItem[]
     }
 
@@ -270,6 +271,7 @@ declare global {
         ingest_inputs?: LiveInputStatus[]
         media: PlaylistItem
         index: number
+        playlist_date?: string
         audio?: AudioLevel
         loudness?: LiveLoudnessMetrics
         ingest: boolean

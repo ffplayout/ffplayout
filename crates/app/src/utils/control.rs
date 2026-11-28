@@ -11,7 +11,7 @@ use crate::{
         controller::ChannelManager,
         utils::{get_delta, get_media_map},
     },
-    utils::{errors::ServiceError, text::text_config},
+    utils::{config::ProcessMode, errors::ServiceError, text::text_config},
 };
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -139,36 +139,61 @@ pub async fn control_state(
     let current_date = manager.current_date.lock().await.clone();
     let current_list = manager.current_list.lock().await.clone();
     let index = manager.current_index.load(Ordering::SeqCst);
+    let infinite = config.playlist.infinit && config.processing.mode == ProcessMode::Playlist;
     let mut data_map = Map::new();
     let mut shift = 0.0;
-    let mut previous_index = None;
+    let mut target = None;
 
     match command {
         PlayerCtl::Back => {
-            if index > 1 && current_list.len() > 1 {
-                let media = current_list[index - 2].clone();
+            let previous = if infinite {
+                let current = index.saturating_sub(1);
+                let rows = current_list.iter().enumerate();
+
+                rows.clone()
+                    .take(current)
+                    .rev()
+                    .chain(rows.skip(current).rev())
+                    .find(|(_, media)| !media.skip && media.is_infinite_slot_playable())
+            } else {
+                index
+                    .checked_sub(2)
+                    .and_then(|previous| current_list.get(previous).map(|media| (previous, media)))
+            };
+
+            if let Some((previous, media)) = previous {
                 (shift, _) = get_delta(&config, &media.begin.unwrap_or(0.0));
 
                 info!(channel = id; "Move to last clip");
-
-                previous_index = Some(index - 2);
+                target = Some(previous);
 
                 data_map.insert("operation".to_string(), json!("move_to_last"));
                 data_map.insert("shifted_seconds".to_string(), json!(shift));
-                data_map.insert("media".to_string(), get_media_map(media));
+                data_map.insert("media".to_string(), get_media_map(media.clone()));
             }
         }
 
         PlayerCtl::Next => {
-            if index < current_list.len() {
-                let media = current_list[index].clone();
+            let next = if infinite {
+                let rows = current_list.iter().enumerate();
+
+                rows.clone()
+                    .skip(index)
+                    .chain(rows.take(index))
+                    .find(|(_, media)| !media.skip && media.is_infinite_slot_playable())
+            } else {
+                current_list.get(index).map(|media| (index, media))
+            };
+
+            if let Some((next, media)) = next {
                 (shift, _) = get_delta(&config, &media.begin.unwrap_or(0.0));
 
                 info!(channel = id; "Move to next clip");
+                target = Some(next);
 
                 data_map.insert("operation".to_string(), json!("move_to_next"));
                 data_map.insert("shifted_seconds".to_string(), json!(shift));
-                data_map.insert("media".to_string(), get_media_map(media));
+                data_map.insert("media".to_string(), get_media_map(media.clone()));
             }
         }
 
@@ -179,9 +204,18 @@ pub async fn control_state(
         }
     }
 
+    if infinite && target.is_none() && *command != PlayerCtl::Reset {
+        return Ok(Map::from_iter([
+            ("operation".to_string(), json!("ignored")),
+            ("reason".to_string(), json!("no_playable_clip")),
+        ]));
+    }
+
     handles::update_stat(conn, id, &Some(current_date), shift).await?;
     manager.channel.lock().await.time_shift = shift;
-    if let Some(index) = previous_index {
+    if infinite {
+        *manager.navigation_target.lock().await = target;
+    } else if let (PlayerCtl::Back, Some(index)) = (command, target) {
         manager.current_index.store(index, Ordering::SeqCst);
     }
     if *command == PlayerCtl::Reset {
@@ -413,6 +447,22 @@ mod tests {
             assert!(!manager.list_init.load(Ordering::SeqCst));
             assert_eq!(manager.channel.lock().await.time_shift, 42.0);
             assert!(control.try_activate_live().is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn infinite_navigation_without_playable_clips_leaves_playout_running() {
+        let manager = manager().await;
+        manager.config.write().await.playlist.infinit = true;
+
+        for command in [PlayerCtl::Back, PlayerCtl::Next] {
+            let response = control_state(&manager.db_pool, &manager, &command)
+                .await
+                .unwrap();
+
+            assert_eq!(response["operation"], "ignored");
+            assert_eq!(response["reason"], "no_playable_clip");
+            assert!(!manager.playback_control.lock().await.take_navigation());
         }
     }
 

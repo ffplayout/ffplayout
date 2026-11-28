@@ -1,6 +1,9 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use jiff::civil::Date;
+use jiff::{
+    Timestamp,
+    civil::{Date, Time},
+};
 use log::*;
 use tokio::fs;
 
@@ -8,10 +11,147 @@ use crate::{
     file::{ensure_path_within_root, norm_abs_path},
     player::{
         controller::ChannelManager,
-        utils::{JsonPlaylist, json_reader, json_writer},
+        utils::{JsonPlaylist, get_date, json_reader, json_writer},
     },
-    utils::{config::PlayoutConfig, errors::ServiceError, generator::playlist_generator},
+    utils::{
+        config::PlayoutConfig, errors::ServiceError, generator::playlist_generator,
+        time_machine::time_now,
+    },
 };
+
+pub(crate) fn infinite_broadcast_date(config: &PlayoutConfig) -> String {
+    get_date(
+        true,
+        config.playlist.start_sec.unwrap_or_default(),
+        false,
+        &config.channel.timezone,
+    )
+}
+
+pub(crate) fn infinite_loop_start(config: &PlayoutConfig, date: &str) -> Option<Timestamp> {
+    let date = date.parse::<Date>().ok()?;
+    let start = config.playlist.start_sec.unwrap_or_default();
+    let time = Time::new(
+        (start / 3600.0) as i8,
+        ((start / 60.0) % 60.0) as i8,
+        (start % 60.0) as i8,
+        (start.fract() * 1_000_000_000.0) as i32,
+    )
+    .ok()?;
+    let timezone = time_now(&config.channel.timezone).time_zone().clone();
+
+    timezone.to_timestamp(date.to_datetime(time)).ok()
+}
+
+pub(crate) fn loaded_playlist_date<'a>(
+    config: &PlayoutConfig,
+    file_date: &'a str,
+    selected_date: &'a str,
+    uses_daily_playlists: bool,
+) -> &'a str {
+    if uses_daily_playlists {
+        return if config.playlist.infinit {
+            selected_date
+        } else {
+            file_date
+        };
+    }
+
+    if config.playlist.infinit
+        && file_date <= selected_date
+        && infinite_loop_start(config, file_date).is_some()
+    {
+        file_date
+    } else {
+        selected_date
+    }
+}
+
+async fn sorted_entries(directory: &Path, keep: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut names = Vec::new();
+    let Ok(mut entries) = fs::read_dir(directory).await else {
+        return names;
+    };
+
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if let Some(name) = entry.file_name().to_str()
+            && keep(name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+
+    names.sort_unstable_by(|a, b| b.cmp(a));
+
+    names
+}
+
+pub(crate) async fn active_infinite_playlist(
+    config: &PlayoutConfig,
+    date: &str,
+) -> Option<(String, PathBuf)> {
+    if let Some(path) = stored_playlist(config, date).await {
+        return Some((date.to_owned(), path));
+    }
+
+    archived_infinite_playlist(config, date).await
+}
+
+pub(crate) async fn stored_playlist(config: &PlayoutConfig, date: &str) -> Option<PathBuf> {
+    let path = playlist_path(config, date).ok()?;
+
+    fs::metadata(&path).await.ok()?.is_file().then_some(path)
+}
+
+pub(crate) async fn archived_infinite_playlist(
+    config: &PlayoutConfig,
+    date: &str,
+) -> Option<(String, PathBuf)> {
+    let root = &config.channel.playlists;
+    let year_limit = date.get(..4)?;
+    let month_limit = date.get(..7)?;
+    let numeric =
+        |name: &str, len| name.len() == len && name.bytes().all(|byte| byte.is_ascii_digit());
+    let years = sorted_entries(root, |name| numeric(name, 4) && name <= year_limit).await;
+
+    for year in years {
+        let year_path = root.join(&year);
+
+        if ensure_path_within_root(root, &year_path).is_err() {
+            continue;
+        }
+
+        let months = sorted_entries(&year_path, |name| {
+            numeric(name, 2) && format!("{year}-{name}").as_str() <= month_limit
+        })
+        .await;
+
+        for month in months {
+            let month_path = year_path.join(&month);
+            let prefix = format!("{year}-{month}-");
+
+            if ensure_path_within_root(root, &month_path).is_err() {
+                continue;
+            }
+
+            let names = sorted_entries(&month_path, |name| {
+                name.strip_suffix(".json")
+                    .is_some_and(|candidate| candidate.starts_with(&prefix) && candidate < date)
+            })
+            .await;
+
+            for name in names {
+                let candidate = name.trim_end_matches(".json");
+
+                if let Some(path) = stored_playlist(config, candidate).await {
+                    return Some((candidate.to_owned(), path));
+                }
+            }
+        }
+    }
+
+    None
+}
 
 pub(crate) fn playlist_path(config: &PlayoutConfig, date: &str) -> Result<PathBuf, ServiceError> {
     let invalid_date =
@@ -96,6 +236,9 @@ pub async fn write_playlist(
                 Ok(format!("Write playlist from {date} success!"))
             };
         }
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+            return Err(ServiceError::Conflict(error.to_string()));
+        }
         Err(e) => {
             error!("{e}");
         }
@@ -170,5 +313,30 @@ pub async fn delete_playlist(config: &PlayoutConfig, date: &str) -> Result<Strin
         }
     } else {
         Ok(format!("No playlist to delete on: {date}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn infinite_loop_clock_accounts_for_both_daylight_saving_transitions() {
+        let mut config = PlayoutConfig::default();
+        config.channel.timezone = Some(jiff::tz::TimeZone::get("Europe/Berlin").unwrap());
+        config.playlist.start_sec = Some(21_600.0);
+
+        for (day_before, day_after, hours) in [
+            ("2026-03-28", "2026-03-29", 23),
+            ("2026-10-24", "2026-10-25", 25),
+        ] {
+            let start = infinite_loop_start(&config, day_before).unwrap();
+            let next = infinite_loop_start(&config, day_after).unwrap();
+
+            assert_eq!(
+                next.duration_since(start),
+                jiff::SignedDuration::from_hours(hours)
+            );
+        }
     }
 }

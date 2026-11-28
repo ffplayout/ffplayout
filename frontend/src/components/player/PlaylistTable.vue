@@ -53,7 +53,8 @@ const activeRowIndex = computed(() => {
             playlistStore.playlist,
         )
     }
-    return listDate.value === todayDate.value ? currentIndex.value : -1
+    const activeDate = configStore.playoutSaved.playlist.infinit ? playlistStore.activePlaylistDate : todayDate.value
+    return listDate.value === activeDate ? currentIndex.value : -1
 })
 
 // The schedule and playlist arrive independently. Scroll once both identify the row,
@@ -93,11 +94,20 @@ onMounted(() => {
     }, 150)
 })
 
-watch([listDate, i], () => {
+watch([listDate, i], ([, channel], [, previousChannel]) => {
+    if (configStore.playoutSaved.playlist.infinit && channel === previousChannel) return
+
     setTimeout(() => {
         getPlaylist()
     }, 800)
 })
+
+watch(
+    [() => playlistStore.activePlaylistDate, () => playlistStore.hasUnsavedChanges],
+    ([date, dirty]) => {
+        if (configStore.playoutSaved.playlist.infinit && !dirty && date && date !== listDate.value) void getPlaylist()
+    },
+)
 
 watch([playoutIsRunning, scrollToItem], () => {
     if (playoutIsRunning.value || scrollToItem.value) {
@@ -114,9 +124,9 @@ function scrollTo(index: number) {
     sortContainer.value?.scrollToIndex(index)
 }
 
-async function getPlaylist() {
+async function getPlaylist(replaceDraft = false) {
     playlistStore.isLoading = true
-    await playlistStore.getPlaylist(listDate.value)
+    await playlistStore.getPlaylist(listDate.value, replaceDraft)
     playlistStore.isLoading = false
 
     scrollPending.value = true

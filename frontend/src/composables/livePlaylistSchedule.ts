@@ -69,13 +69,18 @@ export function scheduledClipAt<T extends ScheduledClip>(
     infinite = false,
 ) {
     if (!Number.isFinite(secondsSinceStart) || secondsSinceStart < 0) return undefined
-    const total = program.reduce((sum, clip) => sum + Math.max(0, clip.out - clip.in), 0)
+    const slotDuration = (clip: T) => {
+        const duration = Math.max(0, clip.out - clip.in)
+        if (infinite && (!Number.isFinite(duration) || duration < 1)) return 0
+        return duration
+    }
+    const total = program.reduce((sum, clip) => sum + slotDuration(clip), 0)
     if (total <= 0 || !Number.isFinite(total)) return undefined
     let elapsed = infinite ? secondsSinceStart % total : secondsSinceStart
     if (!infinite && elapsed >= length) return undefined
     let begin = 0
     for (const [index, clip] of program.entries()) {
-        const duration = Math.max(0, clip.out - clip.in)
+        const duration = slotDuration(clip)
         if (elapsed < duration) {
             const remaining = Math.min(duration - elapsed, infinite ? Infinity : length - secondsSinceStart)
             return { clip, index, remaining, progress: duration > 0 ? (elapsed / duration) * 100 : 0 }

@@ -40,6 +40,18 @@ test('schedule caps the last clip at the broadcast end and only loops in infinit
     assert.equal(scheduledClipAt(program, NaN, 86400), undefined)
 })
 
+test('infinite schedule excludes skipped short slots and keeps the original row indices', () => {
+    const short = { source: 'short.mp4', in: 1, out: 1.5, duration: 2 }
+    const withShort = [short, program[0], short, program[2]]
+
+    assert.equal(scheduledClipAt(withShort, 0, 86400)?.index, 0)
+    assert.equal(scheduledClipAt(withShort, 0, 86400, true)?.index, 1)
+    assert.equal(scheduledClipAt(withShort, 10, 86400, true)?.index, 3)
+    assert.equal(scheduledClipAt(withShort, 90, 86400, true)?.index, 1)
+    assert.equal(scheduledClipAt([short], 0, 86400, true), undefined)
+    assert.equal(scheduledClipAt([{ ...short, duration: 0 }], 0, 86400, true), undefined)
+})
+
 test('broadcast date follows the configured start and server timezone, including midnight', () => {
     assert.deepEqual(broadcastPosition(Date.parse('2026-11-03T04:59:59Z'), 'Europe/Berlin', 6 * 3600), {
         date: '2026-11-02',
