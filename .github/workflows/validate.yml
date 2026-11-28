@@ -70,10 +70,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $ffmpegName = "ffmpeg-n9.0-latest-win64-gpl-shared-9.0"
+          $ffmpegName = "ffmpeg-n9.1-latest-win64-gpl-shared-9.1"
           $ffmpegArchive = Join-Path $env:RUNNER_TEMP "$ffmpegName.zip"
           $ffmpegDir = Join-Path $env:RUNNER_TEMP $ffmpegName
-          $ffmpegUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$ffmpegName.zip"
+          $ffmpegUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/$ffmpegName.zip"
 
           Invoke-WebRequest -Uri $ffmpegUrl -OutFile $ffmpegArchive
           Expand-Archive -Path $ffmpegArchive -DestinationPath $env:RUNNER_TEMP
