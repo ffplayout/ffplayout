@@ -820,7 +820,8 @@ fn playout_duration(node: &Media) -> Option<f64> {
 }
 
 pub(super) fn engine_error(error: impl fmt::Display) -> ServiceError {
-    ServiceError::Conflict(error.to_string())
+    // `{:#}` keeps the whole cause chain of nested errors.
+    ServiceError::Conflict(format!("{error:#}"))
 }
 
 fn request_shutdown(shutdown: &CancellationToken) {
