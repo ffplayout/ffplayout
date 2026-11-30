@@ -997,7 +997,9 @@ fn playlist_attribute_uri<'a>(line: &'a str, attribute: &str) -> Option<&'a str>
         .1
         .split(',')
         .find_map(|entry| entry.trim().strip_prefix(&format!("{attribute}=\"")))?;
-    value.strip_suffix('"')
+    value
+        .strip_suffix('"')
+        .filter(|uri| valid_playlist_uri(uri))
 }
 
 fn segment_families(
@@ -1114,7 +1116,7 @@ fn media_sequence(playlist: &str) -> Option<u64> {
 fn playlist_uri(line: &str) -> Option<&str> {
     let entry = line.trim();
 
-    if entry.is_empty() || entry.starts_with('#') {
+    if entry.starts_with('#') || !valid_playlist_uri(entry) {
         return None;
     }
 
@@ -1125,6 +1127,11 @@ fn playlist_uri(line: &str) -> Option<&str> {
             .split_once('#')
             .map_or(entry, |(entry, _)| entry),
     )
+}
+
+fn valid_playlist_uri(uri: &str) -> bool {
+    // Corrupt playlists can contain NUL bytes, which are invalid in filesystem paths.
+    !uri.is_empty() && !uri.chars().any(char::is_control)
 }
 
 pub(super) fn segment_pattern(path: &str) -> String {
@@ -1174,6 +1181,20 @@ mod tests {
     use std::{env, process};
 
     use super::*;
+
+    #[test]
+    fn playlist_uri_rejects_corrupt_entries() {
+        assert!(playlist_uri("\0").is_none());
+        assert!(playlist_uri("segment\0.ts").is_none());
+        assert_eq!(playlist_uri("segment_1.ts"), Some("segment_1.ts"));
+        assert!(playlist_uri("#EXTINF:6.0,").is_none());
+        assert!(playlist_uri("  ").is_none());
+        assert!(initialization_uri("#EXT-X-MAP:URI=\"stream\0_1.init.mp4\"").is_none());
+        assert_eq!(
+            initialization_uri("#EXT-X-MAP:URI=\"stream_1.init.mp4\""),
+            Some("stream_1.init.mp4")
+        );
+    }
 
     fn variant(name: &str) -> HlsVariant {
         HlsVariant {
@@ -1321,7 +1342,12 @@ mod tests {
         let unrelated = dir.join("other.m3u8");
         fs::write(
             &master,
-            "#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,URI=\"stream_vtt.m3u8\"\nstream.m3u8\n",
+            concat!(
+                "#EXTM3U\n",
+                "#EXT-X-MEDIA:TYPE=SUBTITLES,URI=\"stream_vtt.m3u8\"\n",
+                "#EXT-X-MEDIA:TYPE=AUDIO,URI=\"audio\0.m3u8\"\n",
+                "stream.m3u8\n",
+            ),
         )
         .unwrap();
         fs::write(&unrelated, "#EXTM3U\n").unwrap();
@@ -1337,6 +1363,7 @@ mod tests {
         assert!(paths.contains(&master.to_string_lossy().into_owned()));
         assert!(paths.contains(&stream.to_string_lossy().into_owned()));
         assert!(paths.contains(&subtitles.to_string_lossy().into_owned()));
+        assert_eq!(paths.len(), 3);
         assert!(!paths.contains(&unrelated.to_string_lossy().into_owned()));
         fs::remove_dir_all(&dir).ok();
     }
