@@ -239,3 +239,8 @@ multiselect customization
     opacity: 0.5 !important;
     transition: 0.3s;
 }
+
+/* Let the native spin buttons sit flush against the right edge of number inputs. */
+input[type='number'].input {
+    padding-inline-end: 0;
+}

@@ -287,7 +287,8 @@ export default {
         invalidSplitPoints: 'Schnittpunkte müssen zwischen In und Out liegen und aufsteigend angeordnet sein.',
         trimPreview: 'Schnittvorschau',
         loadTrimPreview: 'Vorschau laden',
-        trimPreviewError: 'Die Vorschau konnte nicht geladen werden. Prüfe die Datei und ob der Browser das Format unterstützt.',
+        trimPreviewError:
+            'Die Vorschau konnte nicht geladen werden. Prüfe die Datei und ob der Browser das Format unterstützt.',
         tooManyCuts: 'Maximal {max} Schnittpunkte sind möglich.',
         setInAtPlayhead: 'In am Abspielkopf setzen',
         setOutAtPlayhead: 'Out am Abspielkopf setzen',
@@ -716,8 +717,16 @@ export default {
         scopeAll: 'Alle Quellen',
         scopeLive: 'Nur Live-Eingang',
         scopeOff: 'Aus',
+        resetDefault: 'Auf Standard zurücksetzen ({value})',
+        saving: 'Wird gespeichert …',
+        autosaved: 'Automatisch gespeichert',
+        autosaveFailed: 'Automatisches Speichern fehlgeschlagen.',
+        invalidSettings: 'Prüfe die eingegebenen Audiowerte.',
+        retryAutosave: 'Erneut versuchen',
+        scopeConfirm:
+            'Die Quellenauswahl wird gespeichert. Falls der Kanal läuft und die Auswahl geändert wurde, wird das Playout neu gestartet.',
         scopeHelp:
-            'Die Quellenauswahl wird nach einem Neustart des Playouts wirksam. Andere Einstellungen gelten sofort.',
+            'Die Quellenauswahl wird nach einem Neustart des Playouts wirksam. Andere Einstellungen werden automatisch gespeichert und übernommen.',
         compressionRatio: 'Kompressionsverhältnis',
         pauseThreshold: 'Pausenschwelle (RMS dBFS)',
         targetLufs: 'Ziel-LUFS',
@@ -729,6 +738,42 @@ export default {
         compressorRelease: 'Kompressor-Release (ms)',
         releaseAbove: 'Release über 12 dB Reduktion (ms)',
         compressorKnee: 'Kompressor-Knee (dB)',
+        help: {
+            title: 'Hilfe zur Audio-Pipeline',
+            button: 'Hilfe',
+            intro: 'Ein langsamer Leveler führt den Eingang zur Ziellautheit. Der Kompressor fängt lautere Passagen ab, und die Ausgangskorrektur passt die Verstärkung an. Der True-Peak-Limiter begrenzt die Spitzen am Ende der Verarbeitung.',
+            volume: 'Gesamtlautstärke am Ausgang. 1 lässt den Pegel unverändert, Werte über 1 verstärken.',
+            normalizeScope:
+                'Welche Quellen verarbeitet werden: alle, nur Live-Eingang oder keine. Eine Änderung der Quellenauswahl erfordert einen Neustart des Playouts.',
+            compressionRatio:
+                'Wie stark Signale über der Kompressor-Schwelle reduziert werden. Bei 3:1 werden 3 dB über der Schwelle zu 1 dB.',
+            pauseThreshold:
+                'RMS-Pegel, unter dem der Eingang als Pause gilt. In Pausen erhöht der Leveler die Verstärkung nicht, damit Rauschen nicht angehoben wird.',
+            targetLufs:
+                'Zielwert für die Kurzzeitlautheit des Levelers. EBU R 128 empfiehlt −23 LUFS für die integrierte Programmlautheit. Für YouTube und ähnliche Onlineplattformen eignen sich −16 bis −14 LUFS als Praxisrichtwert.',
+            truePeakCeiling:
+                'Höchster erlaubter True Peak am Ausgang. Der Limiter verhindert lautere Spitzen, auch zwischen den Abtastwerten.',
+            maxGain: 'Obergrenze dafür, wie stark der Leveler leises Material anheben darf.',
+            maxAttenuation: 'Untergrenze (negativ) dafür, wie stark der Leveler lautes Material absenken darf.',
+            compressorAttack:
+                'Wie schnell der Kompressor reagiert, wenn der Pegel die Schwelle überschreitet. Kurze Werte fangen Spitzen schnell ab, können aber pumpen.',
+            compressorHold:
+                'Zeit, die der Kompressor die Absenkung nach dem Pegelabfall hält, bevor er loslässt. Verhindert Flattern.',
+            compressorRelease: 'Wie schnell die Absenkung abklingt, nachdem das Signal unter die Schwelle fällt.',
+            releaseAbove: 'Release-Zeit, die stattdessen gilt, solange der Kompressor um mehr als 12 dB absenkt.',
+            compressorKnee: 'Breite des Übergangs um die Schwelle. Größere Werte komprimieren weicher.',
+            pauseReturn:
+                'Zeit ab Beginn leiser Eingänge, bis eine angehobene Verstärkung auf null zurückkehrt, damit der nächste Inhalt mit neutraler Verstärkung startet.',
+            maxOutputCorrection: 'Grenze der abschließenden Ausgangskorrektur, in beide Richtungen.',
+            outputUp: 'Maximale Geschwindigkeit, mit der die Ausgangskorrektur die Verstärkung erhöht.',
+            outputDown: 'Maximale Geschwindigkeit, mit der die Ausgangskorrektur die Verstärkung senkt.',
+            compressorThreshold: 'Pegel, ab dem der Kompressor zu reduzieren beginnt.',
+            deadBand: 'Toleranz um die Ziellautheit, innerhalb derer nicht korrigiert wird.',
+            gate: 'Leiserer Eingang wird vom Leveler ignoriert, damit Stille die Verstärkung nicht hochzieht.',
+            gainUp: 'Maximale Geschwindigkeit, mit der der Leveler die Verstärkung erhöht.',
+            gainDown:
+                'Maximale Geschwindigkeit, mit der der Leveler die Verstärkung senkt. Starke Überschreitungen können bis zum Sechsfachen nutzen.',
+        },
     },
     setup: {
         title: 'Ersteinrichtung',

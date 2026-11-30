@@ -46,6 +46,9 @@ pub(crate) fn logo_config(config: &PlayoutConfig) -> Option<LogoConfig> {
 }
 
 pub async fn player(manager: ChannelManager) -> Result<(), ServiceError> {
+    // Initialize the runtime audio controls from the same configuration that
+    // audio updates will see as running.
+    let configuration_update = manager.configuration_update.lock().await;
     let config = manager.config.read().await.clone();
     manager
         .graphics
@@ -75,6 +78,13 @@ pub async fn player(manager: ChannelManager) -> Result<(), ServiceError> {
         manager.text_overlay.clone(),
         desktop_control_callback(manager.clone()),
     )?;
+    // Source selection and dynamics start with the saved settings for this run.
+    manager.live_loudness.update(
+        config.audio.loudness_scope != "off",
+        loudness_config(&config.audio),
+    );
+    drop(configuration_update);
+
     output_config.graphics_preparation = manager.graphics.preparation();
     output_config.manual_graphics = manager.manual_graphics.clone();
     output_config.logo_control = manager.logo_control.clone();
@@ -571,11 +581,6 @@ pub(super) fn engine_output_config(
         .map_err(ServiceError::Conflict)?;
 
     let recording = recording_config(config)?;
-    // Source selection is activated at startup, after any pending restart.
-    live_loudness.update(
-        config.audio.loudness_scope != "off",
-        loudness_config(&config.audio),
-    );
 
     Ok(
         OutputConfig::new(width, height, fps, ENGINE_AUDIO_SAMPLE_RATE)
@@ -824,10 +829,46 @@ fn request_shutdown(shutdown: &CancellationToken) {
 
 #[cfg(test)]
 mod tests {
-    use super::{playout_duration, recording_config, request_shutdown};
+    use ff_engine::{
+        AudioEffectsControl, DesktopControlCallback, LiveLoudnessConfig, LiveLoudnessControl,
+        LoudnessMeterControl, TextOverlayState,
+    };
+    use tokio_util::sync::CancellationToken;
+
     use crate::player::utils::Media;
     use crate::utils::config::{EncodingSource, OutputMode, PlayoutConfig};
-    use tokio_util::sync::CancellationToken;
+
+    use super::{engine_output_config, playout_duration, recording_config, request_shutdown};
+
+    #[test]
+    fn rebuilding_output_config_preserves_live_audio_settings() {
+        let mut config = recording_test_config(OutputMode::HLS, EncodingSource::Stream);
+        config.recording.enable = false;
+        config.audio.loudness_scope = "off".into();
+        config.logging.ffmpeg_level = "warning".into();
+        config.logging.ingest_level = "warning".into();
+        let current = LiveLoudnessConfig {
+            compressor_ratio: 5.0,
+            ..LiveLoudnessConfig::default()
+        };
+        let control = LiveLoudnessControl::new(true, current);
+
+        engine_output_config(
+            &config,
+            AudioEffectsControl::default(),
+            control.clone(),
+            LoudnessMeterControl::default(),
+            Default::default(),
+            TextOverlayState::default(),
+            DesktopControlCallback::new(|_| {}),
+        )
+        .unwrap();
+
+        let settings = control.settings();
+
+        assert!(settings.enabled);
+        assert_eq!(settings.config.compressor_ratio, 5.0);
+    }
 
     fn recording_test_config(mode: OutputMode, source: EncodingSource) -> PlayoutConfig {
         let mut config = PlayoutConfig::default();

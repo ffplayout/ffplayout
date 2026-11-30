@@ -288,7 +288,8 @@ export default {
         invalidSplitPoints: 'Os pontos de corte devem estar em ordem crescente entre o início e o fim.',
         trimPreview: 'Prévia do corte',
         loadTrimPreview: 'Carregar prévia',
-        trimPreviewError: 'Não foi possível carregar a prévia. Verifique o arquivo e o suporte do navegador ao formato.',
+        trimPreviewError:
+            'Não foi possível carregar a prévia. Verifique o arquivo e o suporte do navegador ao formato.',
         tooManyCuts: 'Insira no máximo {max} pontos de corte.',
         setInAtPlayhead: 'Definir início na posição atual',
         setOutAtPlayhead: 'Definir fim na posição atual',
@@ -716,8 +717,16 @@ export default {
         scopeAll: 'Todas as fontes',
         scopeLive: 'Somente entrada ao vivo',
         scopeOff: 'Desligado',
+        resetDefault: 'Redefinir para o padrão ({value})',
+        saving: 'Salvando…',
+        autosaved: 'Salvo automaticamente',
+        autosaveFailed: 'Falha ao salvar automaticamente.',
+        invalidSettings: 'Verifique os valores de áudio inseridos.',
+        retryAutosave: 'Tentar novamente',
+        scopeConfirm:
+            'Aplique a seleção da fonte. Se o canal estiver em execução e a seleção tiver mudado, a reprodução será reiniciada.',
         scopeHelp:
-            'A seleção de fontes passa a valer após reiniciar o playout. As demais configurações são aplicadas imediatamente.',
+            'A seleção de fontes passa a valer após reiniciar o playout. As demais configurações são salvas e aplicadas automaticamente.',
         compressionRatio: 'Taxa de compressão',
         pauseThreshold: 'Limiar de pausa (RMS dBFS)',
         targetLufs: 'LUFS alvo',
@@ -729,6 +738,42 @@ export default {
         compressorRelease: 'Liberação do compressor (ms)',
         releaseAbove: 'Liberação acima de 12 dB de redução (ms)',
         compressorKnee: 'Joelho do compressor (dB)',
+        help: {
+            title: 'Ajuda do pipeline de áudio',
+            button: 'Ajuda',
+            intro: 'Um nivelador lento aproxima a entrada do nível de sonoridade desejado. O compressor controla os trechos mais altos, e a correção de saída ajusta o ganho. O limitador de pico verdadeiro controla os picos no fim da cadeia de processamento.',
+            volume: 'Volume geral da saída. 1 mantém o nível, valores acima de 1 amplificam.',
+            normalizeScope:
+                'Quais fontes são processadas: todas, só a entrada ao vivo ou nenhuma. Alterar a seleção exige reiniciar o playout.',
+            compressionRatio:
+                'Quanto os sinais acima do limiar do compressor são reduzidos. Em 3:1, 3 dB acima do limiar viram 1 dB.',
+            pauseThreshold:
+                'Nível RMS abaixo do qual a entrada conta como pausa. Nas pausas o leveler não aumenta o ganho, para não amplificar ruído.',
+            targetLufs:
+                'Alvo de sonoridade de curto prazo do nivelador. A EBU R 128 recomenda −23 LUFS para a sonoridade integrada do programa. Para o YouTube e plataformas on-line semelhantes, −16 a −14 LUFS é uma faixa de referência prática.',
+            truePeakCeiling:
+                'Maior true peak permitido na saída. O limitador impede picos mais altos, inclusive entre amostras.',
+            maxGain: 'Limite superior do quanto o leveler pode elevar material baixo.',
+            maxAttenuation: 'Limite inferior (negativo) do quanto o leveler pode reduzir material alto.',
+            compressorAttack:
+                'Rapidez com que o compressor reage quando o nível passa do limiar. Valores curtos pegam picos rápido, mas podem causar efeito de bombeamento.',
+            compressorHold:
+                'Tempo em que o compressor mantém a redução após a queda do nível, antes de soltar. Evita oscilação.',
+            compressorRelease: 'Rapidez com que a redução diminui depois que o sinal cai abaixo do limiar.',
+            releaseAbove: 'Tempo de release usado enquanto o compressor reduz mais de 12 dB.',
+            compressorKnee: 'Largura da transição ao redor do limiar. Valores maiores comprimem de forma mais suave.',
+            pauseReturn:
+                'Após o início de entrada silenciosa, tempo até um ganho elevado voltar a zero, para o próximo conteúdo começar com ganho neutro.',
+            maxOutputCorrection: 'Limite da correção final de saída, nos dois sentidos.',
+            outputUp: 'Velocidade máxima com que a correção de saída aumenta o ganho.',
+            outputDown: 'Velocidade máxima com que a correção de saída reduz o ganho.',
+            compressorThreshold: 'Nível a partir do qual o compressor começa a reduzir.',
+            deadBand: 'Tolerância ao redor do volume alvo dentro da qual não há correção.',
+            gate: 'Entrada mais baixa que isso é ignorada pelo leveler, para que o silêncio não eleve o ganho.',
+            gainUp: 'Velocidade máxima com que o leveler aumenta o ganho.',
+            gainDown:
+                'Velocidade máxima com que o leveler reduz o ganho. Ultrapassagens fortes podem usar até seis vezes essa taxa.',
+        },
     },
     setup: {
         title: 'Configuração Inicial',

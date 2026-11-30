@@ -709,7 +709,15 @@ export default {
         scopeAll: 'All sources',
         scopeLive: 'Live input only',
         scopeOff: 'Off',
-        scopeHelp: 'Source selection takes effect after restarting playout. Other settings update immediately.',
+        resetDefault: 'Reset to default ({value})',
+        saving: 'Saving…',
+        autosaved: 'Saved automatically',
+        autosaveFailed: 'Autosave failed.',
+        invalidSettings: 'Check the audio values you entered.',
+        retryAutosave: 'Retry',
+        scopeConfirm:
+            'Apply the source selection. If the channel is running and its active selection differs, playout will restart.',
+        scopeHelp: 'Source selection takes effect after restarting playout. Other settings are saved automatically.',
         compressionRatio: 'Compression ratio',
         pauseThreshold: 'Pause threshold (RMS dBFS)',
         targetLufs: 'Target LUFS',
@@ -721,6 +729,42 @@ export default {
         compressorRelease: 'Compressor release (ms)',
         releaseAbove: 'Release above 12 dB reduction (ms)',
         compressorKnee: 'Compressor knee (dB)',
+        help: {
+            title: 'Audio pipeline help',
+            button: 'Help',
+            intro: 'A slow leveler steers the input toward the target loudness. The compressor controls louder passages, and the output correction adjusts the gain. The true peak limiter caps peaks at the end of the signal chain.',
+            volume: 'Overall output volume. 1 leaves the level unchanged, values above 1 amplify.',
+            normalizeScope:
+                'Which sources are processed: all sources, only live input, or none. Changing the source selection requires restarting playout.',
+            compressionRatio:
+                'How strongly signals above the compressor threshold are reduced. At 3:1, 3 dB above the threshold become 1 dB.',
+            pauseThreshold:
+                'RMS level below which the input counts as a pause. During pauses the leveler does not raise the gain, so noise is not amplified.',
+            targetLufs:
+                'Target for the leveler’s short-term loudness. EBU R 128 recommends −23 LUFS for integrated programme loudness. For YouTube and similar online platforms, −16 to −14 LUFS is a practical target range.',
+            truePeakCeiling:
+                'Highest allowed true peak at the output. The limiter prevents louder peaks, including those between samples.',
+            maxGain: 'Upper limit for how much the leveler may raise quiet material.',
+            maxAttenuation: 'Lower limit (negative) for how much the leveler may reduce loud material.',
+            compressorAttack:
+                'How fast the compressor reacts when the level exceeds the threshold. Short values catch peaks quickly but can sound pumping.',
+            compressorHold:
+                'Time the compressor keeps the reduction after the level drops, before it releases. Prevents fluttering.',
+            compressorRelease: 'How fast the reduction fades after the signal falls below the threshold.',
+            releaseAbove: 'Release time used instead while the compressor reduces by more than 12 dB.',
+            compressorKnee: 'Width of the transition around the threshold. Larger values compress more softly.',
+            pauseReturn:
+                'After quiet input begins, the time before a raised gain returns to zero, so the next content starts at neutral gain.',
+            maxOutputCorrection: 'Limit of the final output correction, applied in both directions.',
+            outputUp: 'Maximum speed at which the output correction increases the gain.',
+            outputDown: 'Maximum speed at which the output correction reduces the gain.',
+            compressorThreshold: 'Level above which the compressor starts reducing.',
+            deadBand: 'Tolerance around the target loudness within which no correction is made.',
+            gate: 'Input quieter than this is ignored by the leveler, so silence does not drive the gain up.',
+            gainUp: 'Maximum speed at which the leveler raises the gain.',
+            gainDown:
+                'Maximum speed at which the leveler lowers the gain. Strong overshoots may use up to six times this rate.',
+        },
     },
     setup: {
         title: 'Initial Setup',

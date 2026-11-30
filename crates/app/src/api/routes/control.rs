@@ -16,7 +16,10 @@ use crate::{
         handles,
         models::{Role, TextPreset},
     },
-    player::{controller::ProcessingGuard, utils::get_data_map},
+    player::{
+        controller::{ChannelManager, ProcessingGuard},
+        utils::get_data_map,
+    },
     utils::{
         control::{ControlParams, Process, ProcessCtl, control_state, send_message},
         errors::ServiceError,
@@ -86,6 +89,7 @@ pub async fn update_audio_effects(
     ff_engine::AudioEffectsControl::new(update.volume)
         .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
 
+    let _update = manager.configuration_update.lock().await;
     let config_id = manager.config.read().await.general.id;
     handles::update_configuration_volume(&state.pool, config_id, update.volume).await?;
 
@@ -277,15 +281,21 @@ pub async fn process_control(
     // and a request that is cancelled because the client disconnected.
     // Otherwise the channel would stay stuck reporting
     // "A command is already being processed".
-    let _processing = ProcessingGuard::acquire(&manager.is_processing).ok_or_else(|| {
-        ServiceError::Conflict("A command is already being processed, please wait".to_string())
-    })?;
+    let _processing = acquire_process_command(&manager)?;
 
     run_process_command(&manager, proc.command).await
 }
 
+pub(super) fn acquire_process_command(
+    manager: &ChannelManager,
+) -> Result<ProcessingGuard, ServiceError> {
+    ProcessingGuard::acquire(&manager.is_processing).ok_or_else(|| {
+        ServiceError::Conflict("A command is already being processed, please wait".to_string())
+    })
+}
+
 async fn run_process_command(
-    manager: &crate::player::controller::ChannelManager,
+    manager: &ChannelManager,
     command: ProcessCtl,
 ) -> Result<Json<&'static str>, ServiceError> {
     match command {
@@ -310,15 +320,20 @@ async fn run_process_command(
             Ok(Json("Success"))
         }
         ProcessCtl::Restart => {
-            manager.channel.lock().await.active = false;
-            manager.stop_all(false).await;
-            manager.stop_supervisor().await;
-
-            tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
-            manager.channel.lock().await.active = true;
-            manager.start().await?;
+            restart_channel(manager).await?;
             Ok(Json("Success"))
         }
     }
+}
+
+pub(super) async fn restart_channel(manager: &ChannelManager) -> Result<(), ServiceError> {
+    manager.list_init.store(true, Ordering::SeqCst);
+    manager.channel.lock().await.active = false;
+    manager.stop_all(false).await;
+    manager.stop_supervisor().await;
+
+    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+
+    manager.channel.lock().await.active = true;
+    manager.start().await
 }

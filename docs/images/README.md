@@ -2,7 +2,7 @@
 
 [Back to the main README](../../README.md)
 
-Screenshots of the ffplayout web interface in dark mode, all 1920 pixels wide. Most images are 1080 pixels high; General Settings uses 2200 pixels, Outputs 1800 pixels and the Graphics Layer Editor 2600 pixels to show their complete content. Media names and paths use example data.
+Screenshots of the ffplayout web interface in dark mode, all 1920 pixels wide. Most images are 1080 pixels high. General Settings uses 2200 pixels, Audio 1900 pixels, Outputs 1800 pixels, and the Graphics Layer Editor 2600 pixels to show their complete content. The screenshots use example data.
 
 ## Sign In
 

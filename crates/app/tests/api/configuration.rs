@@ -103,6 +103,78 @@ async fn configuration_output_and_preset_routes_cover_crud_and_permissions() {
         .unwrap();
     let mut config: PlayoutConfig = serde_json::from_slice(&config_body).unwrap();
 
+    let patch_audio = |patch: serde_json::Value, restart_if_running: bool| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!(
+                    "/api/playout/config/1/audio?restart_if_running={restart_if_running}"
+                ))
+                .header("authorization", format!("Bearer {admin_token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(patch.to_string()))
+                .unwrap(),
+        )
+    };
+    let audio_before = serde_json::to_value(&config.audio).unwrap();
+    let response = patch_audio(
+        json!({"compressor_ratio": 4.0, "loudness_scope": "live"}),
+        true,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!manager.is_alive.load(Ordering::SeqCst));
+    assert!(manager.supervisor_handle.lock().await.is_none());
+
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let update: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(update["requires_restart"], false);
+    let mut expected_audio = audio_before.clone();
+    expected_audio["compressor_ratio"] = json!(4.0);
+    expected_audio["loudness_scope"] = json!("live");
+    expected_audio["loudness_enable"] = json!(true);
+    assert_eq!(update["audio"], expected_audio);
+
+    // A stopped channel keeps its settings if a competing process command
+    // has already acquired the guard.
+    let stop = ffplayout::player::controller::ProcessingGuard::acquire(&manager.is_processing);
+    assert!(stop.is_some());
+    assert_eq!(
+        patch_audio(json!({"loudness_scope": "off"}), true)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    drop(stop);
+
+    for invalid_patch in [
+        json!({"volume": null}),
+        json!({"volume": 0.5, "pause_return_delay_ms": 0}),
+        json!({"loudness_enable": false}),
+        json!({"logging": {"ingest_level": "debug"}}),
+    ] {
+        assert_eq!(
+            patch_audio(invalid_patch, false).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let stored = PlayoutConfig::new(&pool, 1, None).await.unwrap();
+    assert_eq!(serde_json::to_value(stored.audio).unwrap(), expected_audio);
+    assert_eq!(
+        serde_json::to_value(&manager.config.read().await.audio).unwrap(),
+        expected_audio
+    );
+    assert_eq!(manager.audio_effects.volume(), config.audio.volume);
+    let mut reset = audio_before;
+    reset.as_object_mut().unwrap().remove("loudness_enable");
+    assert_eq!(
+        patch_audio(reset, false).await.unwrap().status(),
+        StatusCode::OK
+    );
+
     // The ingest form must not save unrelated edits or output normalization
     // from other settings tabs, nor request a restart for those values.
     let mut ingest_update = config.clone();

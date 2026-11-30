@@ -1,7 +1,7 @@
 use axum::{
     Router,
     extract::DefaultBodyLimit,
-    routing::{delete, get, post, put},
+    routing::{delete, get, patch, post, put},
 };
 
 use crate::{
@@ -73,6 +73,7 @@ pub fn routes() -> Router<AppState> {
                     "/playout/config/{id}",
                     get(get_playout_config).put(update_playout_config),
                 )
+                .route("/playout/config/{id}/audio", patch(update_playout_audio))
                 .route("/playout/outputs/{id}", get(get_playout_outputs))
                 .route(
                     "/playout/outputs/{id}/{output}/retry",

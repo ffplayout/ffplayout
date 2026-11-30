@@ -66,13 +66,20 @@ async function verify() {
                         required
                     />
 
-                    <input
-                        v-model="verificationCode"
-                        type="text"
-                        :placeholder="$t('verification.codePlaceholder')"
-                        class="input w-full mt-5 focus:border-base-content/30 focus:outline-base-content/30"
-                        required
-                    />
+                    <label class="otp otp-joined mx-auto mt-5 flex" :title="$t('verification.codePlaceholder')">
+                        <span v-for="n in 6" :key="n"></span>
+                        <input
+                            v-model="verificationCode"
+                            type="text"
+                            name="verification-code"
+                            autocomplete="one-time-code"
+                            inputmode="numeric"
+                            maxlength="6"
+                            pattern="[0-9]{6}"
+                            :aria-label="$t('verification.codePlaceholder')"
+                            required
+                        />
+                    </label>
 
                     <div class="w-full mt-4 grid grid-flow-row-dense grid-cols-12 grid-rows-1 gap-2">
                         <div class="col-span-3">

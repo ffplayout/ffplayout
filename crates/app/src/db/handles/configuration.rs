@@ -6,7 +6,7 @@ use sqlx::{
 use crate::{
     db::models::{Configuration, LiveInputRecord},
     utils::{
-        config::{LiveInput, PlayoutConfig, parse_rtmp_ingest_port},
+        config::{Audio, LiveInput, PlayoutConfig, parse_rtmp_ingest_port},
         errors::ProcessError,
     },
 };
@@ -280,28 +280,7 @@ pub async fn update_configuration_on(
         .bind(config.processing.vtt_name).bind(config.processing.vtt_language)
         .bind(config.processing.vtt_default)
         .bind(config.processing.logo_high_quality).bind(config.processing.graphics_cache_mib).execute(&mut *connection).await?;
-    sqlx::query("UPDATE config_audio SET volume = $2, loudness_enable = $3, loudness_target_lufs = $4, loudness_dead_band_lu = $5, loudness_max_gain_db = $6, loudness_max_attenuation_db = $7, loudness_gain_up_db_per_second = $8, loudness_gain_down_db_per_second = $9, loudness_silence_gate_lufs = $10, loudness_true_peak_ceiling_dbtp = $11, loudness_scope = $12, compressor_ratio = $13, compressor_threshold_dbfs = $14, pause_threshold_dbfs = $15, compressor_attack_ms = $16, compressor_hold_ms = $17, compressor_release_ms = $18, compressor_strong_release_ms = $19, compressor_knee_db = $20, pause_hold_ms = $21, pause_return_delay_ms = $22, loudness_output_max_correction_db = $23, loudness_output_gain_up_db_per_second = $24, loudness_output_gain_down_db_per_second = $25 WHERE config_id = $1")
-        .bind(id).bind(config.audio.volume).bind(config.audio.loudness_scope != "off")
-        .bind(config.audio.loudness_target_lufs).bind(config.audio.loudness_dead_band_lu)
-        .bind(config.audio.loudness_max_gain_db).bind(config.audio.loudness_max_attenuation_db)
-        .bind(config.audio.loudness_gain_up_db_per_second).bind(config.audio.loudness_gain_down_db_per_second)
-        .bind(config.audio.loudness_silence_gate_lufs).bind(config.audio.loudness_true_peak_ceiling_dbtp)
-        .bind(&config.audio.loudness_scope)
-        .bind(config.audio.compressor_ratio)
-        .bind(config.audio.compressor_threshold_dbfs)
-        .bind(config.audio.pause_threshold_dbfs)
-        .bind(config.audio.compressor_attack_ms)
-        .bind(config.audio.compressor_hold_ms)
-        .bind(config.audio.compressor_release_ms)
-        .bind(config.audio.compressor_strong_release_ms)
-        .bind(config.audio.compressor_knee_db)
-        .bind(config.audio.pause_hold_ms)
-        .bind(config.audio.pause_return_delay_ms)
-        .bind(config.audio.loudness_output_max_correction_db)
-        .bind(config.audio.loudness_output_gain_up_db_per_second)
-        .bind(config.audio.loudness_output_gain_down_db_per_second)
-
-        .execute(&mut *connection).await?;
+    update_configuration_audio(&mut *connection, id, &config.audio).await?;
     {
         let listeners = &config.ingest.listeners;
         let existing: Vec<i32> = sqlx::query_scalar(
@@ -454,6 +433,37 @@ async fn activate_text_preset(
     }
 
     Ok(())
+}
+
+pub async fn update_configuration_audio<'e, E>(
+    executor: E,
+    id: i32,
+    audio: &Audio,
+) -> Result<SqliteQueryResult, ProcessError>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    Ok(sqlx::query("UPDATE config_audio SET volume = $2, loudness_enable = $3, loudness_target_lufs = $4, loudness_dead_band_lu = $5, loudness_max_gain_db = $6, loudness_max_attenuation_db = $7, loudness_gain_up_db_per_second = $8, loudness_gain_down_db_per_second = $9, loudness_silence_gate_lufs = $10, loudness_true_peak_ceiling_dbtp = $11, loudness_scope = $12, compressor_ratio = $13, compressor_threshold_dbfs = $14, pause_threshold_dbfs = $15, compressor_attack_ms = $16, compressor_hold_ms = $17, compressor_release_ms = $18, compressor_strong_release_ms = $19, compressor_knee_db = $20, pause_hold_ms = $21, pause_return_delay_ms = $22, loudness_output_max_correction_db = $23, loudness_output_gain_up_db_per_second = $24, loudness_output_gain_down_db_per_second = $25 WHERE config_id = $1")
+        .bind(id).bind(audio.volume).bind(audio.loudness_scope != "off")
+        .bind(audio.loudness_target_lufs).bind(audio.loudness_dead_band_lu)
+        .bind(audio.loudness_max_gain_db).bind(audio.loudness_max_attenuation_db)
+        .bind(audio.loudness_gain_up_db_per_second).bind(audio.loudness_gain_down_db_per_second)
+        .bind(audio.loudness_silence_gate_lufs).bind(audio.loudness_true_peak_ceiling_dbtp)
+        .bind(&audio.loudness_scope)
+        .bind(audio.compressor_ratio)
+        .bind(audio.compressor_threshold_dbfs)
+        .bind(audio.pause_threshold_dbfs)
+        .bind(audio.compressor_attack_ms)
+        .bind(audio.compressor_hold_ms)
+        .bind(audio.compressor_release_ms)
+        .bind(audio.compressor_strong_release_ms)
+        .bind(audio.compressor_knee_db)
+        .bind(audio.pause_hold_ms)
+        .bind(audio.pause_return_delay_ms)
+        .bind(audio.loudness_output_max_correction_db)
+        .bind(audio.loudness_output_gain_up_db_per_second)
+        .bind(audio.loudness_output_gain_down_db_per_second)
+        .execute(executor).await?)
 }
 
 pub async fn update_configuration_volume(

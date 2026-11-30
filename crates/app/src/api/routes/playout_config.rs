@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    sync::{Arc, PoisonError},
+    sync::{Arc, PoisonError, atomic::Ordering},
 };
 
 use axum::{
@@ -11,6 +11,7 @@ use axum::{
 use ff_graphics::style::LogoStyle;
 use protect_axum::authorities::AuthDetails;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::{
     api::{
@@ -23,11 +24,13 @@ use crate::{
     },
     file::norm_abs_path,
     utils::{
-        config::{OutputMode, PlayoutConfig, get_config},
+        config::{Audio, OutputMode, PlayoutConfig, get_config},
         errors::ServiceError,
         paths::prepare_writable_directories,
     },
 };
+
+use super::control::{acquire_process_command, restart_channel};
 
 #[derive(Debug, Serialize)]
 pub struct CodecOption {
@@ -85,6 +88,18 @@ pub struct PlayoutCodecOptions {
 #[derive(Debug, Serialize)]
 pub struct PlayoutConfigUpdate {
     pub requires_restart: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlayoutAudioUpdate {
+    audio: Audio,
+    requires_restart: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AudioUpdateQuery {
+    #[serde(default)]
+    restart_if_running: bool,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -390,6 +405,7 @@ pub async fn update_playout_config(
         .ingest_level
         .parse::<ff_engine::LogLevel>()
         .map_err(ServiceError::BadRequest)?;
+    let _update = manager.configuration_update.lock().await;
     let p = manager.channel.lock().await.storage.clone();
     let storage = Path::new(&p);
     let config = manager.config.read().await.clone();
@@ -736,7 +752,100 @@ pub async fn update_playout_config(
     Ok(Json(PlayoutConfigUpdate { requires_restart }))
 }
 
-fn validate_loudness(processing: &crate::utils::config::Audio) -> Result<(), ServiceError> {
+pub async fn update_playout_audio(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i32>,
+    user: AuthUser,
+    details: AuthDetails<Role>,
+    Query(query): Query<AudioUpdateQuery>,
+    Json(patch): Json<Map<String, Value>>,
+) -> Result<Json<PlayoutAudioUpdate>, ServiceError> {
+    ensure_any_authority(&details, &[&Role::GlobalAdmin, &Role::ChannelAdmin])?;
+    user.ensure_channel_or_admin(id)?;
+
+    let manager = {
+        let guard = state.controller.read().await;
+        guard.get(id)
+    }
+    .ok_or_else(|| ServiceError::BadRequest(format!("Channel {id} not found!")))?;
+    let processing = (query.restart_if_running && patch.contains_key("loudness_scope"))
+        .then(|| acquire_process_command(&manager))
+        .transpose()?;
+    let update = manager.configuration_update.lock().await;
+    let mut config = manager.config.write().await;
+    let update_volume = patch.contains_key("volume");
+    let mut audio = merge_audio_settings(&config.audio, patch)?;
+
+    ff_engine::AudioEffectsControl::new(audio.volume)
+        .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+    validate_loudness(&audio)?;
+    audio.loudness_enable = audio.loudness_scope != "off";
+    handles::update_configuration_audio(&state.pool, config.general.id, &audio).await?;
+
+    if update_volume {
+        manager
+            .audio_effects
+            .set_volume(audio.volume)
+            .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+    }
+
+    let running = manager
+        .running_config()
+        .filter(|_| manager.is_alive.load(Ordering::SeqCst));
+    let active_scope = running
+        .as_ref()
+        .map_or(audio.loudness_scope.as_str(), |config| {
+            config.audio.loudness_scope.as_str()
+        });
+    let mut requires_restart = active_scope != audio.loudness_scope;
+
+    manager.live_loudness.update(
+        active_scope != "off",
+        crate::player::controller::loudness_config(&audio),
+    );
+    config.audio = audio.clone();
+    drop(config);
+    drop(update);
+
+    if let Some(processing) = processing
+        && requires_restart
+    {
+        // Keep the command guard until the restart finishes, including if the
+        // client navigates away before it receives the response.
+        tokio::spawn(async move {
+            let _processing = processing;
+            restart_channel(&manager).await
+        })
+        .await??;
+        requires_restart = false;
+    }
+
+    Ok(Json(PlayoutAudioUpdate {
+        audio,
+        requires_restart,
+    }))
+}
+
+fn merge_audio_settings(current: &Audio, patch: Map<String, Value>) -> Result<Audio, ServiceError> {
+    let Value::Object(mut settings) = serde_json::to_value(current)? else {
+        return Err(ServiceError::InternalServerError);
+    };
+
+    for (key, value) in patch {
+        if key == "loudness_enable" || !settings.contains_key(&key) {
+            return Err(ServiceError::BadRequest(format!(
+                "Unknown audio setting: {key}"
+            )));
+        }
+
+        settings.insert(key, value);
+    }
+
+    serde_json::from_value(Value::Object(settings))
+        .map_err(|error| ServiceError::BadRequest(format!("Invalid audio settings: {error}")))
+}
+
+fn validate_loudness(processing: &Audio) -> Result<(), ServiceError> {
     if !matches!(processing.loudness_scope.as_str(), "all" | "live" | "off") {
         return Err(ServiceError::BadRequest(
             "Invalid audio dynamics settings".to_string(),

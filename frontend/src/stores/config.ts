@@ -2,10 +2,14 @@ import { cloneDeep } from 'es-toolkit/object'
 import { defineStore } from 'pinia'
 
 import { authFetch } from '@/composables/authFetch'
+import type { Audio } from '@/types/playout_config'
 import { useAuth } from './auth'
 import { useIndex } from './index'
 import { i18n } from '../i18n'
 import { stringFormatter } from '../composables/helper'
+
+type AudioUpdate = { audio: Audio; requires_restart: boolean }
+const pendingAudioUpdates = new Map<number, Promise<AudioUpdate | undefined>>()
 
 export const useConfig = defineStore('config', {
     state: () => ({
@@ -17,6 +21,7 @@ export const useConfig = defineStore('config', {
         playlistLength: 86400.0,
         playout: {} as PlayoutConfigExt,
         playoutSaved: {} as PlayoutConfigExt,
+        playoutConfigChannel: undefined as number | undefined,
         outputs: [] as PlayoutOutput[],
         outputCodecs: {
             desktop_available: false,
@@ -113,12 +118,16 @@ export const useConfig = defineStore('config', {
             const authStore = useAuth()
             const indexStore = useIndex()
             const id = this.channels[this.i]?.id
+            if (id === undefined) return
+            await pendingAudioUpdates.get(id)?.catch(() => undefined)
+            if (this.channels[this.i]?.id !== id) return
 
             await authFetch<PlayoutConfigExt>(`/api/playout/config/${id}`, {
                 method: 'GET',
                 headers: authStore.authHeader,
             })
                 .then((data: PlayoutConfigExt) => {
+                    if (this.channels[this.i]?.id !== id) return
                     data.playlist.startInSec = timeToSeconds(data.playlist.day_start ?? 0)
                     data.playlist.lengthInSec = timeToSeconds(data.playlist.length ?? this.playlistLength)
 
@@ -142,10 +151,50 @@ export const useConfig = defineStore('config', {
                     }
                     this.playout = data
                     this.playoutSaved = cloneDeep(data)
+                    this.playoutConfigChannel = id
                 })
                 .catch(() => {
                     indexStore.msgAlert('error', i18n.t('config.noPlayoutConfig'), 3)
                 })
+        },
+
+        async patchAudioConfig(
+            id: number,
+            getPatch: () => Partial<Audio>,
+            {
+                onSaved,
+                restartIfRunning = false,
+            }: {
+                onSaved?: (patch: Partial<Audio>) => void
+                restartIfRunning?: boolean
+            } = {},
+        ) {
+            const authStore = useAuth()
+            const previous = pendingAudioUpdates.get(id)
+            const update = (async () => {
+                await previous?.catch(() => undefined)
+                const patch = getPatch()
+                if (Object.keys(patch).length === 0) return
+
+                const query = restartIfRunning ? '?restart_if_running=true' : ''
+                const result = await authFetch<AudioUpdate>(`/api/playout/config/${id}/audio${query}`, {
+                    method: 'PATCH',
+                    headers: { ...this.contentType, ...authStore.authHeader },
+                    body: JSON.stringify(patch),
+                })
+                if (this.playoutConfigChannel === id) {
+                    Object.assign(this.playout.audio, result.audio)
+                    Object.assign(this.playoutSaved.audio, result.audio)
+                }
+                onSaved?.(patch)
+                return result
+            })()
+            pendingAudioUpdates.set(id, update)
+            try {
+                return await update
+            } finally {
+                if (pendingAudioUpdates.get(id) === update) pendingAudioUpdates.delete(id)
+            }
         },
 
         async getPlayoutOutputs() {
