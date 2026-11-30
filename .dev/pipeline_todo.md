@@ -1,9 +1,9 @@
 # Pipeline implementation backlog
 
-This backlog covers the configuration storage prepared by migration 4 and 5
-(`00004_pipeline_options.sql` and `00005_output_metadata_and_live_listeners.sql`). The migrations intentionally create safe
-defaults; options below remain inactive until their work package is
-implemented and tested.
+This backlog tracks work based on configuration storage introduced by migrations
+4 and 5 (`00004_pipeline_options.sql` and
+`00005_output_live_inputs_and_audio_processing.sql`). The migrations create safe
+defaults. Completed work packages describe options already supported by the pipeline.
 
 Each package is designed to be completed independently by a future agent. Do
 not expose a field in the API or frontend before its engine path validates and
@@ -19,8 +19,7 @@ uses it.
 - Keep enforced operational settings, such as network timeouts and HLS segment
   management, under ffplayout's control.
 - Add database, API, engine, and UI tests as part of the same package.
-- Migration 5 is unstable only until the next release that contains it. After
-  that release, add new migrations instead of editing it.
+- Migration 5 shipped in v2.10.0. Make further schema changes in new migrations.
 
 ## 1. Source protocol and demuxer options
 
@@ -66,9 +65,10 @@ not a default. Only the RTMP/SRT connection-listener work belongs here.
   `id`; an active takeover is not pre-empted automatically.
 - [x] Migrate the former RTMP address and enabled state into its
   `rtmp`/`connection` entry; the legacy API fields are not retained.
-- [ ] Expose per-listener runtime state and actionable failure reasons
-  separately from persisted configuration (for example listening, connected,
-  on air, and last failure).
+- [x] Expose listener sessions, readiness, selection, and the active takeover
+  through playout status events.
+- [ ] Report explicit listening and retry states and the last actionable
+  listener failure in runtime status. Failures are currently reported in logs.
 - ~~Expose and enforce `max_duration_seconds` as a hard cutoff for RTMP/SRT connection listeners.~~
   Not planned: a fixed limit could interrupt a legitimate long broadcast.
 
@@ -256,8 +256,9 @@ formats fail before playout starts.
 
 **Depends on:** packages 2 and 2a.
 
-- [ ] Build FFmpeg with the NDI SDK under an explicit Cargo/build feature and
-  expose whether that capability is available.
+- [ ] Evaluate direct integration with the NDI SDK for discovery and receive.
+  Upstream FFmpeg removed `libndi_newtek`. Gate the chosen backend behind an
+  explicit build feature and expose its availability.
 - [ ] Implement discovery and selection by the stable NDI source name.
 - [ ] Map receiver availability and reconnect events to observable runtime
   state, not directly to playout takeover.
