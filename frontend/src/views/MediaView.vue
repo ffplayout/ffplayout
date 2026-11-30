@@ -77,7 +77,11 @@ onMounted(async () => {
 
     extensions.value = extensionsArr.value.join(', ')
 
-    if (!mediaStore.folderTree.parent || !mediaStore.currentPath) {
+    if (
+        mediaStore.folderTreeChannel !== configStore.channels[configStore.i]?.id ||
+        !mediaStore.folderTree.parent ||
+        !mediaStore.currentPath
+    ) {
         await mediaStore.getTree('')
     }
 })
@@ -486,7 +490,7 @@ async function uploadFiles(upl: boolean) {
                                         </td>
                                         <td class="ps-2 pe-3.5 py-1.5 flex justify-end gap-2">
                                             <button
-                                                class="opacity-30 hover:opacity-100 cursor-pointer"
+                                                class="opacity-30 w-7 hover:opacity-100 cursor-pointer"
                                                 @click="
                                                     setRenameValues(
                                                         `/${mediaStore.folderTree.source}/${folder.name}`.replace(
@@ -537,14 +541,14 @@ async function uploadFiles(upl: boolean) {
                                             {{ element.name }}
                                         </td>
                                         <td class="px-2 py-1.5 flex">
+                                            <div class="inline-block w-20.5">{{ toMin(element.duration) }}</div>
+
                                             <button
                                                 class="w-7 cursor-pointer"
                                                 @click=";((showPreviewModal = true), setPreviewData(element.name))"
                                             >
                                                 <i class="bi-play-fill" />
                                             </button>
-
-                                            <div class="inline-block w-20.5">{{ toMin(element.duration) }}</div>
 
                                             <button
                                                 class="w-7 cursor-pointer"

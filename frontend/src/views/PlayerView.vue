@@ -33,6 +33,7 @@ dayjs.extend(utc)
 import PlayerControl from '@/components/player/PlayerControl.vue'
 import MediaBrowser from '@/components/MediaBrowser.vue'
 import PlaylistTable from '@/components/player/PlaylistTable.vue'
+import ClipTrimPreview from '@/components/player/ClipTrimPreview.vue'
 import PlaylistGraphicsEditor from '@/components/graphics/PlaylistGraphicsEditor.vue'
 import GenericModal from '@/components/utils/GenericModal.vue'
 import FileBrowserModal from '@/components/utils/FileBrowserModal.vue'
@@ -43,8 +44,10 @@ import SvgIcon from '@/components/utils/SvgIcon.vue'
 
 import { authFetch } from '@/composables/authFetch'
 import { browseChannelPaths } from '@/composables/fileBrowser'
+import { evenlySpacedCuts, maxClipCuts, validClipCuts } from '@/composables/clipSplit'
 import { stringFormatter, playlistOperations } from '@/composables/helper'
 import { createFilePreviewUrl, storagePreviewPath } from '@/composables/fileAccess'
+import { hasPlaylistGraphics } from '@/composables/playlistGraphics'
 import { useAuth } from '@/stores/auth'
 import { useIndex } from '@/stores/index'
 import { useConfig } from '@/stores/config'
@@ -100,11 +103,18 @@ const newSource = ref({
 const sourceBrowserField = ref<'source' | 'audio'>()
 const inspectingSource = ref(false)
 const graphicsValid = ref(true)
-const hasGraphics = computed(
+const validSplit = computed(
     () =>
-        newSource.value.graphics != null &&
-        (!Array.isArray(newSource.value.graphics) || newSource.value.graphics.length > 0),
+        splitCount.value === 0 ||
+        (splitCount.value <= maxClipCuts &&
+            splitCount.value === splitTimes.value.length &&
+            validClipCuts(
+                newSource.value.in,
+                newSource.value.out,
+                splitTimes.value.map((cut) => cut.val),
+            )),
 )
+const hasGraphics = computed(() => hasPlaylistGraphics(newSource.value.graphics))
 let sourceInspection: AbortController | undefined
 const sourceBrowserPath = computed(() =>
     sourceBrowserField.value ? (newSource.value[sourceBrowserField.value] ?? '') : '',
@@ -178,12 +188,13 @@ watch(
     },
 )
 
-watch(
-    () => configStore.channels[configStore.i]?.id,
-    () => {
-        if (showSourceModal.value) processSource(false)
-    },
-)
+watch([listDate, () => configStore.channels[configStore.i]?.id], () => {
+    if (showSourceModal.value) processSource(false)
+    showCopyModal.value = false
+    showImportModal.value = false
+    showDeleteModal.value = false
+    textFile.value = null
+})
 
 switch (locale.value) {
     case 'de':
@@ -282,15 +293,16 @@ async function setPreviewData(path: string) {
 }
 
 function splitClip() {
-    splitTimes.value = []
-    for (let i = 0; i < splitCount.value; i++) {
-        splitTimes.value.push({ id: i, val: (newSource.value.out / (splitCount.value + 1)) * (i + 1) })
-    }
+    splitTimes.value = evenlySpacedCuts(newSource.value.in, newSource.value.out, splitCount.value).map((val, id) => ({
+        id,
+        val,
+    }))
 }
 
 function splitSource(pos: number) {
     for (let i = 0; i < splitTimes.value.length; i++) {
         const source = cloneDeep(newSource.value)
+        if (i > 0) source.uid = genUID()
         source.out = splitTimes.value[i]?.val ?? 0
 
         if (i > 0) {
@@ -307,6 +319,7 @@ function splitSource(pos: number) {
     }
 
     const source = cloneDeep(newSource.value)
+    source.uid = genUID()
     source.in = splitTimes.value[splitCount.value - 1]?.val ?? 0
 
     if (pos === -1) {
@@ -317,7 +330,7 @@ function splitSource(pos: number) {
 }
 
 function processSource(process: boolean) {
-    if (process && inspectingSource.value) return
+    if (process && (playlistStore.isLoading || inspectingSource.value || !validSplit.value)) return
     if (process && (!graphicsValid.value || (splitCount.value > 0 && hasGraphics.value))) {
         indexStore.msgAlert(
             'error',
@@ -360,6 +373,7 @@ function processSource(process: boolean) {
 }
 
 function editPlaylistItem(i: number) {
+    if (playlistStore.isLoading) return
     const item = playlistStore.playlist[i]
     if (!item) return
     editId.value = i
@@ -400,43 +414,48 @@ function onFileChange(evt: any) {
 
 async function importPlaylist(imp: boolean) {
     showImportModal.value = false
+    const file = textFile.value?.[0]
+    textFile.value = null
 
-    if (imp) {
-        if (!textFile.value || !textFile.value[0]) {
-            return
-        }
+    const channel = configStore.channels[configStore.i]?.id
+    if (!imp || !file || channel == null || playlistStore.isLoading) return
 
-        const formData = new FormData()
-        formData.append(textFile.value[0].name, textFile.value[0])
+    const date = listDate.value
+    let requestId = playlistStore.playlistRequestId
+    const isCurrentImport = () =>
+        requestId === playlistStore.playlistRequestId &&
+        channel === configStore.channels[configStore.i]?.id &&
+        date === listDate.value
+    const formData = new FormData()
+    formData.append(file.name, file)
 
-        playlistStore.isLoading = true
-        await authFetch<any>(
-            `/api/file/${configStore.channels[configStore.i]?.id}/import?file=${encodeURIComponent(textFile.value[0].name)}&date=${
-                listDate.value
-            }`,
+    playlistStore.isLoading = true
+    try {
+        const response = await authFetch<string>(
+            `/api/file/${channel}/import?file=${encodeURIComponent(file.name)}&date=${date}`,
             {
                 method: 'PUT',
                 headers: authStore.authHeader,
                 body: formData,
             },
         )
-            .then(async (response) => {
-                indexStore.msgAlert('success', response, 2)
-                await playlistStore.getPlaylist(listDate.value)
-            })
-            .catch((e: string) => {
-                indexStore.msgAlert('error', e, 4)
-            })
-    }
+        if (!isCurrentImport()) return
 
-    playlistStore.isLoading = false
-    textFile.value = null
+        indexStore.msgAlert('success', response, 2)
+        const reload = playlistStore.getPlaylist(date)
+        requestId = playlistStore.playlistRequestId
+        await reload
+    } catch (error) {
+        if (isCurrentImport()) indexStore.msgAlert('error', String(error), 4)
+    } finally {
+        if (requestId === playlistStore.playlistRequestId) playlistStore.isLoading = false
+    }
 }
 
 async function savePlaylist(save: boolean) {
     showCopyModal.value = false
 
-    if (save) {
+    if (save && !playlistStore.isLoading) {
         if (playlistStore.playlist.length === 0) {
             return
         }
@@ -480,19 +499,28 @@ async function savePlaylist(save: boolean) {
 async function deletePlaylist(del: boolean) {
     showDeleteModal.value = false
 
-    if (del) {
-        await authFetch(`/api/playlist/${configStore.channels[configStore.i]?.id}/${listDate.value}`, {
-            method: 'DELETE',
-            headers: { ...configStore.contentType, ...authStore.authHeader },
-        })
-            .then(() => {
-                playlistStore.playlist = []
-                playlistStore.markSaved()
-                indexStore.msgAlert('warning', t('player.deleteSuccess'), 2)
-            })
-            .catch((e) => {
-                indexStore.msgAlert('error', e instanceof Error ? e.message : String(e), 4)
-            })
+    const channel = configStore.channels[configStore.i]?.id
+    if (!del || channel == null || playlistStore.isLoading) return
+
+    const date = listDate.value
+    const requestId = playlistStore.playlistRequestId
+    const isCurrentDeletion = () =>
+        requestId === playlistStore.playlistRequestId &&
+        configStore.channels[configStore.i]?.id === channel &&
+        listDate.value === date
+
+    playlistStore.isLoading = true
+    try {
+        await playlistStore.deletePlaylist(channel, date)
+        if (isCurrentDeletion()) {
+            playlistStore.playlist = []
+            playlistStore.markSaved()
+            indexStore.msgAlert('warning', t('player.deleteSuccess'), 2)
+        }
+    } catch (error) {
+        if (isCurrentDeletion()) indexStore.msgAlert('error', String(error), 4)
+    } finally {
+        if (requestId === playlistStore.playlistRequestId) playlistStore.isLoading = false
     }
 }
 </script>
@@ -551,7 +579,11 @@ async function deletePlaylist(del: boolean) {
             </div>
         </div>
 
-        <div v-if="configStore.playout.processing.mode === 'playlist'" class="h-16 join flex justify-end p-3">
+        <fieldset
+            v-if="configStore.playout.processing.mode === 'playlist'"
+            :disabled="playlistStore.isLoading"
+            class="h-16 join flex justify-end p-3"
+        >
             <button class="btn btn-sm btn-primary join-item" :title="t('player.copy')" @click="showCopyModal = true">
                 <i class="bi-files" />
             </button>
@@ -605,7 +637,7 @@ async function deletePlaylist(del: boolean) {
             >
                 <i class="bi-trash" />
             </button>
-        </div>
+        </fieldset>
 
         <GenericModal
             :show="showPreviewModal"
@@ -641,7 +673,13 @@ async function deletePlaylist(del: boolean) {
             :show="showSourceModal"
             :title="t('player.addEdit')"
             :modal-action="processSource"
-            :confirm-disabled="inspectingSource || !graphicsValid || (splitCount > 0 && hasGraphics)"
+            :confirm-disabled="
+                playlistStore.isLoading ||
+                inspectingSource ||
+                !validSplit ||
+                !graphicsValid ||
+                (splitCount > 0 && hasGraphics)
+            "
         >
             <div class="w-full md:w-[min(56rem,80vw)]">
                 <div v-if="inspectingSource" role="status" class="flex justify-center py-2">
@@ -649,6 +687,14 @@ async function deletePlaylist(del: boolean) {
                 </div>
                 <fieldset :disabled="inspectingSource" class="grid gap-5 md:grid-cols-2">
                     <div>
+                        <ClipTrimPreview
+                            v-if="showSourceModal && !inspectingSource && !sourceBrowserField"
+                            v-model:in-point="newSource.in"
+                            v-model:out-point="newSource.out"
+                            :channel="configStore.channels[configStore.i]?.id"
+                            :storage="configStore.channels[configStore.i]?.storage ?? ''"
+                            :source="newSource.source"
+                        />
                         <fieldset class="fieldset">
                             <legend class="fieldset-legend">{{ t('player.title') }}</legend>
                             <input v-model="newSource.title" type="text" name="source" class="input input-sm w-full" />
@@ -724,6 +770,7 @@ async function deletePlaylist(del: boolean) {
                                 :disabled="hasGraphics"
                                 type="number"
                                 min="0"
+                                :max="maxClipCuts"
                                 step="1"
                                 class="input input-sm w-full"
                                 @change="splitClip"
@@ -736,6 +783,12 @@ async function deletePlaylist(del: boolean) {
                         <div v-for="time in splitTimes" :key="time.id" class="form-control mt-2">
                             <TimePicker v-model="time.val" />
                         </div>
+                        <p v-if="splitCount > maxClipCuts" role="alert" class="mt-2 text-sm text-error">
+                            {{ t('player.tooManyCuts', { max: maxClipCuts }) }}
+                        </p>
+                        <p v-else-if="!validSplit" role="alert" class="mt-2 text-sm text-error">
+                            {{ t('player.invalidSplitPoints') }}
+                        </p>
                     </div>
                     <fieldset :disabled="splitCount > 0" class="min-w-0">
                         <p v-if="splitCount > 0" class="text-sm text-base-content/70">

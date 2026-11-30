@@ -61,6 +61,11 @@ const controlsUnlocked = ref(false)
 const lastReportedRunning = ref<boolean | null>(null)
 const moqAudioLevel = ref<AudioLevel | null>(null)
 const volumeLevel = ref(configStore.playout.audio?.volume ?? 1)
+const volumeBeforeMute = new Map<number, number>()
+const volumeWrites = new Map<number, Promise<void>>()
+const volumeSyncDelay = 500
+let volumeSync = { waiting: false, resumeAt: 0 }
+const volumeChannel = computed(() => configStore.channels[configStore.i]?.id)
 const liveRequestPending = ref(false)
 const ingestStatusReceived = ref(false)
 const liveInputs = computed(() => {
@@ -212,6 +217,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+    applyVolumeControl.cancel()
+    volumeSync = { waiting: false, resumeAt: 0 }
     indexStore.sseConnected = false
     close()
     playlistStore.liveScheduledClip = undefined
@@ -250,6 +257,15 @@ watch([data], () => {
                 updateControlsForStatus(false)
             } else {
                 playlistStore.setStatus(playout_status)
+                if (
+                    typeof playout_status.volume === 'number' &&
+                    Number.isFinite(playout_status.volume) &&
+                    !volumeSync.waiting &&
+                    (volumeChannel.value === undefined || !volumeWrites.has(volumeChannel.value)) &&
+                    performance.now() >= volumeSync.resumeAt
+                ) {
+                    volumeLevel.value = playout_status.volume
+                }
                 updateControlsForStatus(true)
             }
             ingestStatusReceived.value = true
@@ -264,6 +280,8 @@ watch([data], () => {
 
 watch([i], () => {
     controlsUnlocked.value = false
+    applyVolumeControl.cancel()
+    volumeSync = { waiting: false, resumeAt: 0 }
     lastReportedRunning.value = null
     resetStatus()
     volumeLevel.value = configStore.playout.audio?.volume ?? 1
@@ -329,30 +347,53 @@ function volumeIcon() {
 }
 
 const applyVolumeControl = throttle(async () => {
-    if (!controlsUnlocked.value) return
+    const channel = volumeChannel.value
+    const sync = volumeSync
+    if (!controlsUnlocked.value || channel === undefined || sync.waiting) return
+
+    const pending = volumeWrites.get(channel)
+    if (pending) {
+        // Coalesce inputs while the previous write finishes.
+        sync.waiting = true
+        await pending
+        if (sync === volumeSync) {
+            sync.waiting = false
+            queueVolumeControl()
+        }
+        return
+    }
 
     const volume = Math.min(1.5, Math.max(0, Number(volumeLevel.value) || 0))
     volumeLevel.value = volume
     configStore.playout.audio.volume = volume
-
-    try {
-        await configStore.applyAudioEffects(volume)
-    } catch (error) {
+    const request = configStore.applyAudioEffects(volume).catch((error) => {
         indexStore.msgAlert('error', error instanceof Error ? error.message : String(error), 3)
-    }
+    })
+    volumeWrites.set(channel, request)
+    await request
+    volumeWrites.delete(channel)
+    if (channel === volumeChannel.value) volumeSync.resumeAt = performance.now() + volumeSyncDelay
 }, 250)
 
-function muteAudio() {
+function queueVolumeControl() {
     if (!controlsUnlocked.value) return
 
-    if (configStore.playout.audio.volume === 0) {
-        volumeLevel.value = 1
+    // Keep local input visible while throttled writes and status updates cross in flight.
+    volumeSync.resumeAt = performance.now() + volumeSyncDelay
+    applyVolumeControl()
+}
+
+function muteAudio() {
+    const channel = volumeChannel.value
+    if (!controlsUnlocked.value || channel === undefined) return
+
+    if (volumeLevel.value === 0) {
+        volumeLevel.value = volumeBeforeMute.get(channel) ?? 1
     } else {
+        volumeBeforeMute.set(channel, volumeLevel.value)
         volumeLevel.value = 0
     }
-
-    configStore.playout.audio.volume = volumeLevel.value
-    configStore.applyAudioEffects(volumeLevel.value)
+    queueVolumeControl()
 }
 
 async function clock() {
@@ -580,7 +621,7 @@ function runControl(button: PlayerControlButton) {
                             class="range range-vertical range-primary disabled:opacity-100 border border-base-content/30 bg-base-300 self-stretch min-h-20 shrink-0"
                             style="height: auto; --range-thumb-size: 0.875rem; --range-p: 0.125rem"
                             :disabled="!controlsUnlocked"
-                            @input="applyVolumeControl"
+                            @input="queueVolumeControl"
                         />
                     </div>
                     <div class="flex items-center justify-center">

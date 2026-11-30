@@ -11,6 +11,9 @@
     },
     {
       "path": "./frontend/tsconfig.app.json"
+    },
+    {
+      "path": "./frontend/tsconfig.test.json"
     }
   ]
 }

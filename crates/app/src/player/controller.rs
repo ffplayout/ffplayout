@@ -1208,6 +1208,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn playout_status_reports_runtime_volume() {
+        let (manager, _pool) = channel_manager().await;
+        let desktop_volume = manager.audio_effects.clone();
+
+        desktop_volume.set_volume(0.25).unwrap();
+
+        let status = crate::player::utils::get_data_map(&manager).await;
+
+        assert_eq!(status["volume"], 0.25);
+
+        tokio::fs::remove_dir_all(manager.storage.root.read().await.clone())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn saving_listener_changes_updates_labels_and_replaces_the_desired_set() {
         let (manager, pool) = channel_manager().await;
         let mut saved = manager.config.read().await.clone();

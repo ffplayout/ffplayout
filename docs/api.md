@@ -175,6 +175,10 @@ Process stop and restart remain available. The `ingest` field in current-media
 responses and playout events indicates an actual live takeover, not merely a
 listener waiting for a connection.
 
+Current-media responses and events from running playouts also report `volume`,
+the runtime playout volume as a number (`1.0` is unity gain). With infinite
+playlists they include `playlist_date`, the date of the playlist file in use.
+
 Manual ingest selection requires automatic takeover to be disabled for that
 listener and the current listener's `session` token from `ingest_inputs` in
 the playout SSE events. Automatic-mode listeners, stale sessions, unavailable

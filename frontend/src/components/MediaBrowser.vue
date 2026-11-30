@@ -1,22 +1,28 @@
 <script setup lang="ts">
 import VirtualList from 'vue-virtual-sortable'
 
-import { ref, onMounted, watch } from 'vue'
-import { useWindowSize } from '@vueuse/core'
+import { computed, onMounted, shallowRef, watch } from 'vue'
+import { useMediaQuery, useWindowSize } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
 
 import { stringFormatter } from '@/composables/helper'
+import { emptySelection, mediaRowsDragType, selectRow, touchDragGroup } from '@/composables/playlistSelection'
 import { useConfig } from '@/stores/config'
 import { useMedia } from '@/stores/media'
 
 const { width } = useWindowSize({ initialWidth: 800 })
+const touch = useMediaQuery('(pointer: coarse)')
 const { secToHMS, mediaType } = stringFormatter()
 
 const configStore = useConfig()
 const mediaStore = useMedia()
 const { i } = storeToRefs(useConfig())
+const channelId = computed(() => configStore.channels[i.value]?.id)
 
-const dragGroup = ref({ name: 'dragGroup', pull: 'clone', put: false })
+const fileSelection = shallowRef(emptySelection())
+const dragEnabled = computed(() => width.value > 739 && configStore.playout.processing.mode === 'playlist')
+const touchSortable = computed(() => touch.value && dragEnabled.value && !mediaStore.isLoading)
+const touchGroup = { name: touchDragGroup, pull: 'clone' as const, put: false }
 
 defineProps({
     preview: {
@@ -28,17 +34,59 @@ defineProps({
 })
 
 onMounted(async () => {
-    if (!mediaStore.folderTree.parent || !mediaStore.currentPath) {
+    if (mediaStore.folderTreeChannel !== channelId.value || !mediaStore.folderTree.parent || !mediaStore.currentPath) {
         await mediaStore.getTree('')
     }
 })
 
-watch([i], () => {
+watch(channelId, () => {
     mediaStore.getTree('')
 })
+
+watch([channelId, () => mediaStore.folderTree.source], () => {
+    fileSelection.value = emptySelection()
+})
+
+function selectFile(name: string, event: MouseEvent) {
+    fileSelection.value = selectRow(
+        fileSelection.value,
+        mediaStore.folderTree.files.map((file) => file.name),
+        name,
+        event.shiftKey,
+        event.ctrlKey || event.metaKey,
+    )
+}
+
+function clearSelectionOnBackground(event: MouseEvent) {
+    if (!(event.target as HTMLElement).closest('li, button') && fileSelection.value.keys.size) {
+        fileSelection.value = emptySelection()
+    }
+}
+
+function dragFiles(name: string, event: DragEvent) {
+    const channel = channelId.value
+    if (
+        !event.dataTransfer ||
+        mediaStore.isLoading ||
+        channel === undefined ||
+        mediaStore.folderTreeChannel !== channel
+    ) {
+        return
+    }
+
+    const keys = fileSelection.value.keys
+    const names = keys.has(name)
+        ? mediaStore.folderTree.files.filter((file) => keys.has(file.name)).map((file) => file.name)
+        : [name]
+    event.dataTransfer.effectAllowed = 'copy'
+    event.dataTransfer.setData(
+        mediaRowsDragType,
+        JSON.stringify({ channel, folder: mediaStore.folderTree.source, names }),
+    )
+}
 </script>
 <template>
-    <div class="h-full">
+    <div class="h-full min-h-0" @click="clearSelectionOnBackground">
         <div v-if="mediaStore.isLoading" class="h-full w-full absolute z-10 flex justify-center bg-base-100/70">
             <span class="loading loading-spinner loading-lg" />
         </div>
@@ -71,18 +119,18 @@ watch([i], () => {
             <VirtualList
                 v-if="mediaStore.folderTree.files.length > 0 || mediaStore.folderTree.folders.length > 0"
                 id="mediaList"
-                v-model="mediaStore.folderTree.files"
+                :key="Number(touchSortable)"
+                :model-value="mediaStore.folderTree.files"
                 class="w-full h-full"
-                :handle="'.handle'"
-                :group="dragGroup"
                 :data-key="'name'"
-                ghost-class="sortable-ghost"
                 wrap-tag="ul"
                 wrap-class="list-none text-sm"
-                chosen-class="cursor-grabbing"
-                placeholder-class="media-placeholder"
-                :animation="50"
+                :disabled="!touchSortable"
+                :handle="'.touch-drag-handle'"
+                :group="touchGroup"
                 :sortable="false"
+                ghost-class="opacity-60"
+                placeholder-class="opacity-40"
             >
                 <template #header>
                     <ul class="border-b border-base-content/20 list-none text-sm">
@@ -106,7 +154,13 @@ watch([i], () => {
                         :id="`file-${index}`"
                         :key="item.name"
                         class="grid grid-cols-[30px_auto_32px_62px] border-b border-base-content/20 py-1.5 items-center"
-                        :class="mediaStore.folderTree.folders.length % 2 === 0 ? 'even:bg-base-200' : 'odd:bg-base-200'"
+                        :class="[
+                            mediaStore.folderTree.folders.length % 2 === 0 ? 'even:bg-base-200' : 'odd:bg-base-200',
+                            { 'bg-(--my-blue)/25!': fileSelection.keys.has(item.name) },
+                        ]"
+                        :draggable="!touch && dragEnabled"
+                        @dragstart="dragFiles(item.name, $event)"
+                        @click="selectFile(item.name, $event)"
                     >
                         <div class="px-2" :class="{ timeHidden: configStore.playout.playlist.infinit }">
                             <i v-if="mediaType(item.name) === 'audio'" class="bi-music-note-beamed" />
@@ -114,16 +168,18 @@ watch([i], () => {
                             <i v-else-if="mediaType(item.name) === 'image'" class="bi-file-earmark-image" />
                             <i v-else class="bi-file-binary" />
                         </div>
-                        <div
-                            class="truncate"
+                        <button
+                            type="button"
+                            class="touch-drag-handle truncate text-left"
+                            :aria-pressed="fileSelection.keys.has(item.name)"
                             :class="{
-                                'handle cursor-grab': width > 739 && configStore.playout.processing.mode === 'playlist',
+                                'cursor-grab': dragEnabled,
                             }"
                         >
                             {{ item.name }}
-                        </div>
+                        </button>
                         <div class="text-center leading-3">
-                            <button class="cursor-pointer" @click="preview(item.name)">
+                            <button class="cursor-pointer" @click.stop="preview(item.name)">
                                 <i class="bi-play-fill" />
                             </button>
                         </div>

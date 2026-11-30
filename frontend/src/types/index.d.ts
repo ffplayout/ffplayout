@@ -192,6 +192,7 @@ declare global {
         title?: string | null
         source: string
         audio?: string
+        custom_filter?: string
         graphics?: unknown
         duration: number
         in: number
@@ -272,6 +273,7 @@ declare global {
         media: PlaylistItem
         index: number
         playlist_date?: string
+        volume?: number
         audio?: AudioLevel
         loudness?: LiveLoudnessMetrics
         ingest: boolean

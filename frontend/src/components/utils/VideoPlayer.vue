@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import type { HlsJsVideoElement } from '@videojs/html/media/hlsjs-video'
+import '@videojs/html/audio/player'
+import '@videojs/html/audio/neutral-skin'
 import '@videojs/html/video/player'
 import '@videojs/html/video/neutral-skin'
 import '@videojs/html/live-video/player'
@@ -10,8 +12,12 @@ import '@videojs/html/media/hlsjs-video'
 // Keep Vue's self-component resolution distinct from the <video-player> element.
 defineOptions({ name: 'VideoPlayback' })
 
-const props = withDefaults(defineProps<{ src: string; type?: string; live?: boolean }>(), { live: false })
-const media = shallowRef<HTMLVideoElement | HlsJsVideoElement>()
+const props = withDefaults(
+    defineProps<{ src: string; type?: string; live?: boolean; audio?: boolean; preload?: 'auto' | 'metadata' }>(),
+    { live: false, audio: false, preload: 'auto' },
+)
+const media = shallowRef<HTMLMediaElement | HlsJsVideoElement>()
+defineExpose({ media })
 const generation = shallowRef(0)
 const hls = computed(() => /mpegurl/i.test(props.type ?? '') || /\.m3u8(?:[?#]|$)/i.test(props.src))
 let retry: ReturnType<typeof setTimeout> | undefined
@@ -65,7 +71,7 @@ onBeforeUnmount(() => {
     disposed = true
     clearTimeout(retry)
     media.value?.pause()
-    if (media.value instanceof HTMLVideoElement) {
+    if (media.value instanceof HTMLMediaElement) {
         media.value.removeAttribute('src')
         media.value.load()
     }
@@ -73,21 +79,26 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-    <component :is="live ? 'live-video-player' : 'video-player'" class="block w-full">
-        <component :is="live ? 'live-video-neutral-skin' : 'video-neutral-skin'" class="block w-full aspect-video">
+    <component :is="audio ? 'audio-player' : live ? 'live-video-player' : 'video-player'" class="block w-full">
+        <component
+            :is="audio ? 'audio-neutral-skin' : live ? 'live-video-neutral-skin' : 'video-neutral-skin'"
+            class="block w-full"
+            :class="{ 'aspect-video': !audio }"
+        >
             <hlsjs-video
                 v-if="hls"
                 :key="`${src}:${generation}`"
                 ref="media"
                 :src="src"
                 :type="type"
-                preload="auto"
+                :preload="preload"
                 playsinline
                 @volumechange="saveVolume"
                 @error="retryStream"
                 @canplay="resumeStream"
             />
-            <video v-else :key="src" ref="media" :src="src" preload="auto" playsinline @volumechange="saveVolume" />
+            <audio v-else-if="audio" :key="src" ref="media" :src="src" :preload="preload" @volumechange="saveVolume" />
+            <video v-else :key="src" ref="media" :src="src" :preload="preload" playsinline @volumechange="saveVolume" />
         </component>
     </component>
 </template>

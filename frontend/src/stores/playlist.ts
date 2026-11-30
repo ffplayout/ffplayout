@@ -19,6 +19,7 @@ dayjs.extend(utc)
 dayjs.extend(timezone)
 
 const { processPlaylist } = playlistOperations()
+const playlistDeletions = new Map<number, Set<Promise<void>>>()
 
 /** The fields an operator edits; ids and computed times do not count as changes. */
 function editedContent(playlist: PlaylistItem[]): string {
@@ -31,6 +32,7 @@ function editedContent(playlist: PlaylistItem[]): string {
             item.audio ?? '',
             item.title ?? '',
             item.ad ?? false,
+            item.custom_filter ?? '',
             item.graphics ?? null,
         ]),
     )
@@ -72,6 +74,30 @@ export const usePlaylist = defineStore('playlist', {
             this.savedContent = editedContent(playlist ?? this.playlist)
         },
 
+        async deletePlaylist(channel: number, date: string) {
+            const authStore = useAuth()
+            const configStore = useConfig()
+            const pending = playlistDeletions.get(channel) ?? new Set<Promise<void>>()
+            const request = authFetch<void>(`/api/playlist/${channel}/${date}`, {
+                method: 'DELETE',
+                headers: { ...configStore.contentType, ...authStore.authHeader },
+            }).then(() => {
+                if (this.last_channel === channel && this.playlist[0]?.date === date) {
+                    this.playlist = []
+                    this.markSaved()
+                }
+            })
+
+            pending.add(request)
+            playlistDeletions.set(channel, pending)
+            try {
+                await request
+            } finally {
+                pending.delete(request)
+                if (!pending.size) playlistDeletions.delete(channel)
+            }
+        },
+
         async getPlaylist(date: string, replaceDraft = false) {
             const authStore = useAuth()
             const configStore = useConfig()
@@ -81,7 +107,17 @@ export const usePlaylist = defineStore('playlist', {
             const query = infinite ? 'active=true' : `date=${date}`
             const requestId = ++this.playlistRequestId
             const isCurrentRequest = () =>
-                requestId === this.playlistRequestId && channel === configStore.channels[configStore.i]?.id
+                requestId === this.playlistRequestId &&
+                channel === configStore.channels[configStore.i]?.id &&
+                (infinite || date === this.listDate)
+            const isSameDraft = () => channel === this.last_channel && (infinite || this.playlist[0]?.date === date)
+
+            // Returning to a channel must not reload a file that is still being deleted.
+            const pending = channel === undefined ? undefined : playlistDeletions.get(channel)
+            if (pending?.size) {
+                await Promise.allSettled(pending)
+                if (!isCurrentRequest()) return
+            }
 
             await authFetch<Playlist>(`/api/playlist/${channel}?${query}`, {
                 method: 'GET',
@@ -101,12 +137,11 @@ export const usePlaylist = defineStore('playlist', {
                         const programData = processPlaylist(loadedDate, data.program, false)
 
                         if (
-                            channel === this.last_channel &&
+                            isSameDraft() &&
                             this.playlist.length > 0 &&
                             programData.length > 0 &&
                             !infinite &&
                             !replaceDraft &&
-                            this.playlist[0]?.date === date &&
                             differenceWith(this.playlist, programData, (a, b) => {
                                 return isEqual(omit(a, ['uid']), omit(b, ['uid']))
                             }).length > 0
@@ -116,6 +151,9 @@ export const usePlaylist = defineStore('playlist', {
                             this.playlist = programData ?? []
                             this.markSaved()
                         }
+                    } else if (!isSameDraft() || replaceDraft) {
+                        this.playlist = []
+                        this.markSaved()
                     }
                 })
                 .catch((e) => {
@@ -127,16 +165,11 @@ export const usePlaylist = defineStore('playlist', {
                     if (e.status >= 400) {
                         indexStore.msgAlert('error', e.message, 5)
 
-                        if (this.playlist[0]?.date !== date) {
+                        if (!isSameDraft()) {
                             this.playlist = []
                             this.markSaved()
                         }
-                    } else if (
-                        channel === this.last_channel &&
-                        !infinite &&
-                        this.playlist.length > 0 &&
-                        this.playlist[0]?.date === date
-                    ) {
+                    } else if (isSameDraft() && !infinite && this.playlist.length > 0) {
                         indexStore.msgAlert('warning', i18n.t('player.unsavedProgram'), 3)
                     } else {
                         this.playlist = []

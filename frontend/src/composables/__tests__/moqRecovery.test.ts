@@ -83,7 +83,7 @@ test('bootstrap outages retry serially with bounded backoff and stop on recovery
     await tick(t)
     assert.equal(calls, 1)
     for (const delay of [500, 1000, 2000, 4000, 5000, 5000]) {
-        const before = calls
+        const before: number = calls
         await tick(t, delay - 1)
         assert.equal(calls, before)
         await tick(t, 1)

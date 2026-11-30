@@ -155,7 +155,7 @@ test('ignored take semantics do not block edits to a visible graphic, but activa
         () => value.value,
         () => duration.value,
     )
-    assert.deepEqual(state.issues.value, [])
+    assert.equal(state.issues.value.length, 0)
     state.modified.value = true
     value.value = (value.value as GraphicEvent[]).map((event, index) =>
         index === 0 ? { ...event, opacity: 0.8 } : event,

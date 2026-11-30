@@ -24,6 +24,10 @@ export interface GraphicEvent {
     visible?: boolean
 }
 
+export function hasPlaylistGraphics(value: unknown): boolean {
+    return value != null && (!Array.isArray(value) || value.length > 0)
+}
+
 /** Unknown fields survive editing; unsupported shapes remain untouched in the parent. */
 export function readGraphicEvents(value: unknown): GraphicEvent[] | undefined {
     if (value == null) return []
