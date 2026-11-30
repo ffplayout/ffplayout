@@ -3,6 +3,7 @@
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
+export CARGO_FEATURES="${CARGO_FEATURES:-embed_frontend,mimalloc}"
 apt-get update
 apt-get install -y --no-install-recommends \
     binutils build-essential clang curl ca-certificates dpkg-dev gnupg \
@@ -19,7 +20,7 @@ if ! command -v cargo >/dev/null 2>&1; then
 fi
 
 npm ci
-cargo build --locked --release --no-default-features --features embed_frontend
+cargo build --locked --release --no-default-features --features "$CARGO_FEATURES"
 cargo install cargo-deb --locked
 bash scripts/package-deb.sh dist dynamic "$GITHUB_REF_NAME"
 

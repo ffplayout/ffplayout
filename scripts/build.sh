@@ -5,15 +5,24 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 usage() {
-    echo "Usage: ./scripts/build.sh [--profiling] <debian-shared|debian-static|alpine-static>"
+    echo "Usage: ./scripts/build.sh [--profiling] [--allocator=system|jemalloc|mimalloc] <debian-shared|debian-static|alpine-static>"
     echo "  --profiling  Keep release debug symbols for CPU profiling (including .deb)."
+    echo "  --allocator  Select the allocator (Debian default: mimalloc, Alpine: system)."
 }
 
 target=""
 profiling=false
+allocator_choice=""
 for argument in "$@"; do
     case $argument in
         --profiling) profiling=true ;;
+        --allocator=system | --allocator=jemalloc | --allocator=mimalloc)
+            allocator_choice=${argument#*=}
+            ;;
+        --allocator=*)
+            echo "Unknown allocator: ${argument#*=}" >&2
+            exit 1
+            ;;
         -h | --help) usage; exit 0 ;;
         -*) echo "Unknown option: $argument" >&2; usage >&2; exit 1 ;;
         *)
@@ -121,10 +130,9 @@ select_cargo_features() {
 }
 
 select_allocator() {
-    local choice default=1
+    local choice default=3
     case $allocator in
         jemalloc) default=2 ;;
-        mimalloc) default=3 ;;
     esac
 
     echo "Select memory allocator:"
@@ -193,8 +201,7 @@ fi
 
 echo "Using container CLI: $container_cli"
 
-allocator_choice=""
-if [[ $target != alpine-static && -t 0 ]]; then
+if [[ $target != alpine-static && -t 0 && -z $allocator_choice ]]; then
     allocator=$(allocator_from_features "${CARGO_FEATURES:-}")
     select_allocator
 fi
@@ -204,6 +211,13 @@ if [[ -z ${CARGO_FEATURES:-} ]]; then
         CARGO_FEATURES=embed_frontend
     else
         select_cargo_features
+    fi
+fi
+
+if [[ -z $allocator_choice && $target != alpine-static ]]; then
+    allocator=$(allocator_from_features "$CARGO_FEATURES")
+    if [[ $allocator == system ]]; then
+        allocator_choice=mimalloc
     fi
 fi
 
@@ -330,5 +344,5 @@ fi
 
 if [[ $target == debian-shared || $target == debian-static ]]; then
     build_step "Test Debian package installation" bash scripts/test-deb-install.sh \
-        "ffplayout_${deb_version}_amd64.deb" "$container_cli"
+        "ffplayout_${deb_version}_amd64.deb" "$container_cli" debian:trixie "$allocator"
 fi

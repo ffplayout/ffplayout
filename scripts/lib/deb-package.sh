@@ -40,9 +40,11 @@ deb_package_version() {
     esac
 
     deb_allocator=$(allocator_from_features "${4:-}") || return 1
-    if [ "$deb_allocator" != system ]; then
-        deb_distribution="$deb_distribution.$deb_allocator"
-    fi
+    case "$deb_allocator" in
+        mimalloc) ;;
+        system) deb_distribution="$deb_distribution.glibc" ;;
+        jemalloc) deb_distribution="$deb_distribution.jemalloc" ;;
+    esac
 
     printf '%s-1+%s\n' "$deb_upstream_version" "$deb_distribution"
 }

@@ -27,12 +27,12 @@ brew install ffmpeg pkg-config
 ```
 
 On Windows, download and extract the
-[BtbN FFmpeg 9.0 GPL shared build](https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-win64-gpl-shared-9.0.zip).
+[BtbN FFmpeg 9.1 GPL shared build](https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip).
 Point `ffmpeg-sys-next` to the extracted directory and make the DLLs available
 while compiling:
 
 ```powershell
-$env:FFMPEG_DIR = "C:\path\to\ffmpeg-n9.0-latest-win64-gpl-shared-9.0"
+$env:FFMPEG_DIR = "C:\path\to\ffmpeg-n9.1-latest-win64-gpl-shared-9.1"
 $env:PATH = "$env:FFMPEG_DIR\bin;$env:PATH"
 cargo build
 ```
@@ -80,24 +80,29 @@ CARGO_FEATURES=embed_frontend ./scripts/build.sh debian-shared --profiling
 # Or: ./scripts/build.sh debian-static --profiling
 ```
 
-On Linux with glibc, the optional `jemalloc` and `mimalloc` Cargo features select
-jemalloc or mimalloc v3 for both FFmpeg and Rust. The resulting binary uses its
-allocator automatically at startup.
+The Linux/glibc releases and Debian shared and static builders default to
+mimalloc v3 for both FFmpeg and Rust. Alpine uses the musl allocator, and macOS
+and Windows use their system allocators.
+
 The interactive Debian build asks for the allocator first. Press Enter to use
-the allocator specified in the configured or custom Cargo features. A numbered
-choice must agree with any allocator entered under Custom.
-For a non-interactive build, add one allocator feature to `CARGO_FEATURES`:
+mimalloc or the allocator specified in the configured or custom Cargo features.
+A numbered choice must agree with any allocator entered under Custom.
+Use `--allocator` to select an allocator explicitly in a script:
 
 ```bash
-CARGO_FEATURES=embed_frontend,jemalloc ./scripts/build.sh debian-static
-CARGO_FEATURES=embed_frontend,mimalloc ./scripts/build.sh debian-static
+CARGO_FEATURES=embed_frontend ./scripts/build.sh debian-static
+CARGO_FEATURES=embed_frontend ./scripts/build.sh --allocator=system debian-static
+CARGO_FEATURES=embed_frontend ./scripts/build.sh --allocator=jemalloc debian-static
 ```
 
-If `.env` defines `CARGO_FEATURES`, add the feature to that list instead.
-The build script rejects configurations with both features. Direct Cargo
-`--all-features` builds use mimalloc on Linux with glibc.
-The allocator name distinguishes the artifact directory, Debian package
-version, and shared archive, for example `target/debian-static-mimalloc/`.
+Without an explicit selection, `CARGO_FEATURES` may select `jemalloc` or
+`mimalloc`, including when set in `.env`. The build script rejects ambiguous
+feature lists. For direct Cargo builds, both replacement allocators are opt-in.
+Direct Cargo `--all-features` builds use mimalloc on Linux with glibc.
+Local build directories and shared archives identify replacement allocators,
+for example `target/debian-static-mimalloc/`. Standard Debian packages use
+the distribution suffix, such as `+deb13` or `+deb13.static`. Packages built
+with another allocator append `.glibc` or `.jemalloc`.
 
 Compare process RSS and PSS when testing this build. The `glibc_*` diagnostic
 counters do not include allocations made by the alternative allocator.
@@ -323,11 +328,16 @@ cargo deb --no-build -p ffplayout
 
 For checked packages, use `bash scripts/package-deb.sh dist dynamic` after
 building, or pass `static` when FFmpeg is linked statically. This uses
-`cargo-deb`'s `$auto` dependency discovery, checks the package version and
-architecture, and verifies FFmpeg dependencies against the selected linkage
-mode. Install `dpkg-dev` and `binutils` in the packaging environment. Package
-inside the same distribution used to build the binary so dependency versions
-come from the correct system libraries.
+`cargo-deb`'s `$auto` dependency discovery and verifies the package version,
+architecture, FFmpeg linkage and the binary's allocator. Set `CARGO_FEATURES`
+to match the allocator used to build the binary. An unset list selects glibc
+for this manual packaging command. Install `dpkg-dev` and `binutils` and run
+the command on the build distribution and architecture.
+
+```bash
+cargo build --release -p ffplayout --features mimalloc
+CARGO_FEATURES=mimalloc bash scripts/package-deb.sh dist dynamic
+```
 
 Both Debian container builds use this helper. The shared builder installs
 FFmpeg filter/device development packages only when `FFMPEG_AVFILTER=1` or
@@ -339,12 +349,12 @@ implicitly enable desktop output.
 
 The release workflow builds separate server packages inside Debian Trixie and
 Ubuntu 26.04 on native amd64 and arm64 runners. Each release package is installed
-in a fresh container of the same distribution and checked with
-`ffplayout --version`. Local Debian container builds use a fresh Trixie container.
-Repeat that check manually with:
+in a fresh container of the same distribution to verify that ffplayout starts
+with mimalloc. Local Debian container builds use a fresh Trixie container.
+To check a mimalloc package manually, run:
 
 ```bash
-bash scripts/test-deb-install.sh dist/ffplayout_2.8.1-1+deb13_amd64.deb podman
+bash scripts/test-deb-install.sh dist/ffplayout_2.10.0-1+deb13_amd64.deb podman debian:trixie mimalloc
 ```
 
 Debian packages use revision 1 and a build-distribution suffix, without
@@ -709,11 +719,18 @@ for field definitions.
 Use `scripts/heap-profile.sh` to launch a separate reproduction under
 [Heaptrack](https://github.com/KDE/heaptrack). Install your distribution's
 `heaptrack` package first; analysis can be done on a different machine with
-`heaptrack_gui`. Use a release build with symbols (`scripts/build.sh --profiling …`
-or `CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_STRIP=false cargo build --release -p ffplayout`).
-The executable must dynamically link its allocator for Heaptrack's preload
-interception; statically linked FFmpeg libraries are fine. Keep the exact binary
-and any separate debug symbols/shared libraries used during recording.
+`heaptrack_gui`. Use a release build with debug symbols and the system
+allocator so Heaptrack can intercept allocations through the dynamic linker.
+For a Debian container build, run:
+
+```bash
+CARGO_FEATURES=embed_frontend ./scripts/build.sh debian-shared --profiling --allocator=system
+```
+
+For a direct Cargo build, use
+`CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_STRIP=false cargo build --release -p ffplayout`.
+FFmpeg libraries may be statically linked. Keep the exact binary and any
+separate debug symbols or shared libraries used during recording.
 
 From the repository root, with a dedicated test database and output destination:
 

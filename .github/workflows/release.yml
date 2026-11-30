@@ -17,7 +17,7 @@ jobs:
           - os: ubuntu-26.04
             platform: x86_64-unknown-linux-gnu
             variant: server
-            features: embed_frontend
+            features: embed_frontend,mimalloc
             deb_arch: amd64
             rpm_arch: x86_64
             distribution: deb13
@@ -26,7 +26,7 @@ jobs:
           - os: ubuntu-26.04
             platform: x86_64-unknown-linux-gnu
             variant: server
-            features: embed_frontend
+            features: embed_frontend,mimalloc
             deb_arch: amd64
             distribution: ubuntu26.04
             build_image: ubuntu:26.04
@@ -34,11 +34,11 @@ jobs:
           - os: ubuntu-26.04
             platform: x86_64-unknown-linux-gnu
             variant: desktop
-            features: embed_frontend,desktop
+            features: embed_frontend,mimalloc,desktop
           - os: ubuntu-26.04-arm
             platform: aarch64-unknown-linux-gnu
             variant: server
-            features: embed_frontend
+            features: embed_frontend,mimalloc
             deb_arch: arm64
             rpm_arch: aarch64
             distribution: deb13
@@ -47,7 +47,7 @@ jobs:
           - os: ubuntu-26.04-arm
             platform: aarch64-unknown-linux-gnu
             variant: server
-            features: embed_frontend
+            features: embed_frontend,mimalloc
             deb_arch: arm64
             distribution: ubuntu26.04
             build_image: ubuntu:26.04
@@ -55,7 +55,7 @@ jobs:
           - os: ubuntu-26.04-arm
             platform: aarch64-unknown-linux-gnu
             variant: desktop
-            features: embed_frontend,desktop
+            features: embed_frontend,mimalloc,desktop
           - os: macos-15
             platform: aarch64-apple-darwin
             variant: desktop
@@ -170,13 +170,15 @@ jobs:
           if [[ "${{ matrix.variant }}" == "server" ]]; then
             docker run --rm -v "$PWD:/src" -w /src \
               -e GITHUB_REF_NAME -e CARGO_BUILD_JOBS \
+              -e "CARGO_FEATURES=${{ matrix.features }}" \
               -e RPM_ARCH="${{ matrix.rpm_arch }}" \
               "${{ matrix.build_image }}" bash scripts/release-linux.sh
             source scripts/lib/deb-package.sh
-            package_version=$(deb_package_version "$GITHUB_REF_NAME" "${{ matrix.distribution }}")
+            package_version=$(deb_package_version "$GITHUB_REF_NAME" "${{ matrix.distribution }}" dynamic "${{ matrix.features }}")
+            allocator=$(allocator_from_features "${{ matrix.features }}")
             bash scripts/test-deb-install.sh \
               "dist/ffplayout_${package_version}_${{ matrix.deb_arch }}.deb" \
-              docker "${{ matrix.runtime_image }}"
+              docker "${{ matrix.runtime_image }}" "$allocator"
           else
             cargo build --release --no-default-features --features "${{ matrix.features }}"
           fi

@@ -1,7 +1,7 @@
 FROM rust:slim-trixie AS build
 WORKDIR /src
 
-ARG CARGO_FEATURES=embed_frontend
+ARG CARGO_FEATURES=embed_frontend,mimalloc
 ARG FFMPEG_AVDEVICE=0
 ARG FFMPEG_AVFILTER=0
 ARG FFMPEG_VAAPI=0

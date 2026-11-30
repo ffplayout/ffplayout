@@ -31,11 +31,12 @@ elif args[0] == 'exec':
     features = next(arg.split('=', 1)[1] for arg in args if arg.startswith('CARGO_FEATURES='))
     feature_names = {feature.removeprefix('ffplayout/') for feature in features.replace(',', ' ').split()}
     suffix = next((f'.{name}' for name in ('jemalloc', 'mimalloc') if name in feature_names), '')
+    package_suffix = {'': '.glibc', '.mimalloc': '', '.jemalloc': '.jemalloc'}[suffix]
     (output / 'ffplayout').write_text(f'{output.name} test binary{suffix}' if output.name == 'release' else 'static test binary')
     if output.name.startswith('debian-static'):
-        (output / f'ffplayout_1.2.3-1+deb13.static{suffix}_amd64.deb').write_text('test package')
+        (output / f'ffplayout_1.2.3-1+deb13.static{package_suffix}_amd64.deb').write_text('test package')
     elif output.name == 'release':
-        pathlib.Path(f'ffplayout_1.2.3-1+deb13{suffix}_amd64.deb').write_text('test package')
+        pathlib.Path(f'ffplayout_1.2.3-1+deb13{package_suffix}_amd64.deb').write_text('test package')
 '''
 
 
@@ -107,10 +108,12 @@ class BuildTargetTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         build = next(args for args in self.calls() if args[0] == 'build')
         self.assertIn('./docker/static.Dockerfile', build)
+        self.assertIn('CARGO_FEATURES=embed_frontend,mimalloc', build)
         self.assertTrue((self.root / 'ffplayout_1.2.3-1+deb13.static_amd64.deb').is_file())
 
     def test_interactive_debian_allocator_selection(self):
-        for choice, expected in (('', 'embed_frontend'), ('2', 'embed_frontend,jemalloc'),
+        for choice, expected in (('', 'embed_frontend,mimalloc'), ('1', 'embed_frontend'),
+                                 ('2', 'embed_frontend,jemalloc'),
                                  ('3', 'embed_frontend,mimalloc')):
             with self.subTest(choice=choice):
                 (self.root / 'calls.jsonl').unlink(missing_ok=True)
@@ -157,19 +160,19 @@ class BuildTargetTests(unittest.TestCase):
                 self.assertEqual(self.calls(), [])
 
     def test_debian_static_allocators_keep_separate_artifacts(self):
-        for features in ('embed_frontend,jemalloc', 'embed_frontend,mimalloc', 'embed_frontend'):
-            result = self.run_build('debian-static', features)
+        for allocator in ('jemalloc', 'mimalloc', 'system'):
+            result = self.run_build('debian-static', 'embed_frontend', f'--allocator={allocator}')
             self.assertEqual(result.returncode, 0, result.stderr)
-        for suffix, version_suffix in (('', ''), ('-jemalloc', '.jemalloc'), ('-mimalloc', '.mimalloc')):
+        for suffix, version_suffix in (('', '.glibc'), ('-jemalloc', '.jemalloc'), ('-mimalloc', '')):
             self.assertTrue((self.root / f'target/debian-static{suffix}/ffplayout').is_file())
             self.assertTrue((self.root / f'ffplayout_1.2.3-1+deb13.static{version_suffix}_amd64.deb').is_file())
 
     def test_debian_shared_allocators_keep_separate_artifacts(self):
-        for features in ('embed_frontend,jemalloc', 'embed_frontend,mimalloc', 'embed_frontend'):
-            result = self.run_build('debian-shared', features)
+        for options in (('--allocator=jemalloc',), (), ('--allocator=system',)):
+            result = self.run_build('debian-shared', 'embed_frontend', *options)
             self.assertEqual(result.returncode, 0, result.stderr)
-        for suffix, version_suffix in (('', ''), ('-jemalloc', '.jemalloc'), ('-mimalloc', '.mimalloc')):
-            binary = f'release test binary{version_suffix}'
+        for suffix, version_suffix in (('', '.glibc'), ('-jemalloc', '.jemalloc'), ('-mimalloc', '')):
+            binary = f'release test binary{suffix.replace("-", ".", 1)}'
             self.assertEqual((self.root / f'target/debian-shared{suffix}/ffplayout').read_text(), binary)
             self.assertTrue((self.root / f'ffplayout_1.2.3-1+deb13{version_suffix}_amd64.deb').is_file())
             with tarfile.open(self.root / f'ffplayout-v1.2.3_debian{suffix}.tar.gz') as archive:
@@ -181,12 +184,28 @@ class BuildTargetTests(unittest.TestCase):
         self.assertIn('Choose either jemalloc or mimalloc', result.stderr)
         self.assertEqual(self.calls(), [])
 
+    def test_allocator_option_overrides_env_features(self):
+        (self.root / '.env').write_text('CARGO_FEATURES=embed_frontend,ffplayout/jemalloc\n')
+        result = self.run_build('debian-static', 'embed_frontend', '--allocator=system', choices='\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('Select memory allocator:', result.stdout)
+        for action in ('build', 'exec'):
+            call = next(args for args in self.calls() if args[0] == action)
+            self.assertIn('CARGO_FEATURES=embed_frontend', call)
+        self.assertTrue((self.root / 'ffplayout_1.2.3-1+deb13.static.glibc_amd64.deb').is_file())
+
     def test_musl_rejects_replacement_allocators(self):
         for allocator in ('jemalloc', 'mimalloc'):
             result = self.run_build('alpine-static', f'embed_frontend,{allocator}')
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(f'{allocator} feature requires a Debian build with glibc', result.stderr)
             self.assertEqual(self.calls(), [])
+
+    def test_musl_rejects_mimalloc_option(self):
+        result = self.run_build('alpine-static', 'embed_frontend', '--allocator=mimalloc')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('mimalloc feature requires a Debian build with glibc', result.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_unsupported_musl_features_fail_before_building(self):
         for feature in ('desktop', 'desktop-cpu', 'desktop-base', 'ff-engine/desktop', 'ff-engine/desktop-gpu'):
