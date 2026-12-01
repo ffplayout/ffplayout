@@ -1,3 +1,4 @@
+import type { SourceInputOptions } from '../composables/sourceOptions'
 import type { JwtPayload } from 'jwt-decode'
 import type { PlayoutConfig, Playlist as Ply } from './playout_config'
 
@@ -194,6 +195,7 @@ declare global {
         audio?: string
         custom_filter?: string
         graphics?: unknown
+        input_options?: SourceInputOptions
         duration: number
         in: number
         out: number

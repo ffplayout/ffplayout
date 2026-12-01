@@ -5,6 +5,7 @@ use std::{
     str::FromStr,
 };
 
+use ff_engine::SourceInputOptions;
 use flexi_logger::Level;
 use jiff::{civil::Time, tz::TimeZone};
 use serde::{Deserialize, Serialize};
@@ -196,6 +197,11 @@ pub struct PlayoutConfig {
     pub audio: Audio,
     pub ingest: Ingest,
     pub playlist: Playlist,
+    #[serde(default)]
+    #[ts(
+        type = "{ protocol_options: Record<string, string>, demuxer_options: Record<string, string> }"
+    )]
+    pub source: SourceInputOptions,
     pub storage: Storage,
     pub text: Text,
     pub task: Task,
@@ -1789,6 +1795,7 @@ impl PlayoutConfig {
         let listeners = handles::select_live_inputs(pool, config.id).await?;
         let ingest = Ingest { listeners };
         let mut playlist = Playlist::new(&config);
+        let source = handles::source::select_source(pool, config.id).await?;
         let text = Text::new(&config, text_preset);
         let task = Task::new(&config);
         let recording = Recording::new(&recording_config);
@@ -1848,6 +1855,7 @@ impl PlayoutConfig {
             audio,
             ingest,
             playlist,
+            source,
             storage,
             text,
             task,

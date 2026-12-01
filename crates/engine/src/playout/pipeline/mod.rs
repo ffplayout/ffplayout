@@ -537,6 +537,7 @@ mod tests {
             &mut timeline,
             &mut capture,
             InputPlaybackOptions {
+                input_options: None,
                 seek_seconds: None,
                 duration_seconds: Some(0.2),
                 subtitles_media_path: None,

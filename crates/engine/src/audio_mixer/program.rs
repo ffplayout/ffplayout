@@ -699,6 +699,7 @@ mod tests {
                     1.0,
                     &crate::PlaybackControl::default(),
                     crate::PlayOptions {
+                        input_options: &Default::default(),
                         seek_seconds: None,
                         duration_seconds: Some(1.0),
                         external_audio_path: None,

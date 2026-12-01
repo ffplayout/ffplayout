@@ -23,7 +23,7 @@ use crate::{
     db::models::Role,
     file::{
         MoveObject, PathObject, UploadStatus, UploadStatusQuery, norm_abs_path,
-        selection::{BrowseRequest, Listing, SelectionMediaInfo},
+        selection::{BrowseRequest, Listing, SelectionMediaInfo, SelectionMediaRequest},
     },
     player::utils::import::import_file,
     utils::{errors::ServiceError, playlist::playlist_path},
@@ -101,7 +101,7 @@ pub async fn selection_media_info(
     Path(id): Path<i32>,
     user: AuthUser,
     details: AuthDetails<Role>,
-    Json(data): Json<BrowseRequest>,
+    Json(data): Json<SelectionMediaRequest>,
 ) -> Result<Json<SelectionMediaInfo>, ServiceError> {
     ensure_any_authority(
         &details,
@@ -114,7 +114,11 @@ pub async fn selection_media_info(
         .await
         .get(id)
         .ok_or_else(|| ServiceError::BadRequest(format!("Channel {id} not found!")))?;
-    let info = manager.storage.selection_media_info(&data.source).await?;
+    let defaults = manager.config.read().await.source.clone();
+    let info = manager
+        .storage
+        .selection_media_info(data, &defaults)
+        .await?;
 
     Ok(Json(info))
 }

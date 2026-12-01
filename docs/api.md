@@ -249,6 +249,53 @@ playlist input may still contain `"category": "advertisement"`; the server
 reads it as `"ad": true` and only serializes the new field. Programme responses
 expose the resolved state as an `ad` boolean.
 
+### Playlist source options
+
+The playout configuration API stores channel defaults under `source`.
+A playlist item can override those defaults for its main `source` via
+`input_options`. The two objects use the same structure. For example, a single
+RTSP clip can request TCP with the following fields.
+
+```json
+{
+  "source": "rtsp://camera.example/live",
+  "input_options": {
+    "demuxer_options": { "rtsp_transport": "tcp" }
+  }
+}
+```
+
+Per-key clip settings take precedence over applicable channel defaults. An
+empty or omitted clip object inherits those defaults. Timeouts are managed by
+ffplayout. The separate `audio` path and browser preview use their existing
+input paths.
+
+For local file selection, send `input_options` to `POST /api/file/{id}/media-info`
+to probe with the same options as playout. Send an empty object to use only
+channel defaults. An omitted field uses the ordinary file probe.
+
+For UDP and SRT, an option already set in the source URL takes precedence
+over a channel default. A conflicting clip override is rejected. The
+`fifo_size` setting in the channel and clip editors is limited to 16 MiB
+(89,240 units of 188 bytes).
+
+Supported keys are grouped by their FFmpeg layer and applicable inputs.
+
+| Layer | Applies to | Keys |
+| --- | --- | --- |
+| Protocol | HTTP and HTTPS | `reconnect`, `reconnect_on_network_error`, `reconnect_delay_max`, `reconnect_max_retries` |
+| Protocol | UDP | `buffer_size`, `fifo_size`, `overrun_nonfatal` |
+| Protocol | SRT | `latency`, `rcvlatency`, `peerlatency`, `tlpktdrop` |
+| Demuxer | All sources | `probesize`, `analyzeduration`, `max_probe_packets` |
+| Demuxer | RTSP | `rtsp_transport` (`tcp` or `udp`) |
+| Demuxer | MPEG-TS files and HTTP(S) URLs with a TS extension, or explicitly selected MPEG-TS | `scan_all_pmts` |
+
+For sources without a TS extension, a clip can explicitly select
+`"format": "mpegts"` in `demuxer_options` where applicable. A clip option
+incompatible with the clip's source is rejected. FFmpeg build support and
+valid value ranges are checked without opening the source. When an input is
+opened, ffplayout checks that FFmpeg consumed the selected options.
+
 ## Files
 
 All file-management endpoints require `GA, CA, U` access to the channel.

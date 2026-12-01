@@ -700,6 +700,12 @@ impl CurrentProgram {
 
         trace!("Clip length: {duration}, duration: {}", node.duration);
 
+        if let Err(error) = node.resolve_input_options(&self.config.source) {
+            error!(channel = self.channel_id; "Invalid input options on playlist item {}: {error}", node_index + 1);
+            node.source.clear();
+            node.probe = None;
+        }
+
         if node.probe.is_none()
             && !node.source.is_empty()
             && let Err(e) = node.add_probe(true).await
@@ -709,6 +715,8 @@ impl CurrentProgram {
 
         // separate if condition, because of node.add_probe() in last condition
         if node.probe.is_none() && !is_live_source(&node.source) {
+            node.input_options = Default::default();
+            node.effective_input_options = Default::default();
             trace!("clip index: {node_index} | last index: {last_index}");
 
             if node_index < last_index {

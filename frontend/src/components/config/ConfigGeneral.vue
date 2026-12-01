@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import SourceOptionsEditor from '@/components/config/SourceOptionsEditor.vue'
 import GenericModal from '@/components/utils/GenericModal.vue'
 import FileBrowserModal from '@/components/utils/FileBrowserModal.vue'
 import { browseChannelPaths, type SelectionMode } from '@/composables/fileBrowser'
@@ -19,6 +20,7 @@ const indexStore = useIndex()
 const logLevels = ['INFO', 'WARNING', 'ERROR']
 const notificationLevels = ['INFO', 'WARNING', 'ERROR', 'FATAL']
 const processingMode = ['folder', 'playlist']
+const sourceOptionsValid = ref(true)
 
 type PathField = 'vtt_dummy' | 'filler' | 'task'
 const pathField = ref<PathField>()
@@ -92,6 +94,8 @@ const formatIgnoreLines = computed({
 })
 
 async function onSubmitPlayout() {
+    if (!sourceOptionsValid.value) return
+
     try {
         const update = await configStore.setPlayoutConfig(configStore.playout)
         configStore.onetimeInfo = true
@@ -250,6 +254,14 @@ async function onSubmitPlayout() {
                     <p class="fieldset-label items-baseline">{{ t('config.logIgnore') }}</p>
                 </fieldset>
             </div>
+
+            <div class="text-xl pt-3 md:text-right">{{ t('config.input') }}:</div>
+            <SourceOptionsEditor
+                :key="configStore.channels[configStore.i]?.id"
+                v-model="configStore.playout.source"
+                class="md:pt-4"
+                @validity="sourceOptionsValid = $event"
+            />
 
             <div class="text-xl pt-3 md:text-right">{{ t('config.processing') }}:</div>
             <div class="md:pt-4">
@@ -463,7 +475,9 @@ async function onSubmitPlayout() {
             </div>
 
             <div class="mt-5 mb-10">
-                <button class="btn btn-primary" type="submit">{{ t('config.save') }}</button>
+                <button class="btn btn-primary" type="submit" :disabled="!sourceOptionsValid">
+                    {{ t('config.save') }}
+                </button>
             </div>
         </form>
     </div>

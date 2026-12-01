@@ -398,6 +398,7 @@ async fn play_loop(
             .play_clip(
                 node.source.clone(),
                 ClipPlaybackOptions {
+                    input_options: node.effective_input_options.clone(),
                     seek_seconds: (node.seek > 0.0).then_some(node.seek),
                     duration_seconds: duration,
                     external_audio_path: (!node.audio.is_empty()).then(|| node.audio.clone()),

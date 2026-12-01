@@ -149,6 +149,32 @@ async fn selection_browser_enforces_channel_access_and_lists_file_details() {
         }
     }
 
+    for (options, expected) in [
+        (json!({}), StatusCode::OK),
+        (
+            json!({"demuxer_options": {"probesize": "1000000"}}),
+            StatusCode::OK,
+        ),
+        (
+            json!({"demuxer_options": {"format": "mpegts"}}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let response = fixture
+            .app
+            .clone()
+            .oneshot(json_request(
+                "POST",
+                "/api/file/1/media-info",
+                Some(&user),
+                json!({"source": "clip.wav", "input_options": options}),
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), expected);
+    }
+
     let response = fixture
         .app
         .clone()

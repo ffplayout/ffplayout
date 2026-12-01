@@ -509,3 +509,175 @@ async fn dangling_playlist_links_are_contained_and_can_be_removed_or_written() {
     assert!(month.join("2026-11-18.json").is_symlink());
     assert!(!outside.exists());
 }
+
+#[tokio::test]
+#[serial]
+async fn source_defaults_and_clip_overrides_round_trip_and_reject_invalid_options() {
+    let fixture = security_fixture().await;
+    let admin = access_token(&fixture.state, 2).await;
+    let config_response = fixture
+        .app
+        .clone()
+        .oneshot(json_request(
+            "GET",
+            "/api/playout/config/1",
+            Some(&admin),
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    let mut config: serde_json::Value = serde_json::from_slice(
+        &to_bytes(config_response.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    config["source"] = json!({"demuxer_options": {"probesize": "5000000"}});
+    let save_config = |config| {
+        fixture.app.clone().oneshot(json_request(
+            "PUT",
+            "/api/playout/config/1",
+            Some(&admin),
+            config,
+        ))
+    };
+
+    let response = save_config(config.clone()).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+    let stored = ffplayout::db::handles::source::select_source(&fixture.state.pool, 1)
+        .await
+        .unwrap();
+
+    assert_eq!(stored.demuxer_options["probesize"], "5000000");
+
+    let mut legacy_config = config.clone();
+    legacy_config.as_object_mut().unwrap().remove("source");
+    assert_eq!(
+        save_config(legacy_config).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let unchanged = ffplayout::db::handles::source::select_source(&fixture.state.pool, 1)
+        .await
+        .unwrap();
+    assert_eq!(unchanged, stored);
+
+    config["source"]["protocol_options"] = json!({"rw_timeout": "0"});
+    assert_eq!(
+        save_config(config).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let mut playlist = json!({
+        "date": "2026-11-16",
+        "program": [{
+            "source": "rtsp://camera.example/live",
+            "duration": 30, "in": 0, "out": 30,
+            "input_options": {"demuxer_options": {"rtsp_transport": "tcp"}}
+        }]
+    });
+    let save_playlist = |playlist| {
+        fixture.app.clone().oneshot(json_request(
+            "POST",
+            "/api/playlist/1",
+            Some(&admin),
+            playlist,
+        ))
+    };
+
+    assert_eq!(
+        save_playlist(playlist.clone()).await.unwrap().status(),
+        StatusCode::OK
+    );
+    playlist["program"][0]["source"] = json!("local.mp4");
+    assert_eq!(
+        save_playlist(playlist).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let response = fixture
+        .app
+        .clone()
+        .oneshot(json_request(
+            "GET",
+            "/api/playlist/1?date=2026-11-16",
+            Some(&admin),
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+
+    assert_eq!(saved["program"][0]["source"], "rtsp://camera.example/live");
+    assert_eq!(
+        saved["program"][0]["input_options"]["demuxer_options"]["rtsp_transport"],
+        "tcp"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn malformed_clip_options_do_not_hide_the_rest_of_a_playlist() {
+    let fixture = security_fixture().await;
+    let user = access_token(&fixture.state, 1).await;
+    let month = fixture.root.join("playlists/2026/11");
+    let playlist = json!({
+        "date": "2026-11-16",
+        "program": [
+            {"source": "broken.mp4", "in": 0, "out": 30, "duration": 30,
+             "input_options": {"demuxer_options": {"probesize": 1000000}}},
+            {"source": "good.mp4", "in": 0, "out": 30, "duration": 30}
+        ]
+    });
+
+    tokio::fs::create_dir_all(&month).await.unwrap();
+    tokio::fs::write(month.join("2026-11-16.json"), playlist.to_string())
+        .await
+        .unwrap();
+
+    let response = fixture
+        .app
+        .clone()
+        .oneshot(json_request(
+            "GET",
+            "/api/playlist/1?date=2026-11-16",
+            Some(&user),
+            json!({}),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let mut loaded: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+
+    assert_eq!(
+        loaded["program"][0]["input_options"],
+        playlist["program"][0]["input_options"]
+    );
+    assert_eq!(loaded["program"][1]["source"], "good.mp4");
+
+    let save = |value| {
+        fixture
+            .app
+            .clone()
+            .oneshot(json_request("POST", "/api/playlist/1", Some(&user), value))
+    };
+
+    assert_eq!(
+        save(loaded.clone()).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    loaded["program"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("input_options");
+
+    assert_eq!(save(loaded).await.unwrap().status(), StatusCode::OK);
+}

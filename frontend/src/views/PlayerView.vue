@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SourceOptionsEditor from '@/components/config/SourceOptionsEditor.vue'
 import dayjs from 'dayjs'
 import customParseFormat from 'dayjs/plugin/customParseFormat.js'
 import LocalizedFormat from 'dayjs/plugin/localizedFormat.js'
@@ -103,6 +104,7 @@ const newSource = ref({
 const sourceBrowserField = ref<'source' | 'audio'>()
 const inspectingSource = ref(false)
 const graphicsValid = ref(true)
+const sourceOptionsValid = ref(true)
 const validSplit = computed(
     () =>
         splitCount.value === 0 ||
@@ -144,7 +146,7 @@ async function selectSourcePath(path: string) {
         const info = await authFetch<{ duration: number }>(`/api/file/${channel}/media-info`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ source: path }),
+            body: JSON.stringify({ source: path, input_options: newSource.value.input_options ?? {} }),
             signal: controller.signal,
         })
         if (controller.signal.aborted) return
@@ -330,7 +332,11 @@ function splitSource(pos: number) {
 }
 
 function processSource(process: boolean) {
-    if (process && (playlistStore.isLoading || inspectingSource.value || !validSplit.value)) return
+    if (
+        process &&
+        (playlistStore.isLoading || inspectingSource.value || !validSplit.value || !sourceOptionsValid.value)
+    )
+        return
     if (process && (!graphicsValid.value || (splitCount.value > 0 && hasGraphics.value))) {
         indexStore.msgAlert(
             'error',
@@ -356,6 +362,7 @@ function processSource(process: boolean) {
 
     editId.value = -1
     graphicsValid.value = true
+    sourceOptionsValid.value = true
     newSource.value = {
         begin: 0,
         title: '',
@@ -678,6 +685,7 @@ async function deletePlaylist(del: boolean) {
                 inspectingSource ||
                 !validSplit ||
                 !graphicsValid ||
+                !sourceOptionsValid ||
                 (splitCount > 0 && hasGraphics)
             "
         >
@@ -752,6 +760,13 @@ async function deletePlaylist(del: boolean) {
                                 </button>
                             </div>
                         </fieldset>
+                        <SourceOptionsEditor
+                            v-if="showSourceModal"
+                            v-model="newSource.input_options"
+                            @validity="sourceOptionsValid = $event"
+                            clip
+                            class="mt-3"
+                        />
                         <fieldset class="fieldset mt-2 rounded-box w-full">
                             <label class="fieldset-label text-base-content">
                                 <input v-model="newSource.ad" type="checkbox" class="checkbox" />

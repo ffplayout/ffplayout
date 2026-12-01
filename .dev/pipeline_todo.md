@@ -29,19 +29,19 @@ uses it.
 Implement options used while opening playlist media sources. These options are
 separate from `config_live_input`, which configures takeover sources.
 
-- [ ] Add `Source` to the application configuration, database model, and
-  configuration API.
-- [ ] Apply `protocol_options` only when opening network URLs.
-- [ ] Apply `demuxer_options` only to FFmpeg input/demuxer contexts.
-- [ ] Preserve and enforce the existing `rw_timeout`; user input must not be
-  able to disable it.
-- [ ] Validate option names and values against the selected FFmpeg protocol or
-  demuxer without opening an untrusted network connection where possible.
-- [ ] Add a small key/value UI editor with i18n and explanatory safety text.
+- [x] Load and save per-channel defaults through the configuration API and
+  expose them in General settings.
+- [x] Accept optional `input_options` on playlist clips. Apply compatible
+  channel defaults first and override individual keys on the clip.
+- [x] Keep protocol options on network inputs and demuxer options on the
+  selected input format. Preserve ffplayout's existing network timeouts.
+- [x] Validate supported options against FFmpeg without contacting the source.
+  Check consumption when opening an input.
+- [x] Use the resolved options on playlist probing, playback and seek reopen.
+  Include them when deciding whether a cached probe can be reused.
+- [x] Add an editor for channel defaults and clip overrides with translations.
 
-**Acceptance criteria:** empty configuration has no effect; valid options are
-consumed by FFmpeg; invalid options fail before saving; network and local-file
-sources receive only options intended for them.
+See [playlist source options](../docs/api.md#playlist-source-options).
 
 ## 2. RTMP/SRT live listeners and takeover
 

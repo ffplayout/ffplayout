@@ -85,6 +85,13 @@ pub struct PlayoutCodecOptions {
     pub recording: OutputCodecOptions,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct PlayoutConfigPayload {
+    #[serde(flatten)]
+    config: PlayoutConfig,
+    source: Option<ff_engine::SourceInputOptions>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct PlayoutConfigUpdate {
     pub requires_restart: bool,
@@ -391,7 +398,10 @@ pub async fn update_playout_config(
     user: AuthUser,
     details: AuthDetails<Role>,
     Query(query): Query<ConfigUpdateQuery>,
-    Json(mut data): Json<PlayoutConfig>,
+    Json(PlayoutConfigPayload {
+        config: mut data,
+        source,
+    }): Json<PlayoutConfigPayload>,
 ) -> Result<Json<PlayoutConfigUpdate>, ServiceError> {
     ensure_any_authority(&details, &[&Role::GlobalAdmin, &Role::ChannelAdmin])?;
     user.ensure_channel_or_admin(id)?;
@@ -409,6 +419,7 @@ pub async fn update_playout_config(
     let p = manager.channel.lock().await.storage.clone();
     let storage = Path::new(&p);
     let config = manager.config.read().await.clone();
+    data.source = source.unwrap_or_else(|| config.source.clone());
     let ingest_only = query.scope == Some(ConfigUpdateScope::Ingest);
     if ingest_only {
         let mut scoped = config.clone();
@@ -611,6 +622,9 @@ pub async fn update_playout_config(
             "desktop output is unavailable in this build".into(),
         ));
     }
+    data.source
+        .validate_defaults()
+        .map_err(ServiceError::BadRequest)?;
     data.validate_outputs().map_err(ServiceError::BadRequest)?;
     data.recording
         .validate()

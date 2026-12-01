@@ -7,3 +7,4 @@ pub mod logging;
 pub mod media_info;
 pub(crate) mod pipeline_queue;
 mod protocol;
+pub(crate) mod source;

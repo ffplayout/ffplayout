@@ -110,7 +110,14 @@ pub fn probe_media_info(path: &str) -> Result<MediaInfo> {
 }
 
 pub fn probe_media(path: &str) -> Result<MediaProbe> {
-    let ictx = open_media_input(path)?;
+    probe_media_with_options(path, &Default::default())
+}
+
+pub fn probe_media_with_options(
+    path: &str,
+    options: &crate::SourceInputOptions,
+) -> Result<MediaProbe> {
+    let ictx = options.open(path, None)?;
     let format = ProbeFormat {
         duration: (ictx.duration() > 0).then_some(ictx.duration() as f64 / 1_000_000.0),
         nb_streams: ictx.nb_streams() as i64,
@@ -162,6 +169,26 @@ pub fn detect_audio_silence_with_cancel(
     min_silence_seconds: f64,
     cancelled: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<SilenceDetection> {
+    detect_source_audio_silence_with_cancel(
+        path,
+        seek_seconds,
+        duration_seconds,
+        threshold_db,
+        min_silence_seconds,
+        cancelled,
+        &Default::default(),
+    )
+}
+
+pub fn detect_source_audio_silence_with_cancel(
+    path: &str,
+    seek_seconds: f64,
+    duration_seconds: f64,
+    threshold_db: f32,
+    min_silence_seconds: f64,
+    cancelled: impl Fn() -> bool + Send + Sync + 'static,
+    options: &crate::SourceInputOptions,
+) -> Result<SilenceDetection> {
     let cancelled = Arc::new(cancelled);
     let interrupt = cancelled.clone();
 
@@ -169,7 +196,9 @@ pub fn detect_audio_silence_with_cancel(
         return Err(ffmpeg_next::Error::Exit.into());
     }
 
-    let mut ictx = if is_network_url(path) {
+    let mut ictx = if !options.is_empty() {
+        options.open_with_interrupt(path, move || interrupt())?
+    } else if is_network_url(path) {
         format::input_with_interrupt_and_dictionary(
             &path,
             move || interrupt(),

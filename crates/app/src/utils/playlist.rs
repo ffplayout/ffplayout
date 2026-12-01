@@ -208,6 +208,14 @@ pub async fn write_playlist(
     config: &PlayoutConfig,
     json_data: JsonPlaylist,
 ) -> Result<String, ServiceError> {
+    for (index, item) in json_data.program.iter().enumerate() {
+        item.input_options
+            .resolve(&item.source, &config.source)
+            .map_err(|error| {
+                ServiceError::BadRequest(format!("Playlist item {}: {error}", index + 1))
+            })?;
+    }
+
     let date = json_data.date.clone();
     let playlist_path = playlist_path(config, &date)?;
 

@@ -295,26 +295,26 @@ fn validate_native_option(scheme: &str, name: &str, value: &str) -> Result<Optio
     validate_native_option_for(scheme, name, value, ffi::AV_OPT_FLAG_ENCODING_PARAM)
 }
 
-fn validate_native_option_for(
+pub(super) fn validate_native_option_for(
     scheme: &str,
     name: &str,
     value: &str,
     direction: i32,
 ) -> Result<Option<i64>, String> {
-    let scheme = CString::new(scheme).map_err(|_| "invalid output protocol")?;
+    let scheme = CString::new(scheme).map_err(|_| "invalid FFmpeg protocol")?;
     // SAFETY: FFmpeg returns a static protocol class for this name.
     unsafe {
         let class = ffi::avio_protocol_get_class(scheme.as_ptr());
 
         if class.is_null() {
-            return Err("output protocol options unavailable in this FFmpeg build".to_string());
+            return Err("protocol options unavailable in this FFmpeg build".to_string());
         }
 
         validate_option_class(class, name, value, direction)
     }
 }
 
-fn validate_option_class(
+pub(super) fn validate_option_class(
     class: *const ffi::AVClass,
     name: &str,
     value: &str,

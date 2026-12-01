@@ -87,13 +87,14 @@ async fn check_media(
 
     if !source_is_live
         && config.logging.detect_silence
-        && let Some(audio_source) = silence_check_source(&node)
+        && let Some((audio_source, input_options)) = silence_check_source(&node)
     {
         match detect_audio_silence(
             audio_source,
             node.seek,
             node.out - node.seek,
             cancel_token.clone(),
+            input_options.cloned().unwrap_or_default(),
         )
         .await
         {
@@ -151,15 +152,15 @@ fn av_duration_error(node: &Media) -> Option<String> {
     ))
 }
 
-fn silence_check_source(node: &Media) -> Option<&str> {
+fn silence_check_source(node: &Media) -> Option<(&str, Option<&ff_engine::SourceInputOptions>)> {
     if !node.audio.is_empty() && node.probe_audio.is_some() {
-        Some(&node.audio)
+        Some((&node.audio, None))
     } else if node
         .probe
         .as_ref()
         .is_some_and(|probe| !probe.audio.is_empty())
     {
-        Some(&node.source)
+        Some((&node.source, Some(&node.effective_input_options)))
     } else {
         None
     }
@@ -169,9 +170,11 @@ fn silence_check_source(node: &Media) -> Option<&str> {
 // list can still belong to an older playlist while a new validator starts.
 fn reuse_playlist_probes(item: &mut Media, list: &[Media]) {
     if item.probe.is_none()
-        && let Some(cached) = list
-            .iter()
-            .find(|node| node.source == item.source && node.probe.is_some())
+        && let Some(cached) = list.iter().find(|node| {
+            node.source == item.source
+                && node.effective_input_options == item.effective_input_options
+                && node.probe.is_some()
+        })
     {
         item.probe.clone_from(&cached.probe);
     }
@@ -291,6 +294,12 @@ pub async fn validate_playlist(
 
         checked += 1;
 
+        if let Err(error) = item.resolve_input_options(&config.source) {
+            error!(channel = id; "Invalid input options on playlist item {pos}: {error}");
+            begin += item.out - item.seek;
+            continue;
+        }
+
         if !is_remote(&item.source) {
             for path in [&mut item.source, &mut item.audio] {
                 if !path.is_empty() && !is_remote(path) && Path::new(path).is_relative() {
@@ -332,7 +341,11 @@ pub async fn validate_playlist(
                     } else if let Ok(mut list) = current_list.try_lock() {
                         // Filter out same item in current playlist, then add the probe to it.
                         // Check also if duration differs with playlist value, log error if so and adjust that value.
-                        for o in list.iter_mut().filter(|o| o.source == item.source) {
+                        for o in list.iter_mut().filter(|o| {
+                            o.source == item.source && o.input_options == item.input_options
+                        }) {
+                            o.effective_input_options
+                                .clone_from(&item.effective_input_options);
                             o.probe.clone_from(&item.probe);
 
                             if let Some(probe_duration) =
@@ -579,6 +592,53 @@ mod tests {
                     assert_eq!(list[0].duration, expected.format.duration.unwrap());
                 });
         });
+    }
+
+    #[test]
+    fn silence_check_uses_options_for_the_source_it_actually_opens() {
+        let mut clip = Media {
+            source: "video.mp4".into(),
+            audio: "external.wav".into(),
+            probe: Some(probe(Some(30.0), Some(30.0))),
+            ..Media::default()
+        };
+        clip.effective_input_options
+            .demuxer_options
+            .insert("probesize".into(), "1000000".into());
+
+        assert_eq!(
+            super::silence_check_source(&clip),
+            Some(("video.mp4", Some(&clip.effective_input_options)))
+        );
+
+        clip.probe_audio = Some(probe(None, Some(30.0)));
+
+        assert_eq!(
+            super::silence_check_source(&clip),
+            Some(("external.wav", None))
+        );
+    }
+
+    #[test]
+    fn same_source_with_different_input_options_does_not_reuse_probe() {
+        let cached = Media {
+            source: "video.mp4".into(),
+            probe: Some(probe(Some(20.0), Some(20.0))),
+            ..Media::default()
+        };
+        let mut clip = Media {
+            source: cached.source.clone(),
+            ..Media::default()
+        };
+        clip.input_options = serde_json::from_value(serde_json::json!({
+            "demuxer_options": {"probesize": "1000000"}
+        }))
+        .unwrap();
+        clip.resolve_input_options(&Default::default()).unwrap();
+
+        super::reuse_playlist_probes(&mut clip, std::slice::from_ref(&cached));
+
+        assert!(clip.probe.is_none());
     }
 
     #[test]

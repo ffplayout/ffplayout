@@ -152,10 +152,40 @@ pub(crate) fn play_clip<O: FrameOutput>(
 /// Plays a video source with an optional external audio source. The audio input
 /// is decoded on demand while video advances, so encoded outputs receive
 /// timestamp-interleaved audio/video packets.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn play_clip_with_external_audio<O: FrameOutput>(
     path: &str,
     external_audio_path: Option<&str>,
+    cfg: &OutputConfig,
+    timeline: &mut Timeline,
+    output: &mut O,
+    seek_seconds: Option<f64>,
+    duration_seconds: Option<f64>,
+    subtitles_media_path: Option<&str>,
+    logo_fade: LogoFade,
+    playback_control: &PlaybackControl,
+) -> Result<()> {
+    play_clip_with_source_options(
+        path,
+        external_audio_path,
+        &Default::default(),
+        cfg,
+        timeline,
+        output,
+        seek_seconds,
+        duration_seconds,
+        subtitles_media_path,
+        logo_fade,
+        playback_control,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn play_clip_with_source_options<O: FrameOutput>(
+    path: &str,
+    external_audio_path: Option<&str>,
+    input_options: &crate::SourceInputOptions,
     cfg: &OutputConfig,
     timeline: &mut Timeline,
     output: &mut O,
@@ -188,6 +218,7 @@ pub(crate) fn play_clip_with_external_audio<O: FrameOutput>(
         let duration_seconds = duration_seconds.expect("checked by should_loop_input");
         play_looped_clip(
             path,
+            input_options,
             cfg,
             timeline,
             output,
@@ -199,7 +230,7 @@ pub(crate) fn play_clip_with_external_audio<O: FrameOutput>(
             external_audio.as_mut(),
         )
     } else {
-        let ictx = open_playback_input(path, playback_control)?;
+        let ictx = input_options.open(path, Some(playback_control))?;
         play_opened_input(
             path,
             ictx,
@@ -207,6 +238,7 @@ pub(crate) fn play_clip_with_external_audio<O: FrameOutput>(
             timeline,
             output,
             InputPlaybackOptions {
+                input_options: Some(input_options),
                 seek_seconds: source_seek_seconds,
                 duration_seconds,
                 subtitles_media_path,
@@ -232,6 +264,7 @@ fn should_loop_input(source_is_live: bool, duration_seconds: Option<f64>) -> boo
 #[allow(clippy::too_many_arguments)]
 fn play_looped_clip<O: FrameOutput>(
     path: &str,
+    input_options: &crate::SourceInputOptions,
     cfg: &OutputConfig,
     timeline: &mut Timeline,
     output: &mut O,
@@ -255,7 +288,7 @@ fn play_looped_clip<O: FrameOutput>(
         check_playback_control(playback_control)?;
         let before_video_pts = timeline.video_pts;
         let before_audio_pts = timeline.audio_pts;
-        let ictx = open_playback_input(path, playback_control)?;
+        let ictx = input_options.open(path, Some(playback_control))?;
         play_opened_input(
             path,
             ictx,
@@ -263,6 +296,7 @@ fn play_looped_clip<O: FrameOutput>(
             timeline,
             output,
             InputPlaybackOptions {
+                input_options: Some(input_options),
                 seek_seconds: first_iteration.then_some(seek_seconds).flatten(),
                 duration_seconds: Some(remaining),
                 subtitles_media_path: first_iteration.then_some(subtitles_media_path).flatten(),
@@ -323,6 +357,7 @@ fn elapsed_timeline_seconds(
 }
 
 pub(crate) struct InputPlaybackOptions<'a> {
+    pub(crate) input_options: Option<&'a crate::SourceInputOptions>,
     pub(crate) seek_seconds: Option<f64>,
     pub(crate) duration_seconds: Option<f64>,
     pub(crate) subtitles_media_path: Option<&'a str>,
@@ -569,6 +604,7 @@ pub(crate) fn play_opened_input<O: FrameOutput>(
             source_origin_us,
             external_audio.is_some(),
             options.playback_control,
+            options.input_options,
         )?
     } else {
         Vec::new()
@@ -3085,6 +3121,7 @@ mod tests {
             &mut timeline,
             &mut output,
             InputPlaybackOptions {
+                input_options: None,
                 seek_seconds: None,
                 duration_seconds: None,
                 subtitles_media_path: None,
@@ -3545,6 +3582,7 @@ mod tests {
             &mut timeline,
             &mut output,
             InputPlaybackOptions {
+                input_options: None,
                 seek_seconds: Some(1.0),
                 duration_seconds: Some(0.4),
                 subtitles_media_path: None,
@@ -3594,6 +3632,7 @@ mod tests {
             &mut Timeline::new(),
             &mut output,
             InputPlaybackOptions {
+                input_options: None,
                 seek_seconds: None,
                 duration_seconds: None,
                 subtitles_media_path: None,
@@ -3664,6 +3703,7 @@ mod tests {
             &mut Timeline::new(),
             &mut output,
             InputPlaybackOptions {
+                input_options: None,
                 seek_seconds: Some(1.0),
                 duration_seconds: None,
                 subtitles_media_path: None,

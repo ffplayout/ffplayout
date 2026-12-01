@@ -1,12 +1,14 @@
-use sqlx::{SqliteConnection, sqlite::SqliteQueryResult};
+use std::collections::BTreeMap;
+
+use ff_engine::SourceInputOptions;
+use sqlx::{
+    SqliteConnection,
+    sqlite::{SqlitePool, SqliteQueryResult},
+};
 
 use crate::utils::errors::ProcessError;
 
-/// Creates the per-channel source-options row with safe empty defaults.
-///
-/// The options are persisted ahead of their future engine integration so each
-/// configuration always has a stable place for demuxer and input-protocol
-/// settings.
+/// Creates the per-channel source-options row.
 pub async fn insert_source(
     connection: &mut SqliteConnection,
     config_id: i32,
@@ -17,6 +19,50 @@ pub async fn insert_source(
             .execute(connection)
             .await?,
     )
+}
+
+pub async fn select_source(
+    pool: &SqlitePool,
+    config_id: i32,
+) -> Result<SourceInputOptions, ProcessError> {
+    let (protocol, demuxer): (String, String) = sqlx::query_as(
+        "SELECT protocol_options, demuxer_options FROM config_source WHERE config_id = $1",
+    )
+    .bind(config_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(SourceInputOptions {
+        protocol_options: parse_source_options(&protocol)?,
+        demuxer_options: parse_source_options(&demuxer)?,
+    })
+}
+
+pub(super) fn parse_source_options(value: &str) -> serde_json::Result<BTreeMap<String, String>> {
+    if value.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+
+    serde_json::from_str(value)
+}
+
+pub async fn update_source(
+    connection: &mut SqliteConnection,
+    config_id: i32,
+    options: &SourceInputOptions,
+) -> Result<(), ProcessError> {
+    options.validate_defaults().map_err(ProcessError::Custom)?;
+
+    sqlx::query(
+        "UPDATE config_source SET protocol_options = $2, demuxer_options = $3 WHERE config_id = $1",
+    )
+    .bind(config_id)
+    .bind(serde_json::to_string(&options.protocol_options)?)
+    .bind(serde_json::to_string(&options.demuxer_options)?)
+    .execute(connection)
+    .await?;
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -65,5 +111,17 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(options, ("{}".to_string(), "{}".to_string()));
+
+        sqlx::query("UPDATE config_source SET protocol_options = '', demuxer_options = '' WHERE config_id = $1")
+            .bind(config_id)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        drop(connection);
+
+        assert_eq!(
+            select_source(&pool, config_id).await.unwrap(),
+            SourceInputOptions::default()
+        );
     }
 }

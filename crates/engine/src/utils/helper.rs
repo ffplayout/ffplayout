@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, ffi::CString, ptr};
 
+use anyhow::Context;
 use ffmpeg_next::ffi;
 use ffmpeg_next::{Dictionary, Error as FfmpegError, format};
 
@@ -199,6 +200,77 @@ pub(crate) fn open_playback_input(
         move || control.restart_or_shutdown_requested(),
         network_input_options(path),
     )
+}
+
+pub(crate) fn open_configured_input<F, K>(
+    url: &str,
+    interrupt_callback: F,
+    options: Dictionary,
+    format_name: Option<&str>,
+    required_options: impl IntoIterator<Item = K>,
+) -> anyhow::Result<format::context::Input>
+where
+    F: FnMut() -> bool + Send + 'static,
+    K: AsRef<str>,
+{
+    let url = CString::new(url).context("input URL contains a null byte")?;
+    let format_name = format_name
+        .map(CString::new)
+        .transpose()
+        .context("input demuxer format contains a null byte")?;
+    let input_format = format_name.as_ref().map_or(ptr::null_mut(), |name| unsafe {
+        ffi::av_find_input_format(name.as_ptr()).cast_mut()
+    });
+    anyhow::ensure!(
+        format_name.is_none() || !input_format.is_null(),
+        "configured input demuxer is unavailable"
+    );
+
+    // Mirror ffmpeg-next's interrupt-aware input opening while allowing an
+    // explicit AVInputFormat. Keep the guard alive inside the returned Input.
+    unsafe {
+        let mut context = ffi::avformat_alloc_context();
+        anyhow::ensure!(!context.is_null(), "failed to allocate input context");
+        let interrupt = ffmpeg_next::util::interrupt::new(Box::new(interrupt_callback));
+        (*context).interrupt_callback = interrupt.interrupt;
+        let mut raw_options = options.disown();
+        let result =
+            ffi::avformat_open_input(&mut context, url.as_ptr(), input_format, &mut raw_options);
+        let unused = Dictionary::own(raw_options);
+
+        if result < 0 {
+            if !context.is_null() {
+                ffi::avformat_close_input(&mut context);
+            }
+
+            return Err(ffmpeg_next::Error::from(result).into());
+        }
+
+        if let Some(name) = required_options
+            .into_iter()
+            .find(|name| unused.get(name.as_ref()).is_some())
+        {
+            ffi::avformat_close_input(&mut context);
+
+            anyhow::bail!(
+                "input option {:?} was not consumed by FFmpeg",
+                name.as_ref()
+            );
+        }
+
+        let result = ffi::avformat_find_stream_info(context, ptr::null_mut());
+
+        if result < 0 {
+            ffi::avformat_close_input(&mut context);
+
+            return Err(ffmpeg_next::Error::from(result).into());
+        }
+
+        Ok(format::context::Input::wrap_with_interrupt(
+            context,
+            interrupt.guard,
+        ))
+    }
 }
 
 #[cfg(test)]

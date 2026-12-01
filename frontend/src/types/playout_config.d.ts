@@ -53,7 +53,7 @@ export type Playlist = { day_start: string, length: string, infinit: boolean, };
  *
  * This we init ones, when ffplayout is starting and use them globally in the hole program.
  */
-export type PlayoutConfig = { general: General, mail: Mail, notification: Notification, logging: Logging, processing: Processing, audio: Audio, ingest: Ingest, playlist: Playlist, storage: Storage, text: Text, task: Task, recording: Recording, output: Output, program: ProgramFormat | null, outputs: Array<Output>, };
+export type PlayoutConfig = { general: General, mail: Mail, notification: Notification, logging: Logging, processing: Processing, audio: Audio, ingest: Ingest, playlist: Playlist, source: { protocol_options: Record<string, string>, demuxer_options: Record<string, string> }, storage: Storage, text: Text, task: Task, recording: Recording, output: Output, program: ProgramFormat | null, outputs: Array<Output>, };
 
 export type ProcessMode = "folder" | "playlist";
 

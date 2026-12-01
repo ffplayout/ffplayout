@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use ff_engine::SourceInputOptions;
 use jiff::{
     SignedDuration, Timestamp, ToSpan,
     civil::{Date, Time},
@@ -107,12 +108,19 @@ pub(crate) fn is_image_source(source: &str) -> bool {
 }
 
 pub async fn probe_media(input: impl AsRef<std::path::Path>) -> Result<MediaProbe, ProcessError> {
-    let path = input.as_ref().to_string_lossy().to_string();
+    probe_source_media(input.as_ref(), SourceInputOptions::default()).await
+}
+
+async fn probe_source_media(
+    input: &Path,
+    options: SourceInputOptions,
+) -> Result<MediaProbe, ProcessError> {
+    let path = input.to_string_lossy().to_string();
 
     // Opening and probing an input blocks, for remote sources up to the
     // network timeout. Keep it off the async workers that the API, the event
     // streams and the play loops of all channels share.
-    task::spawn_blocking(move || ff_engine::probe_media(&path))
+    task::spawn_blocking(move || ff_engine::probe_media_with_options(&path, &options))
         .await
         .map_err(|error| ProcessError::Ffprobe(error.to_string()))?
         .map_err(|error| ProcessError::Ffprobe(error.to_string()))
@@ -127,6 +135,7 @@ pub async fn detect_audio_silence(
     seek_seconds: f64,
     duration_seconds: f64,
     cancel_token: CancellationToken,
+    options: SourceInputOptions,
 ) -> Result<SilenceDetection, ProcessError> {
     let path = input.as_ref().to_string_lossy().to_string();
     let window_seconds = 30.0_f64;
@@ -140,13 +149,14 @@ pub async fn detect_audio_silence(
     let analysis_seconds = window_seconds;
     let analysis_seek_seconds = seek_seconds.max(0.0) + (duration_seconds - analysis_seconds) / 2.0;
     run_silence_analysis(cancel_token, move |cancelled| {
-        ff_engine::detect_audio_silence_with_cancel(
+        ff_engine::detect_source_audio_silence_with_cancel(
             &path,
             analysis_seek_seconds,
             analysis_seconds,
             -30.0,
             analysis_seconds,
             move || cancelled.is_cancelled(),
+            &options,
         )
         .map_err(|error| ProcessError::Ffprobe(error.to_string()))
     })
@@ -301,6 +311,37 @@ pub async fn get_data_map(manager: &ChannelManager) -> Map<String, Value> {
     data_map
 }
 
+/// Preserve malformed input options so a playlist can still be loaded and repaired.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum ClipInputOptions {
+    Valid(SourceInputOptions),
+    Invalid(Arc<Value>),
+}
+
+impl Default for ClipInputOptions {
+    fn default() -> Self {
+        Self::Valid(SourceInputOptions::default())
+    }
+}
+
+impl ClipInputOptions {
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Valid(options) if options.is_empty())
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        source: &str,
+        defaults: &SourceInputOptions,
+    ) -> Result<SourceInputOptions, String> {
+        match self {
+            Self::Valid(options) => defaults.resolve(source, options),
+            Self::Invalid(_) => Err("Invalid input_options structure: expected protocol_options and demuxer_options with string values".into()),
+        }
+    }
+}
+
 /// Video clip struct to hold some important states and comments for current media.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Media {
@@ -328,6 +369,12 @@ pub struct Media {
     pub ad: bool,
     #[serde(deserialize_with = "null_string")]
     pub source: String,
+
+    #[serde(default, skip_serializing_if = "ClipInputOptions::is_empty")]
+    pub input_options: ClipInputOptions,
+
+    #[serde(skip)]
+    pub(crate) effective_input_options: SourceInputOptions,
 
     #[serde(
         default,
@@ -415,6 +462,8 @@ impl Media {
             source: src.to_string(),
             audio: String::new(),
             custom_filter: String::new(),
+            input_options: Default::default(),
+            effective_input_options: Default::default(),
             graphics: None,
             graphics_elapsed: 0.0,
             probe,
@@ -425,6 +474,20 @@ impl Media {
             is_placeholder: false,
             unit: Decoder,
         }
+    }
+
+    pub(crate) fn resolve_input_options(
+        &mut self,
+        defaults: &SourceInputOptions,
+    ) -> Result<(), String> {
+        let options = self.input_options.resolve(&self.source, defaults)?;
+
+        if options != self.effective_input_options {
+            self.probe = None;
+            self.effective_input_options = options;
+        }
+
+        Ok(())
     }
 
     pub async fn add_probe(&mut self, check_audio: bool) -> Result<(), String> {
@@ -442,7 +505,12 @@ impl Media {
         }
 
         if !source_is_live && self.probe.is_none() {
-            match probe_media(&self.source).await {
+            match probe_source_media(
+                Path::new(&self.source),
+                self.effective_input_options.clone(),
+            )
+            .await
+            {
                 Ok(probe) => self.probe = Some(probe),
                 Err(e) => errors.push(e.to_string()),
             };
@@ -502,6 +570,8 @@ impl Default for Media {
             source: String::new(),
             audio: String::new(),
             custom_filter: String::new(),
+            input_options: Default::default(),
+            effective_input_options: Default::default(),
             graphics: None,
             graphics_elapsed: 0.0,
             probe: None,
@@ -522,6 +592,7 @@ impl PartialEq for Media {
             && self.out == other.out
             && self.duration == other.duration
             && self.source == other.source
+            && self.input_options == other.input_options
             && self.ad == other.ad
             && self.audio == other.audio
             && self.custom_filter == other.custom_filter

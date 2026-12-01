@@ -215,10 +215,6 @@ fn validate_structured_settings(dump: &ConfigDump) -> Result<(), ProcessError> {
             ][..],
         ),
         ("config_recording", &["video_options", "audio_options"][..]),
-        (
-            "config_source",
-            &["demuxer_options", "protocol_options"][..],
-        ),
         ("config_live_input", &["options", "demuxer_options"][..]),
         ("config_output_audio", &["encoder_options"][..]),
     ] {
@@ -232,6 +228,16 @@ fn validate_structured_settings(dump: &ConfigDump) -> Result<(), ProcessError> {
                 }
             }
         }
+    }
+
+    for row in &dump.tables["config_source"] {
+        let options = ff_engine::SourceInputOptions {
+            protocol_options: source_options(row, "protocol_options")?,
+            demuxer_options: source_options(row, "demuxer_options")?,
+        };
+        options
+            .validate_defaults()
+            .map_err(|error| invalid(format!("Invalid settings in config_source: {error}")))?;
     }
 
     for row in &dump.tables["config"] {
@@ -268,6 +274,19 @@ fn validate_structured_settings(dump: &ConfigDump) -> Result<(), ProcessError> {
     }
 
     Ok(())
+}
+
+fn source_options(
+    row: &BTreeMap<String, Value>,
+    column: &str,
+) -> Result<BTreeMap<String, String>, ProcessError> {
+    crate::db::handles::source::parse_source_options(row[column].as_str().unwrap()).map_err(
+        |error| {
+            invalid(format!(
+                "Invalid settings in config_source.{column}: {error}"
+            ))
+        },
+    )
 }
 
 fn validate_encoding_dependencies(dump: &ConfigDump) -> Result<(), ProcessError> {

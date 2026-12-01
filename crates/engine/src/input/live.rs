@@ -1125,6 +1125,7 @@ fn run_live_listener(
                             &mut timeline,
                             &mut output,
                             InputPlaybackOptions {
+                                input_options: None,
                                 seek_seconds: None,
                                 duration_seconds: None,
                                 subtitles_media_path: None,
@@ -1430,7 +1431,7 @@ pub(super) fn open_live_listener(
         }
     }
 
-    let input = open_live_input(
+    let input = crate::utils::helper::open_configured_input(
         url,
         move || {
             let interrupted =
@@ -1441,7 +1442,10 @@ pub(super) fn open_live_listener(
             interrupted
         },
         options,
-        demuxer_options,
+        demuxer_options.get("format").map(String::as_str),
+        demuxer_options
+            .keys()
+            .filter(|name| name.as_str() != "format"),
     )
     .with_context(|| format!("failed to listen for {backend} input at {url}"))?;
 
@@ -1469,73 +1473,6 @@ pub(super) fn open_live_listener(
     }
 
     Ok(input)
-}
-
-fn open_live_input<F>(
-    url: &str,
-    interrupt_callback: F,
-    options: Dictionary,
-    demuxer_options: &BTreeMap<String, String>,
-) -> Result<format::context::Input>
-where
-    F: FnMut() -> bool + Send + 'static,
-{
-    let url = CString::new(url).context("live input URL contains a null byte")?;
-    let format_name = demuxer_options
-        .get("format")
-        .map(|name| CString::new(name.as_str()))
-        .transpose()
-        .context("live demuxer format contains a null byte")?;
-    let input_format = format_name.as_ref().map_or(ptr::null_mut(), |name| unsafe {
-        ffi::av_find_input_format(name.as_ptr()).cast_mut()
-    });
-    anyhow::ensure!(
-        format_name.is_none() || !input_format.is_null(),
-        "configured live input demuxer is unavailable"
-    );
-
-    // Mirror ffmpeg-next's interrupt-aware input opening while allowing an
-    // explicit AVInputFormat. Keep the guard alive inside the returned Input.
-    unsafe {
-        let mut context = ffi::avformat_alloc_context();
-        anyhow::ensure!(!context.is_null(), "failed to allocate live input context");
-        let interrupt = ffmpeg_next::util::interrupt::new(Box::new(interrupt_callback));
-        (*context).interrupt_callback = interrupt.interrupt;
-        let mut raw_options = options.disown();
-        let result =
-            ffi::avformat_open_input(&mut context, url.as_ptr(), input_format, &mut raw_options);
-        let unused = Dictionary::own(raw_options);
-
-        if result < 0 {
-            if !context.is_null() {
-                ffi::avformat_close_input(&mut context);
-            }
-
-            return Err(ffmpeg_next::Error::from(result).into());
-        }
-
-        if let Some((name, _)) = unused
-            .iter()
-            .find(|(name, _)| demuxer_options.contains_key(*name))
-        {
-            ffi::avformat_close_input(&mut context);
-
-            anyhow::bail!("live demuxer option {name:?} was not consumed by FFmpeg");
-        }
-
-        let result = ffi::avformat_find_stream_info(context, ptr::null_mut());
-
-        if result < 0 {
-            ffi::avformat_close_input(&mut context);
-
-            return Err(ffmpeg_next::Error::from(result).into());
-        }
-
-        Ok(format::context::Input::wrap_with_interrupt(
-            context,
-            interrupt.guard,
-        ))
-    }
 }
 
 fn rtmp_stream_key(url: &str) -> Option<String> {

@@ -16,6 +16,7 @@ pub(super) fn prepare(
     origin_us: i64,
     external_audio: bool,
     control: &PlaybackControl,
+    input_options: Option<&crate::SourceInputOptions>,
 ) -> Result<Vec<Packet>> {
     ensure!(
         seconds.is_finite() && seconds >= 0.0,
@@ -56,8 +57,11 @@ pub(super) fn prepare(
             // Seeking to the first presentation timestamp can itself skip an
             // earlier DTS/keyframe. Reopening preserves the original packet prefix.
             if repositioned {
-                *input = open_playback_input(label, control)
-                    .context("reopening TS input for decoder preroll")?;
+                *input = match input_options {
+                    Some(options) => options.open(label, Some(control)),
+                    None => open_playback_input(label, control).map_err(Into::into),
+                }
+                .context("reopening TS input for decoder preroll")?;
             }
 
             return Ok(Vec::new());

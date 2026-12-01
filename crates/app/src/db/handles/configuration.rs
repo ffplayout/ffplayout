@@ -250,6 +250,8 @@ pub async fn update_configuration_on(
     id: i32,
     config: PlayoutConfig,
 ) -> Result<SqliteQueryResult, ProcessError> {
+    super::source::update_source(connection, id, &config.source).await?;
+
     sqlx::query("UPDATE config_general SET stop_threshold = $2 WHERE config_id = $1")
         .bind(id)
         .bind(config.general.stop_threshold)

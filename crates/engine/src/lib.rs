@@ -63,6 +63,7 @@ pub use output::parallel::{
 pub use output::resolved_variant_playlist_path;
 use output::{FrameOutput, Output, PlaybackStopped};
 use playout::{PlaybackRestart, PlaybackSkipped, Timeline, write_fallback};
+pub use utils::source::SourceInputOptions;
 pub use utils::{
     clock,
     config::{
@@ -85,7 +86,8 @@ pub use utils::{
     media_info::{
         AudioStream as EngineAudioStream, MediaInfo, MediaProbe as EngineMediaProbe, ProbeFormat,
         SilenceDetection, VideoStream as EngineVideoStream, detect_audio_silence,
-        detect_audio_silence_with_cancel, print_media_info, probe_media, probe_media_info,
+        detect_audio_silence_with_cancel, detect_source_audio_silence_with_cancel,
+        print_media_info, probe_media, probe_media_info, probe_media_with_options,
     },
 };
 
@@ -117,6 +119,7 @@ pub struct LogoFade {
 /// Per-occurrence playback options. Graphics must be prepared before submitting
 /// playback; omitting them preserves the existing logo/text-only path.
 pub struct ClipPlaybackOptions {
+    pub input_options: SourceInputOptions,
     pub seek_seconds: Option<f64>,
     pub duration_seconds: Option<f64>,
     pub external_audio_path: Option<String>,
@@ -129,6 +132,7 @@ pub struct ClipPlaybackOptions {
 impl Default for ClipPlaybackOptions {
     fn default() -> Self {
         Self {
+            input_options: SourceInputOptions::default(),
             seek_seconds: None,
             duration_seconds: None,
             external_audio_path: None,
@@ -179,6 +183,7 @@ impl HlsHealth {
 
 #[derive(Clone)]
 struct PlayOptions<'a> {
+    input_options: &'a SourceInputOptions,
     seek_seconds: Option<f64>,
     duration_seconds: Option<f64>,
     external_audio_path: Option<&'a str>,
@@ -310,24 +315,14 @@ impl AsyncPlayout {
         path: impl Into<String>,
         seek_seconds: Option<f64>,
     ) -> Result<ClipResult> {
-        let path = path.into();
-        let (response, result) = oneshot::channel();
-        self.commands
-            .send(AsyncCommand::Play {
-                path,
+        self.play_clip(
+            path,
+            ClipPlaybackOptions {
                 seek_seconds,
-                duration_seconds: None,
-                external_audio_path: None,
-                subtitles_media_path: None,
-                logo_fade: LogoFade::default(),
-                playout_rate: 1.0,
-                graphics: None,
-                response,
-            })
-            .await
-            .map_err(|_| anyhow!("playout worker stopped"))?;
-
-        result.await.context("playout worker stopped during play")?
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     pub async fn play_with_timing_and_logo_fade(
@@ -384,6 +379,7 @@ impl AsyncPlayout {
         self.play_clip(
             path,
             ClipPlaybackOptions {
+                input_options: SourceInputOptions::default(),
                 seek_seconds,
                 duration_seconds,
                 external_audio_path,
@@ -401,27 +397,13 @@ impl AsyncPlayout {
         path: impl Into<String>,
         options: ClipPlaybackOptions,
     ) -> Result<ClipResult> {
-        let ClipPlaybackOptions {
-            seek_seconds,
-            duration_seconds,
-            external_audio_path,
-            subtitles_media_path,
-            logo_fade,
-            playout_rate,
-            graphics,
-        } = options;
         let path = path.into();
         let (response, result) = oneshot::channel();
+
         self.commands
             .send(AsyncCommand::Play {
                 path,
-                seek_seconds,
-                duration_seconds,
-                external_audio_path,
-                subtitles_media_path,
-                logo_fade,
-                playout_rate,
-                graphics,
+                options,
                 response,
             })
             .await
@@ -497,13 +479,7 @@ impl Drop for AsyncPlayout {
 enum AsyncCommand {
     Play {
         path: String,
-        seek_seconds: Option<f64>,
-        duration_seconds: Option<f64>,
-        external_audio_path: Option<String>,
-        subtitles_media_path: Option<String>,
-        logo_fade: LogoFade,
-        playout_rate: f64,
-        graphics: Option<ClipGraphics>,
+        options: ClipPlaybackOptions,
         response: oneshot::Sender<Result<ClipResult>>,
     },
     StartLiveListeners {
@@ -530,28 +506,10 @@ fn run_async_playout_worker(mut playout: Playout, mut commands: mpsc::Receiver<A
         match command {
             AsyncCommand::Play {
                 path,
-                seek_seconds,
-                duration_seconds,
-                external_audio_path,
-                subtitles_media_path,
-                logo_fade,
-                playout_rate,
-                graphics,
+                options,
                 response,
             } => {
-                let result = playout.play_clip(
-                    &path,
-                    ClipPlaybackOptions {
-                        seek_seconds,
-                        duration_seconds,
-                        external_audio_path,
-                        subtitles_media_path,
-                        logo_fade,
-                        playout_rate,
-                        graphics,
-                    },
-                    &mut live,
-                );
+                let result = playout.play_clip(&path, options, &mut live);
                 let _ = response.send(result);
                 // A closed desktop window reports `Stopped`, but the owner
                 // still sends `Finish` immediately afterwards. Keep this
@@ -757,6 +715,7 @@ impl Playout {
                 fallback_duration,
                 &playback_control,
                 PlayOptions {
+                    input_options: &Default::default(),
                     seek_seconds: None,
                     duration_seconds: None,
                     external_audio_path: None,
@@ -854,6 +813,7 @@ impl Playout {
         self.play_clip(
             path,
             ClipPlaybackOptions {
+                input_options: SourceInputOptions::default(),
                 seek_seconds,
                 duration_seconds,
                 external_audio_path: external_audio_path.map(str::to_string),
@@ -873,6 +833,7 @@ impl Playout {
         live: &mut Option<LiveReceiver>,
     ) -> Result<ClipResult> {
         let ClipPlaybackOptions {
+            input_options,
             seek_seconds,
             duration_seconds,
             external_audio_path,
@@ -911,6 +872,7 @@ impl Playout {
                     fallback_duration,
                     &playback_control,
                     PlayOptions {
+                        input_options: &input_options,
                         seek_seconds,
                         duration_seconds,
                         external_audio_path: external_audio_path.as_deref(),
@@ -960,6 +922,7 @@ impl Playout {
             self.fallback_duration,
             &self.playback_control,
             PlayOptions {
+                input_options: &input_options,
                 seek_seconds,
                 duration_seconds,
                 external_audio_path: external_audio_path.as_deref(),
@@ -1072,9 +1035,10 @@ fn play_to_output<O: FrameOutput>(
     options: PlayOptions<'_>,
 ) -> Result<ClipResult> {
     let start = *timeline;
-    match playout::play_clip_with_external_audio(
+    match playout::play_clip_with_source_options(
         path,
         options.external_audio_path,
+        options.input_options,
         config,
         timeline,
         output,
@@ -1262,6 +1226,7 @@ mod tests {
                     1.0,
                     &PlaybackControl::default(),
                     super::PlayOptions {
+                        input_options: &Default::default(),
                         seek_seconds: Some(1.0),
                         duration_seconds: Some(0.4),
                         external_audio_path: None,
@@ -1331,6 +1296,7 @@ mod tests {
             10.0,
             &PlaybackControl::default(),
             super::PlayOptions {
+                input_options: &Default::default(),
                 seek_seconds: Some(2.0),
                 duration_seconds: Some(1.0),
                 external_audio_path: None,
@@ -1435,13 +1401,10 @@ mod tests {
                 .commands
                 .try_send(AsyncCommand::Play {
                     path: String::new(),
-                    seek_seconds: None,
-                    duration_seconds: Some(3600.0),
-                    external_audio_path: None,
-                    subtitles_media_path: None,
-                    logo_fade: LogoFade::default(),
-                    playout_rate: 1.0,
-                    graphics: None,
+                    options: ClipPlaybackOptions {
+                        duration_seconds: Some(3600.0),
+                        ..Default::default()
+                    },
                     response,
                 })
                 .unwrap();

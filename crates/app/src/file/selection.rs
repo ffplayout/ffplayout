@@ -3,6 +3,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use ff_engine::SourceInputOptions;
 use lexical_sort::natural_lexical_cmp;
 use serde::{Deserialize, Serialize};
 use tokio::fs;
@@ -17,6 +18,14 @@ pub struct BrowseRequest {
     pub source: String,
     #[serde(default)]
     pub initial: bool,
+}
+
+#[derive(Deserialize)]
+pub struct SelectionMediaRequest {
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub input_options: Option<SourceInputOptions>,
 }
 
 #[derive(Serialize)]
@@ -71,19 +80,28 @@ fn selection_path(root: &Path, source: &str) -> Result<PathBuf, ServiceError> {
 impl LocalStorage {
     pub async fn selection_media_info(
         &self,
-        source: &str,
+        request: SelectionMediaRequest,
+        defaults: &SourceInputOptions,
     ) -> Result<SelectionMediaInfo, ServiceError> {
         let root = self.root.read().await.clone();
-        let path = selection_path(&root, source)?;
+        let path = selection_path(&root, &request.source)?;
 
         if !fs::metadata(&path).await?.is_file() {
             return Err(ServiceError::BadRequest("Not a file".into()));
         }
 
+        let options = request
+            .input_options
+            .map(|overrides| defaults.resolve(&path.to_string_lossy(), &overrides))
+            .transpose()
+            .map_err(ServiceError::BadRequest)?
+            .unwrap_or_default();
+
         tokio::task::spawn_blocking(move || {
-            let probe = ff_engine::probe_media(&path.to_string_lossy()).map_err(|error| {
-                ServiceError::BadRequest(format!("Cannot inspect media: {error}"))
-            })?;
+            let probe = ff_engine::probe_media_with_options(&path.to_string_lossy(), &options)
+                .map_err(|error| {
+                    ServiceError::BadRequest(format!("Cannot inspect media: {error}"))
+                })?;
 
             let video = probe.video.first();
             let source_duration = probe
