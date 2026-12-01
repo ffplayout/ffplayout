@@ -75,27 +75,31 @@ const liveInputs = computed(() => {
               .filter((input) => input.enabled)
               .map((input) => ({ ...input, session: '', ready: false, selected: false }))
 
-    return inputs
-        .filter((input) => !input.auto_takeover)
-        .map((input) => ({ ...input, name: input.name ?? '', backend: input.backend ?? '', status: input }))
+    return inputs.map((input) => ({ ...input, name: input.name ?? '', backend: input.backend ?? '', status: input }))
 })
 const liveSwitching = computed(() =>
-    playlistStore.ingestInputs.some(
-        (input) => input.selected !== (playlistStore.ingestRuns && playlistStore.ingestListenerId === input.id),
-    ),
+    playlistStore.ingestInputs.some((input) => input.selected !== isLiveOnAir(input.id)),
 )
+
+function isLiveOnAir(id: number) {
+    return playlistStore.ingestRuns && playlistStore.ingestListenerId === id
+}
 
 function liveButtonLabel(input: (typeof liveInputs.value)[number]) {
     const name = input.name.trim() || `${input.backend.toUpperCase()} #${input.id}`
-    const active = playlistStore.ingestRuns && playlistStore.ingestListenerId === input.id
-    const key =
-        input.status?.selected !== active && (input.status?.selected || active)
-            ? 'control.liveSwitching'
-            : active
-              ? 'control.liveEnd'
-              : input.status?.ready
-                ? 'control.liveTake'
-                : 'control.liveNoSignal'
+    if (!ingestStatusReceived.value) return `${name} · ${t('control.liveStatusUnknown')}`
+
+    const active = isLiveOnAir(input.id)
+    let key = 'control.liveNoSignal'
+    if (input.selected !== active) {
+        key = 'control.liveSwitching'
+    } else if (active) {
+        key = input.auto_takeover ? 'control.liveOnAir' : 'control.liveEnd'
+    } else if (input.ready) {
+        key = input.auto_takeover ? 'control.liveReady' : 'control.liveTake'
+    } else if (input.listener_phase) {
+        key = `control.liveListenerPhase.${input.listener_phase}`
+    }
 
     return `${name} · ${t(key)}`
 }
@@ -234,6 +238,7 @@ watch([status, error], async () => {
         errorCounter.value = 0
     } else {
         indexStore.sseConnected = false
+        resetIngestStatus()
         errorCounter.value += 1
 
         if (errorCounter.value > 11) {
@@ -247,7 +252,7 @@ watch([status, error], async () => {
 })
 
 watch([data], () => {
-    if (data.value && data.value !== 'connected') {
+    if (status.value === 'OPEN' && data.value && data.value !== 'connected') {
         try {
             const playout_status = JSON.parse(data.value) as PlayoutStatus
             if (playout_status.running === false) {
@@ -404,13 +409,17 @@ async function clock() {
     return new Promise((resolve) => setTime(resolve))
 }
 
-function resetStatus() {
+function resetIngestStatus() {
     ingestStatusReceived.value = false
     playlistStore.ingestInputs = []
     playlistStore.ingestRuns = false
     playlistStore.ingestListenerId = null
     playlistStore.ingestListenerName = null
     playlistStore.ingestListenerBackend = null
+}
+
+function resetStatus() {
+    resetIngestStatus()
     playlistStore.elapsedSec = 0
     playlistStore.shift = 0
     playlistStore.audioLevel = null
@@ -703,30 +712,46 @@ function runControl(button: PlayerControlButton) {
                                 />
                             </button>
                             <div v-if="liveInputs.length" class="flex flex-wrap gap-2 min-w-0">
-                                <button
-                                    v-for="input in liveInputs"
-                                    :key="input.id"
-                                    type="button"
-                                    class="btn btn-xs h-auto min-h-7 py-1"
-                                    :class="input.status?.selected ? 'btn-success text-black' : 'btn-outline'"
-                                    :disabled="
-                                        !controlsUnlocked ||
-                                        !playlistStore.playoutIsRunning ||
-                                        liveRequestPending ||
-                                        liveSwitching ||
-                                        (!input.status?.ready && !input.status?.selected)
-                                    "
-                                    :aria-pressed="!!input.status?.selected"
-                                    @click="selectLiveInput(input)"
-                                >
+                                <div v-for="input in liveInputs" :key="input.id" class="min-w-0">
                                     <span
-                                        v-if="!input.status?.selected"
-                                        class="size-1.5 shrink-0 rounded-full"
-                                        :class="input.status?.ready ? 'bg-success' : 'bg-error'"
-                                        aria-hidden="true"
-                                    />
-                                    {{ liveButtonLabel(input) }}
-                                </button>
+                                        v-if="input.auto_takeover"
+                                        class="badge badge-sm badge-outline h-auto min-h-7"
+                                    >
+                                        <span
+                                            v-if="ingestStatusReceived"
+                                            class="size-1.5 shrink-0 rounded-full"
+                                            :class="input.ready || isLiveOnAir(input.id) ? 'bg-success' : 'bg-error'"
+                                            aria-hidden="true"
+                                        />
+                                        {{ liveButtonLabel(input) }}
+                                    </span>
+                                    <button
+                                        v-else
+                                        type="button"
+                                        class="btn btn-xs h-auto min-h-7 py-1"
+                                        :class="input.status?.selected ? 'btn-success text-black' : 'btn-outline'"
+                                        :disabled="
+                                            !controlsUnlocked ||
+                                            !playlistStore.playoutIsRunning ||
+                                            liveRequestPending ||
+                                            liveSwitching ||
+                                            (!input.status?.ready && !input.status?.selected)
+                                        "
+                                        :aria-pressed="!!input.status?.selected"
+                                        @click="selectLiveInput(input)"
+                                    >
+                                        <span
+                                            v-if="ingestStatusReceived && !input.status?.selected"
+                                            class="size-1.5 shrink-0 rounded-full"
+                                            :class="input.status?.ready ? 'bg-success' : 'bg-error'"
+                                            aria-hidden="true"
+                                        />
+                                        {{ liveButtonLabel(input) }}
+                                    </button>
+                                    <p v-if="input.last_error" class="mt-1 text-xs text-error">
+                                        {{ t(`control.liveListenerError.${input.last_error}`) }}
+                                    </p>
+                                </div>
                             </div>
                         </div>
                     </div>

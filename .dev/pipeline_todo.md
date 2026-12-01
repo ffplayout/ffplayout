@@ -67,8 +67,9 @@ not a default. Only the RTMP/SRT connection-listener work belongs here.
   `rtmp`/`connection` entry; the legacy API fields are not retained.
 - [x] Expose listener sessions, readiness, selection, and the active takeover
   through playout status events.
-- [ ] Report explicit listening and retry states and the last actionable
-  listener failure in runtime status. Failures are currently reported in logs.
+- [x] Show RTMP/SRT listener status and the latest error in the Player using
+  playout SSE events. Opening and waiting for input share a state because
+  FFmpeg's blocking open call combines them. Error codes omit source details.
 - ~~Expose and enforce `max_duration_seconds` as a hard cutoff for RTMP/SRT connection listeners.~~
   Not planned: a fixed limit could interrupt a legitimate long broadcast.
 

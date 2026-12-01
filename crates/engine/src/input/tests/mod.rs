@@ -21,6 +21,7 @@ use super::live::{
 use super::playback::resume_pts;
 use super::timestamps::{LateAudioRecovery, LiveTimestampTracker};
 use crate::{
+    LiveIngestControl, LiveInputBackend, LiveListenerConfig, LiveListenerPhase, OutputConfig,
     audio_mixer::{LiveLoudnessConfig, LiveLoudnessControl, LiveLoudnessProcessor},
     output::FrameOutput,
 };
@@ -97,6 +98,7 @@ impl FrameOutput for CountingOutput {
 
 fn test_live_receiver(rx: mpsc::Receiver<LiveEvent>) -> LiveReceiver {
     LiveReceiver {
+        relay_worker: None,
         last_video_texts: Default::default(),
         texts: Default::default(),
         selection_control: None,
@@ -786,7 +788,7 @@ fn blocked_on_air_output_does_not_block_standby_listener() {
 
 #[test]
 #[ignore = "requires an FFmpeg CLI with libsrt and a local UDP socket"]
-fn encrypted_srt_listener_accepts_an_mpegts_publisher() {
+fn encrypted_srt_listener_accepts_and_releases_an_mpegts_publisher() {
     use std::{net::UdpSocket, process::Command};
 
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -803,39 +805,22 @@ fn encrypted_srt_listener_accepts_an_mpegts_publisher() {
         ("probesize".to_string(), "32768".to_string()),
     ]);
     let sender_url = format!("{url}?passphrase=secret-passphrase&pbkeylen=16");
-    let abort = Arc::new(AtomicBool::new(false));
-    let listener_abort = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = mpsc::channel();
-    let listener = thread::spawn({
-        let abort = Arc::clone(&abort);
-        let listener_abort = Arc::clone(&listener_abort);
-        let url = url.clone();
-        let options = listener_options.clone();
-        let demuxer_options = demuxer_options.clone();
-        move || {
-            let result = super::live::open_live_listener(
-                super::live::LiveInputBackend::Srt,
-                &url,
-                &options,
-                &demuxer_options,
-                abort,
-                listener_abort,
-            );
+    let control = LiveIngestControl::default();
+    control.configure_automatic([(1, false)]);
+    let listener = super::live::spawn_controlled_live_listeners(
+        vec![LiveListenerConfig {
+            id: 1,
+            priority: 0,
+            idle_timeout: Default::default(),
+            backend: LiveInputBackend::Srt,
+            url,
+            options: listener_options,
+            demuxer_options,
+        }],
+        OutputConfig::new(64, 64, 25, 48_000),
+        control.clone(),
+    );
 
-            match result {
-                Ok(mut input) => {
-                    let has_video = input
-                        .streams()
-                        .best(ffmpeg_next::media::Type::Video)
-                        .is_some();
-                    tx.send(Ok(has_video)).unwrap();
-
-                    for _ in input.packets() {}
-                }
-                Err(error) => tx.send(Err(error.to_string())).unwrap(),
-            }
-        }
-    });
     thread::sleep(Duration::from_millis(150));
 
     let mut sender = Command::new("ffmpeg")
@@ -858,13 +843,38 @@ fn encrypted_srt_listener_accepts_an_mpegts_publisher() {
         ])
         .spawn()
         .unwrap();
-    let has_video = rx.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    while !control.snapshot().iter().any(|input| input.ready) {
+        assert!(
+            Instant::now() < deadline,
+            "SRT publisher never became ready"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
     let status = sender.wait().unwrap();
-    abort.store(true, Ordering::Relaxed);
-    listener_abort.store(true, Ordering::Relaxed);
     assert!(status.success());
-    assert!(has_video);
-    listener.join().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    loop {
+        let health = control.listener_health()[&1];
+
+        if health.phase == LiveListenerPhase::Opening && control.snapshot().is_empty() {
+            assert_eq!(health.last_error, None);
+            break;
+        }
+
+        assert!(
+            Instant::now() < deadline,
+            "SRT listener did not reopen: {health:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    drop(listener);
 }
 
 #[test]

@@ -258,6 +258,8 @@ declare global {
     }
 
     interface LiveInputStatus {
+        listener_phase?: 'opening' | 'connecting' | 'retrying' | 'stopped'
+        last_error?: 'address_in_use' | 'open_failed' | 'read_failed' | 'startup_timeout' | null
         auto_takeover: boolean
         name?: string | null
         backend?: string | null

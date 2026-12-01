@@ -32,6 +32,8 @@ fn playout_status_message(mut media: Map<String, Value>, running: bool) -> Strin
             input["ready"] = json!(false);
             input["selected"] = json!(false);
             input["session"] = json!("");
+            input["listener_phase"] = json!("stopped");
+            input["last_error"] = serde_json::Value::Null;
         }
     }
 
@@ -253,7 +255,8 @@ mod tests {
     fn stopped_playout_still_reports_input_labels_without_a_live_signal() {
         let media = json!({ "audio": { "rms": -5 }, "ingest_inputs": [{
             "id": 3, "name": "Renamed input", "auto_takeover": false,
-            "ready": true, "selected": true, "session": "old-session"
+            "ready": true, "selected": true, "session": "old-session",
+            "listener_phase": "retrying", "last_error": "address_in_use"
         }] })
         .as_object()
         .unwrap()
@@ -265,6 +268,8 @@ mod tests {
         assert_eq!(message["ingest_inputs"][0]["ready"], false);
         assert_eq!(message["ingest_inputs"][0]["selected"], false);
         assert_eq!(message["ingest_inputs"][0]["session"], "");
+        assert_eq!(message["ingest_inputs"][0]["listener_phase"], "stopped");
+        assert!(message["ingest_inputs"][0]["last_error"].is_null());
         assert!(message.get("audio").is_none());
         let running: Value =
             serde_json::from_str(&playout_status_message(media.clone(), true)).unwrap();

@@ -220,6 +220,21 @@ export default {
     control: {
         noClip: 'No clip is playing',
         ingest: 'Live ingest',
+        liveReady: 'Ready',
+        liveOnAir: 'Live',
+        liveStatusUnknown: 'Status unknown',
+        liveListenerPhase: {
+            opening: 'Waiting',
+            connecting: 'No video yet',
+            retrying: 'Retrying',
+            stopped: 'Stopped',
+        },
+        liveListenerError: {
+            address_in_use: 'Port in use',
+            open_failed: 'Open failed',
+            read_failed: 'Read failed',
+            startup_timeout: 'No signal at startup',
+        },
         liveNoSignal: 'No signal',
         liveTake: 'Go live',
         liveEnd: 'End live',

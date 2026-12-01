@@ -1,14 +1,19 @@
 name: Release
 
 on:
-  release:
-    types: [released, prereleased]
+  push:
+    tags:
+      - 'v[0-9]+.*'
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
 
 jobs:
   build:
+    if: github.event.deleted == false
     name: ${{ matrix.platform }}-${{ matrix.variant }}${{ matrix.distribution && format('-{0}', matrix.distribution) || '' }}
     strategy:
       fail-fast: false
@@ -65,6 +70,8 @@ jobs:
             variant: desktop
             features: embed_frontend,desktop
     runs-on: ${{ matrix.os }}
+    outputs:
+      artifact_count: ${{ strategy.job-total }}
 
     env:
       CARGO_INCREMENTAL: 0
@@ -187,7 +194,7 @@ jobs:
             archive_suffix="_${{ matrix.distribution }}"
           fi
           tar --transform 's#^target/release/##' \
-            -czf "dist/ffplayout-${{ github.ref_name }}_${{ matrix.variant }}_${{ matrix.platform }}${archive_suffix}.tar.gz" \
+            -czf "dist/ffplayout-${GITHUB_REF_NAME}_${{ matrix.variant }}_${{ matrix.platform }}${archive_suffix}.tar.gz" \
             --exclude='*.db' \
             --exclude='*.db-shm' \
             --exclude='*.db-wal' \
@@ -240,13 +247,74 @@ jobs:
           Copy-Item migrations package\migrations -Recurse
           Copy-Item LICENSE, README.md package\
           Get-ChildItem package\assets -Include *.db,*.db-shm,*.db-wal,*.service -Recurse | Remove-Item -Force
-          Compress-Archive -Path package\* -DestinationPath "dist\ffplayout-${{ github.ref_name }}_${{ matrix.variant }}_${{ matrix.platform }}.zip"
+          Compress-Archive -Path package\* -DestinationPath "dist\ffplayout-${env:GITHUB_REF_NAME}_${{ matrix.variant }}_${{ matrix.platform }}.zip"
 
-      - name: Upload release assets
-        uses: svenstaro/upload-release-action@v2
+      - name: Store release assets
+        uses: actions/upload-artifact@v7
         with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: dist/ffplayout*
-          tag: ${{ github.ref_name }}
+          name: release-assets-${{ strategy.job-index }}
+          path: dist/ffplayout*
+          if-no-files-found: error
+          compression-level: 0
           overwrite: true
-          file_glob: true
+
+  draft:
+    name: Prepare release draft
+    needs: build
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-assets-*
+          path: release-assets
+
+      - name: Attach assets to the draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          EXPECTED_ARTIFACTS: ${{ needs.build.outputs.artifact_count }}
+        run: |
+          shopt -s nullglob
+          artifact_dirs=(release-assets/release-assets-*/)
+          if [[ "${#artifact_dirs[@]}" != "$EXPECTED_ARTIFACTS" ]]; then
+            echo "Expected $EXPECTED_ARTIFACTS build artifacts, found ${#artifact_dirs[@]}" >&2
+            exit 1
+          fi
+          assets=(release-assets/release-assets-*/*)
+          if (( ${#assets[@]} == 0 )); then
+            echo "No release assets found" >&2
+            exit 1
+          fi
+
+          releases=$(gh api --paginate --slurp 'repos/{owner}/{repo}/releases?per_page=100' |
+            jq -c --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)]')
+          if [[ "$releases" != '[]' ]]; then
+            if ! jq -e 'length == 1 and .[0].draft == true' <<< "$releases" > /dev/null; then
+              echo "A published or ambiguous release already exists for $RELEASE_TAG" >&2
+              exit 1
+            fi
+
+            expected=$(printf '%s\n' "${assets[@]##*/}" | sort -u)
+            uploaded=$(jq -r '.[0].assets[] | select(.state == "uploaded") | .name' <<< "$releases" | sort -u)
+            missing=$(comm -23 <(printf '%s\n' "$expected") <(printf '%s\n' "$uploaded"))
+            if [[ -n "$missing" ]]; then
+              echo "The existing draft is incomplete. Missing assets:" >&2
+              printf '%s\n' "$missing" >&2
+              exit 1
+            fi
+
+            # A maintainer can publish the draft at any time. Keep reruns read-only.
+            echo "The existing draft already contains all release assets"
+            exit 0
+          fi
+
+          flags=(--draft --verify-tag --title "$RELEASE_TAG" --notes '')
+          if [[ "${RELEASE_TAG%%+*}" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$RELEASE_TAG" "${flags[@]}" "${assets[@]}"

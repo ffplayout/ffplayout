@@ -40,7 +40,9 @@ pub use audio_mixer::{
     LiveLoudnessControl, LiveLoudnessMeasurement, LiveLoudnessMetrics, LiveLoudnessProcessor,
     LoudnessScope,
 };
-pub use control_live::{LiveIngestControl, LiveInputStatus};
+pub use control_live::{
+    LiveIngestControl, LiveInputStatus, LiveListenerFailure, LiveListenerHealth, LiveListenerPhase,
+};
 pub use control_playback::{LiveSession, NavigationBlocked, PlaybackControl, PlaylistNavigation};
 pub use ff_hls::SHARED_AUDIO_NAME as HLS_SHARED_AUDIO_NAME;
 pub use graphics::clip::{ClipGraphics, ClipGraphicsPreparation};
@@ -561,6 +563,7 @@ fn run_async_playout_worker(mut playout: Playout, mut commands: mpsc::Receiver<A
                 config,
                 response,
             } => {
+                drop(live.take());
                 live = Some(input::live::spawn_controlled_live_listeners(
                     inputs,
                     *config,
@@ -1153,6 +1156,52 @@ mod tests {
     use super::{
         ClipResult, PlaybackControl, PlaybackRestart, PlaybackSkipped, classify_fallback_error,
     };
+
+    #[cfg(feature = "tokio")]
+    #[test]
+    fn restarting_async_listeners_preserves_the_replacement_status() {
+        use super::{AsyncPlayout, LiveInputBackend, LiveListenerConfig, OutputConfig};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+
+        runtime.block_on(async {
+            let config = OutputConfig::new(64, 64, 25, 48_000);
+            let playout = AsyncPlayout::open_parallel(config.clone(), 1.0)
+                .await
+                .unwrap();
+            let control = playout.playback_control().live_ingest();
+            let listener = |id| LiveListenerConfig {
+                id,
+                priority: 0,
+                idle_timeout: Default::default(),
+                backend: LiveInputBackend::Rtmp,
+                // Rejected before opening a socket. Only the relay lifecycle is under test.
+                url: format!("file:///listener-{id}.flv"),
+                options: Default::default(),
+                demuxer_options: Default::default(),
+            };
+
+            playout
+                .start_live_listeners(vec![listener(1)], config.clone())
+                .await
+                .unwrap();
+            assert!(control.listener_health().contains_key(&1));
+
+            playout
+                .start_live_listeners(vec![listener(2)], config)
+                .await
+                .unwrap();
+            assert_eq!(
+                control.listener_health().into_keys().collect::<Vec<_>>(),
+                [2]
+            );
+
+            playout.finish().await.unwrap();
+            assert!(control.listener_health().is_empty());
+        });
+    }
 
     #[test]
     fn decoded_clip_graphics_preserve_seek_timestamps_audio_and_duration() {

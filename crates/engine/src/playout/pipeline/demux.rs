@@ -13,15 +13,23 @@ use crate::{
 
 use super::{NO_TIMESTAMP, WorkerContext, read_rate::ReadRate};
 
-fn is_rtmp_disconnect(label: &str, error: ffmpeg_next::Error) -> bool {
-    // FFmpeg's RTMP reader reports EIO both for an orderly publisher stop and
-    // some transport failures. Treat it as a disconnect, without claiming that
-    // the peer closed cleanly. Other protocols and decoder errors stay errors.
-    (label.starts_with("rtmp://") || label.starts_with("rtmps://"))
-        && error
-            == ffmpeg_next::Error::Other {
-                errno: ffmpeg_next::error::EIO,
-            }
+fn live_disconnect_protocol(label: &str, error: ffmpeg_next::Error) -> Option<&'static str> {
+    // Both protocols can report EIO on an orderly publisher stop and during
+    // transport failures. The result indicates a disconnect, regardless of cause.
+    if !matches!(
+        error,
+        ffmpeg_next::Error::Other {
+            errno: ffmpeg_next::error::EIO
+        }
+    ) {
+        return None;
+    }
+
+    match label.split_once("://")?.0 {
+        "rtmp" | "rtmps" => Some("RTMP"),
+        "srt" => Some("SRT"),
+        _ => None,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -76,16 +84,20 @@ pub(super) fn run(
                         control.wait(POLL_INTERVAL)?;
                         continue;
                     }
-                    Err(error) if diagnostics.is_some() && is_rtmp_disconnect(label, error) => {
-                        info!(channel = cfg.channel_id.unwrap_or_default();
-                            "Live listener #{} (RTMP) input disconnected",
-                            diagnostics.map_or(0, |diagnostics| diagnostics.listener_id)
-                        );
-                        // Drain the packets already received just as for EOF;
-                        // cancelling the pipeline would discard the buffered tail.
-                        break;
+                    Err(error) => {
+                        if let Some(diagnostics) = diagnostics
+                            && let Some(protocol) = live_disconnect_protocol(label, error)
+                        {
+                            info!(channel = cfg.channel_id.unwrap_or_default();
+                                "Live listener #{} ({protocol}) input disconnected",
+                                diagnostics.listener_id
+                            );
+                            // Drain received packets just as for EOF.
+                            break;
+                        }
+
+                        return Err(anyhow!("reading input {label}: {error}"));
                     }
-                    Err(error) => return Err(anyhow!("reading input {label}: {error}")),
                 },
             }
 
@@ -237,27 +249,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rtmp_eio_is_a_disconnect_but_other_protocols_and_errors_are_not() {
+    fn rtmp_and_srt_eio_are_disconnects() {
         let io = ffmpeg_next::Error::Other {
             errno: ffmpeg_next::error::EIO,
         };
-        for url in ["rtmp://localhost/live/test", "rtmps://localhost/live/test"] {
-            assert!(is_rtmp_disconnect(url, io));
+        for (url, protocol) in [
+            ("rtmp://localhost/live/test", "RTMP"),
+            ("rtmps://localhost/live/test", "RTMP"),
+            ("srt://localhost:9000", "SRT"),
+        ] {
+            assert_eq!(live_disconnect_protocol(url, io), Some(protocol));
+
             for error in [
                 ffmpeg_next::Error::InvalidData,
                 ffmpeg_next::Error::Other {
                     errno: ffmpeg_next::error::EINVAL,
                 },
             ] {
-                assert!(!is_rtmp_disconnect(url, error));
+                assert_eq!(live_disconnect_protocol(url, error), None);
             }
         }
-        for url in [
-            "/tmp/clip.flv",
-            "srt://localhost:9000",
-            "http://localhost/live.flv",
-        ] {
-            assert!(!is_rtmp_disconnect(url, io));
+        for url in ["/tmp/clip.flv", "http://localhost/live.flv"] {
+            assert_eq!(live_disconnect_protocol(url, io), None);
         }
     }
 }

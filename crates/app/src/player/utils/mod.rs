@@ -229,16 +229,20 @@ pub async fn get_data_map(manager: &ChannelManager) -> Map<String, Value> {
     data_map.insert("ingest".to_string(), json!(ingest_is_alive));
     let ingest_control = playback_control.live_ingest();
     let statuses = ingest_control.snapshot();
+    let health = ingest_control.listener_health();
     let inputs: Vec<_> = listeners
         .iter()
         .filter(|input| input.enabled)
         .map(|input| {
             let status = statuses.iter().find(|status| status.id == input.id);
+            let health = health.get(&input.id);
             json!({
                 "id": input.id,
                 "name": input.name,
                 "backend": input.backend,
                 "auto_takeover": input.auto_takeover,
+                "listener_phase": health.map_or(ff_engine::LiveListenerPhase::Stopped, |health| health.phase),
+                "last_error": health.and_then(|health| health.last_error),
                 "session": status.map_or("", |status| status.session.as_str()),
                 "ready": status.is_some_and(|status| status.ready),
                 "selected": status.is_some_and(|status| status.selected),

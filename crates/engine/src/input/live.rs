@@ -20,7 +20,7 @@ use ffmpeg_next::{Dictionary, ffi, format, frame, media};
 use log::{debug, error, info, warn};
 
 use crate::{
-    LiveIngestControl, PlaybackControl,
+    LiveIngestControl, LiveListenerFailure, LiveListenerHealth, LiveListenerPhase, PlaybackControl,
     audio_mixer::{LIVE_LATENCY, LiveLoudnessControl, LiveLoudnessMetrics, LiveLoudnessProcessor},
     benchmark::{self, BenchHandle, Stage},
     output::FrameOutput,
@@ -197,6 +197,7 @@ impl Drop for LiveReaderPermit {
 }
 
 pub struct LiveReceiver {
+    pub(super) relay_worker: Option<thread::JoinHandle<()>>,
     pub(super) last_video_texts: crate::graphics::text_adapter::TextOverlays,
     pub(super) texts: crate::graphics::text_adapter::TextOverlays,
     pub(super) selection_control: Option<LiveIngestControl>,
@@ -366,6 +367,7 @@ pub(crate) fn spawn_controlled_live_listeners(
                 // queues short; the selected output still has its own full
                 // two-second channel above for brief playout stalls.
                 (cfg.fps as usize / 4).max(4),
+                Some(&control),
             ),
             session: None,
             closed: false,
@@ -375,20 +377,19 @@ pub(crate) fn spawn_controlled_live_listeners(
         .collect();
     let channel_id = cfg.channel_id.unwrap_or_default();
 
-    thread::spawn(move || {
+    receiver.relay_worker = Some(thread::spawn(move || {
         relay_live_listeners(
             listeners,
             tx,
             abort,
             channel_id,
-            control.clone(),
+            control,
             Some(LiveRelayRuntime {
                 config: cfg,
                 benchmark,
             }),
         );
-        control.clear();
-    });
+    }));
 
     receiver
 }
@@ -719,6 +720,9 @@ pub(super) fn update_listener_slots(
         if retained(slot) {
             return true;
         }
+        if let Some(input) = &slot.config {
+            control.remove_listener_health(input.id);
+        }
         if let Some((session, _, id)) = slot.session {
             control.ended(id, session);
         }
@@ -738,6 +742,7 @@ pub(super) fn update_listener_slots(
                 cfg.clone(),
                 Arc::clone(&runtime.benchmark),
                 (cfg.fps as usize / 4).max(4),
+                Some(control),
             );
             receiver.idle_timeout = input.idle_timeout.clone();
             listeners.push(ListenerSlot {
@@ -788,7 +793,7 @@ fn flush_relay_events(
 
 fn spawn_listener(input: LiveListenerConfig, cfg: OutputConfig) -> LiveReceiver {
     let capacity = live_channel_capacity(cfg.fps);
-    spawn_listener_with_benchmark(input, cfg, Arc::new(Mutex::new(None)), capacity)
+    spawn_listener_with_benchmark(input, cfg, Arc::new(Mutex::new(None)), capacity, None)
 }
 
 fn spawn_listener_with_benchmark(
@@ -796,15 +801,24 @@ fn spawn_listener_with_benchmark(
     cfg: OutputConfig,
     benchmark: Arc<Mutex<Option<BenchHandle>>>,
     capacity: usize,
+    control: Option<&LiveIngestControl>,
 ) -> LiveReceiver {
     let (tx, rx) = mpsc::sync_channel(capacity);
     let abort = Arc::new(AtomicBool::new(false));
     let mut receiver = LiveReceiver::new(rx, Arc::clone(&abort), Arc::clone(&benchmark), &cfg);
     receiver.idle_timeout = input.idle_timeout.clone();
+    let health = Arc::new(Mutex::new(LiveListenerHealth::default()));
+    if let Some(control) = control {
+        control.register_listener_health(input.id, Arc::clone(&health));
+    }
     thread::spawn({
         let abort = Arc::clone(&abort);
         let benchmark = Arc::clone(&benchmark);
-        move || run_live_listener(input, cfg, tx, abort, benchmark)
+        move || {
+            run_live_listener(input, cfg, tx, abort, benchmark, &health);
+            health.lock().unwrap_or_else(PoisonError::into_inner).phase =
+                LiveListenerPhase::Stopped;
+        }
     });
 
     receiver
@@ -827,6 +841,7 @@ impl LiveReceiver {
             texts: Default::default(),
             last_video_texts: Default::default(),
             selection_control: None,
+            relay_worker: None,
             selection_revision: None,
             rx,
             pending_event: None,
@@ -871,6 +886,14 @@ impl LiveReceiver {
 impl Drop for LiveReceiver {
     fn drop(&mut self) {
         self.abort.store(true, Ordering::Relaxed);
+
+        if let Some(worker) = self.relay_worker.take() {
+            // Only join the relay. Listener receivers cancel their FFmpeg
+            // workers without waiting for a blocked network read.
+            worker.thread().unpark();
+            let _ = worker.join();
+        }
+
         if let Some(control) = &self.selection_control {
             control.clear();
         }
@@ -980,6 +1003,7 @@ fn run_live_listener(
     tx: SyncSender<LiveEvent>,
     listener_abort: Arc<AtomicBool>,
     benchmark: Arc<Mutex<Option<BenchHandle>>>,
+    health: &Mutex<LiveListenerHealth>,
 ) {
     let LiveListenerConfig {
         id,
@@ -1000,6 +1024,8 @@ fn run_live_listener(
     }
 
     while !listener_abort.load(Ordering::Relaxed) {
+        health.lock().unwrap_or_else(PoisonError::into_inner).phase = LiveListenerPhase::Opening;
+
         // The reader owns this permit until it really exits, even after a
         // listener restart. Never accumulate unlimited detached FFmpeg contexts.
         let Some(reader_permit) =
@@ -1027,6 +1053,10 @@ fn run_live_listener(
                 }
 
                 session_id += 1;
+                *health.lock().unwrap_or_else(PoisonError::into_inner) = LiveListenerHealth {
+                    phase: LiveListenerPhase::Connecting,
+                    last_error: None,
+                };
                 info!(channel = channel_id; "Live listener #{id} ({backend}) accepted input");
                 let diagnostics = Arc::new(
                     LiveInputDiagnostics::new(id, session_id)
@@ -1117,6 +1147,10 @@ fn run_live_listener(
                             worker_finished = true;
 
                             if let Err(error) = result {
+                                health
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .last_error = Some(LiveListenerFailure::ReadFailed);
                                 error!(channel = channel_id; "Live listener #{id} ({backend}) input failed: {error}");
                             }
                             break;
@@ -1130,7 +1164,12 @@ fn run_live_listener(
                 }
 
                 abort.store(true, Ordering::Relaxed);
-                let _ = watchdog.join();
+                if watchdog.join().unwrap_or(false) && !listener_abort.load(Ordering::Relaxed) {
+                    health
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .last_error = Some(LiveListenerFailure::StartupTimeout);
+                }
 
                 if !worker_finished {
                     worker_finished =
@@ -1183,10 +1222,28 @@ fn run_live_listener(
                 if listener_abort.load(Ordering::Relaxed) {
                     return;
                 }
+                *health.lock().unwrap_or_else(PoisonError::into_inner) = LiveListenerHealth {
+                    phase: LiveListenerPhase::Retrying,
+                    last_error: Some(listener_open_failure(&error)),
+                };
                 error!(channel = channel_id; "Live listener #{id} ({backend}) failed: {error:#}; retrying");
                 thread::sleep(Duration::from_secs(1));
             }
         }
+    }
+}
+
+fn listener_open_failure(error: &anyhow::Error) -> LiveListenerFailure {
+    let address_in_use = error.chain().any(|cause| {
+        cause.downcast_ref::<std::io::Error>().is_some_and(|error| error.kind() == std::io::ErrorKind::AddrInUse)
+            || matches!(cause.downcast_ref::<ffmpeg_next::Error>(), Some(ffmpeg_next::Error::Other { errno })
+                if std::io::Error::from_raw_os_error(*errno).kind() == std::io::ErrorKind::AddrInUse)
+    });
+
+    if address_in_use {
+        LiveListenerFailure::AddressInUse
+    } else {
+        LiveListenerFailure::OpenFailed
     }
 }
 
@@ -1276,12 +1333,13 @@ pub(super) fn send_live_event(
     }
 }
 
+// Returns true if the input timed out before producing its first usable frame.
 pub(super) fn spawn_live_watchdog(
     diagnostics: Arc<LiveInputDiagnostics>,
     abort: Arc<AtomicBool>,
     idle_timeout: LiveIdleTimeout,
     channel_id: i32,
-) -> thread::JoinHandle<()> {
+) -> thread::JoinHandle<bool> {
     thread::spawn(move || {
         while !abort.load(Ordering::Relaxed) {
             thread::sleep(LIVE_WATCHDOG_INTERVAL);
@@ -1289,7 +1347,7 @@ pub(super) fn spawn_live_watchdog(
             // Shutdown may have started during the sleep. Do not report an
             // idle disconnect for a reader already being closed intentionally.
             if abort.load(Ordering::Relaxed) {
-                return;
+                return false;
             }
 
             let now = monotonic_millis();
@@ -1316,9 +1374,10 @@ pub(super) fn spawn_live_watchdog(
                 }
                 abort.store(true, Ordering::Relaxed);
 
-                return;
+                return !frame_seen;
             }
         }
+        false
     })
 }
 
@@ -1544,9 +1603,58 @@ pub(super) fn monotonic_millis() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use super::*;
 
-    use super::LiveIdleTimeout;
+    #[cfg(unix)]
+    #[test]
+    fn busy_rtmp_listener_reports_retry_and_stop() {
+        use std::{net::TcpListener, time::Instant};
+
+        ffmpeg_next::init().unwrap();
+        let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("rtmp://{}/live/test", reservation.local_addr().unwrap());
+        let control = LiveIngestControl::default();
+        let receiver = spawn_listener_with_benchmark(
+            LiveListenerConfig {
+                id: 1,
+                priority: 0,
+                idle_timeout: LiveIdleTimeout::default(),
+                backend: LiveInputBackend::Rtmp,
+                url,
+                options: BTreeMap::new(),
+                demuxer_options: BTreeMap::new(),
+            },
+            OutputConfig::default(),
+            Arc::new(Mutex::new(None)),
+            4,
+            Some(&control),
+        );
+        let wait_for = |phase| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let health = control.listener_health()[&1];
+                if health.phase == phase {
+                    return health;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "expected {phase:?}, got {health:?}"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        assert_eq!(
+            wait_for(LiveListenerPhase::Retrying).last_error,
+            Some(LiveListenerFailure::AddressInUse),
+        );
+        drop(reservation);
+        assert_eq!(
+            wait_for(LiveListenerPhase::Opening).last_error,
+            Some(LiveListenerFailure::AddressInUse),
+        );
+        drop(receiver);
+        wait_for(LiveListenerPhase::Stopped);
+    }
 
     #[test]
     fn live_listener_rejects_a_url_for_a_different_backend() {

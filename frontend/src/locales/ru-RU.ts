@@ -222,6 +222,21 @@ export default {
     control: {
         noClip: 'На данный момент ни один файл не воспроизводится',
         ingest: 'Прямой эфир',
+        liveReady: 'Готов',
+        liveOnAir: 'В эфире',
+        liveStatusUnknown: 'Статус неизвестен',
+        liveListenerPhase: {
+            opening: 'Ожидание',
+            connecting: 'Нет видео',
+            retrying: 'Повтор',
+            stopped: 'Остановлен',
+        },
+        liveListenerError: {
+            address_in_use: 'Порт занят',
+            open_failed: 'Ошибка открытия',
+            read_failed: 'Ошибка чтения',
+            startup_timeout: 'Нет сигнала при запуске',
+        },
         liveNoSignal: 'Нет сигнала',
         liveTake: 'В эфир',
         liveEnd: 'Завершить эфир',

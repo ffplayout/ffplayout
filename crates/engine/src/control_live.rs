@@ -21,6 +21,31 @@ pub struct LiveInputStatus {
     pub selected: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveListenerPhase {
+    #[default]
+    Opening,
+    Connecting,
+    Retrying,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveListenerFailure {
+    AddressInUse,
+    OpenFailed,
+    ReadFailed,
+    StartupTimeout,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LiveListenerHealth {
+    pub phase: LiveListenerPhase,
+    pub last_error: Option<LiveListenerFailure>,
+}
+
 #[derive(Debug)]
 struct Input {
     source_session: u64,
@@ -39,6 +64,7 @@ struct State {
     requested: Option<(i32, u64)>,
     forwarding: Option<(i32, u64)>,
     inputs: BTreeMap<i32, Input>,
+    listener_health: BTreeMap<i32, Arc<Mutex<LiveListenerHealth>>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -144,6 +170,32 @@ impl LiveIngestControl {
             .get(&id)
             .copied()
             .unwrap_or(true)
+    }
+
+    pub(crate) fn register_listener_health(&self, id: i32, health: Arc<Mutex<LiveListenerHealth>>) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .listener_health
+            .insert(id, health);
+    }
+
+    pub(crate) fn remove_listener_health(&self, id: i32) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .listener_health
+            .remove(&id);
+    }
+
+    pub fn listener_health(&self) -> BTreeMap<i32, LiveListenerHealth> {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+
+        state
+            .listener_health
+            .iter()
+            .map(|(&id, health)| (id, *health.lock().unwrap_or_else(PoisonError::into_inner)))
+            .collect()
     }
 
     pub fn snapshot(&self) -> Vec<LiveInputStatus> {
@@ -290,9 +342,10 @@ impl LiveIngestControl {
     pub(crate) fn clear(&self) {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         state.inputs.clear();
+        state.listener_health.clear();
         state.forwarding = None;
         state.requested = None;
-        if let Some(relay) = &state.relay_thread {
+        if let Some(relay) = state.relay_thread.take() {
             relay.unpark();
         }
     }
@@ -301,6 +354,21 @@ impl LiveIngestControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replaced_listener_cannot_publish_stale_health() {
+        let control = LiveIngestControl::default();
+        let old_worker = Arc::new(Mutex::new(LiveListenerHealth::default()));
+        control.register_listener_health(1, Arc::clone(&old_worker));
+        control.remove_listener_health(1);
+        assert!(control.listener_health().is_empty());
+
+        control.register_listener_health(1, Arc::new(Mutex::new(LiveListenerHealth::default())));
+        old_worker.lock().unwrap().last_error = Some(LiveListenerFailure::ReadFailed);
+        assert_eq!(control.listener_health()[&1].last_error, None);
+        control.clear();
+        assert!(control.listener_health().is_empty());
+    }
 
     fn ready(control: &LiveIngestControl, id: i32, session: u64) -> String {
         control.started(id, session, Duration::from_secs(5));

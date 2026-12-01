@@ -216,6 +216,21 @@ export default {
     control: {
         noClip: '当前没有片段在播放',
         ingest: '直播接入',
+        liveReady: '就绪',
+        liveOnAir: '直播中',
+        liveStatusUnknown: '状态未知',
+        liveListenerPhase: {
+            opening: '等待输入',
+            connecting: '暂无画面',
+            retrying: '重试中',
+            stopped: '已停止',
+        },
+        liveListenerError: {
+            address_in_use: '端口占用',
+            open_failed: '打开失败',
+            read_failed: '读取失败',
+            startup_timeout: '启动时无信号',
+        },
         liveNoSignal: '无信号',
         liveTake: '切入直播',
         liveEnd: '结束直播',

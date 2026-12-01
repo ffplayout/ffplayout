@@ -223,6 +223,21 @@ export default {
     control: {
         noClip: 'Nenhum clipe está sendo reproduzido',
         ingest: 'Ingestão ao Vivo',
+        liveReady: 'Pronto',
+        liveOnAir: 'No ar',
+        liveStatusUnknown: 'Status desconhecido',
+        liveListenerPhase: {
+            opening: 'Aguardando',
+            connecting: 'Sem vídeo',
+            retrying: 'Nova tentativa',
+            stopped: 'Parado',
+        },
+        liveListenerError: {
+            address_in_use: 'Porta em uso',
+            open_failed: 'Falha ao abrir',
+            read_failed: 'Falha de leitura',
+            startup_timeout: 'Sem sinal no início',
+        },
         liveNoSignal: 'Sem sinal',
         liveTake: 'Transmitir ao vivo',
         liveEnd: 'Encerrar ao vivo',
