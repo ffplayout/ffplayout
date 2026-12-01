@@ -15,6 +15,9 @@ pub enum ServiceError {
     #[display("BadRequest: {_0}")]
     BadRequest(String),
 
+    #[display("Invalid input options for playlist item {index}: {detail}")]
+    PlaylistInputOptions { index: usize, detail: String },
+
     #[display("Conflict: {_0}")]
     Conflict(String),
 
@@ -49,6 +52,15 @@ impl IntoResponse for ServiceError {
             Self::BadRequest(message) => {
                 (StatusCode::BAD_REQUEST, Json(serde_json::json!(message))).into_response()
             }
+            Self::PlaylistInputOptions { index, detail } => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "code": "invalid_input_options",
+                    "clip_index": index,
+                    "detail": detail,
+                })),
+            )
+                .into_response(),
             Self::Conflict(message) => {
                 (StatusCode::CONFLICT, Json(serde_json::json!(message))).into_response()
             }

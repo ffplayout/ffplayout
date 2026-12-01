@@ -593,10 +593,17 @@ async fn source_defaults_and_clip_overrides_round_trip_and_reject_invalid_option
         StatusCode::OK
     );
     playlist["program"][0]["source"] = json!("local.mp4");
-    assert_eq!(
-        save_playlist(playlist).await.unwrap().status(),
-        StatusCode::BAD_REQUEST
-    );
+
+    let response = save_playlist(playlist).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let error: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+
+    assert_eq!(error["code"], "invalid_input_options");
+    assert_eq!(error["clip_index"], 0);
+    assert!(error["detail"].as_str().unwrap().contains("rtsp_transport"));
 
     let response = fixture
         .app

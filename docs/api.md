@@ -279,6 +279,12 @@ over a channel default. A conflicting clip override is rejected. The
 `fifo_size` setting in the channel and clip editors is limited to 16 MiB
 (89,240 units of 188 bytes).
 
+Probe settings are capped at 64 MiB for `probesize`, 30,000,000 microseconds
+of media for `analyzeduration`, and 25,000 for `max_probe_packets`. These
+limits apply to channel defaults and clip overrides. When saving a playlist,
+invalid input options return HTTP 400 with `code: "invalid_input_options"`,
+a zero-based `clip_index`, and a `detail` message.
+
 Supported keys are grouped by their FFmpeg layer and applicable inputs.
 
 | Layer | Applies to | Keys |

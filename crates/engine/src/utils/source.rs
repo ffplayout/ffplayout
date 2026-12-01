@@ -88,7 +88,19 @@ impl SourceInputOptions {
             if name == "rtsp_transport" && !matches!(value.as_str(), "tcp" | "udp") {
                 return Err("rtsp_transport must be tcp or udp".into());
             }
-            validate_option_class(class, name, value, ffi::AV_OPT_FLAG_DECODING_PARAM)?;
+            let number =
+                validate_option_class(class, name, value, ffi::AV_OPT_FLAG_DECODING_PARAM)?;
+            let maximum = match name.as_str() {
+                "probesize" => 64 * 1024 * 1024,
+                "analyzeduration" => 30_000_000,
+                "max_probe_packets" => 25_000,
+                _ => continue,
+            };
+            if !number.is_some_and(|number| number <= maximum) {
+                return Err(format!(
+                    "source demuxer option {name:?} must be at most {maximum}"
+                ));
+            }
         }
 
         Ok(())
@@ -293,6 +305,35 @@ fn demuxer_for_option(name: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn probe_budgets_are_bounded_for_defaults_and_clip_overrides() {
+        for (name, maximum) in [
+            ("probesize", 64 * 1024 * 1024),
+            ("analyzeduration", 30_000_000),
+            ("max_probe_packets", 25_000),
+        ] {
+            let options = |value: i64| SourceInputOptions {
+                demuxer_options: BTreeMap::from([(name.into(), value.to_string())]),
+                ..Default::default()
+            };
+            let allowed = options(maximum);
+            let excessive = options(maximum + 1);
+
+            assert!(allowed.validate_defaults().is_ok());
+            assert!(
+                SourceInputOptions::default()
+                    .resolve("clip.mp4", &allowed)
+                    .is_ok()
+            );
+            assert!(excessive.validate_defaults().is_err());
+            assert!(
+                SourceInputOptions::default()
+                    .resolve("clip.mp4", &excessive)
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     fn source_url_options_take_precedence_over_inherited_values() {

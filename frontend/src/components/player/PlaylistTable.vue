@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { PropType } from 'vue'
 import dayjs from 'dayjs'
 import customParseFormat from 'dayjs/plugin/customParseFormat.js'
 import LocalizedFormat from 'dayjs/plugin/localizedFormat.js'
@@ -102,6 +103,7 @@ const playlistColumns =
     'grid grid-cols-[var(--playlist-start-width)_minmax(0,1fr)_40px_40px] 2md:grid-cols-[var(--playlist-start-width)_minmax(0,1fr)_repeat(4,85px)_40px_40px]'
 
 defineProps({
+    inputOptionError: Object as PropType<{ uid: string; detail: string }>,
     editItem: {
         type: Function,
         default() {
@@ -640,6 +642,13 @@ onBeforeUnmount(() => {
                             :class="{ 'cursor-grab': width > 768, 'font-semibold': selection.keys.has(item.uid) }"
                             :aria-pressed="selection.keys.has(item.uid)"
                         >
+                            <i
+                                v-if="inputOptionError && inputOptionError.uid === item.uid"
+                                class="bi-exclamation-triangle-fill shrink-0 text-error"
+                                role="img"
+                                :aria-label="inputOptionError.detail"
+                                :title="inputOptionError.detail"
+                            />
                             <span v-if="hasPlaylistGraphics(item.graphics)" class="shrink-0">
                                 <i class="bi-layers-fill" :title="t('graphicsEditor.title')" aria-hidden="true" />
                                 <span class="sr-only">{{ t('graphicsEditor.title') }}</span>

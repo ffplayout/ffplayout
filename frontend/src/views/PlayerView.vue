@@ -21,6 +21,7 @@ import { Splitpanes, Pane } from 'splitpanes'
 import { computed, ref, onBeforeMount, onBeforeUnmount, onMounted, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { cloneDeep } from 'es-toolkit/object'
+import { isEqual } from 'es-toolkit/predicate'
 import { useI18n } from 'vue-i18n'
 import { useWindowSize } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
@@ -43,7 +44,7 @@ import VideoPlayer from '@/components/utils/VideoPlayer.vue'
 import TimePicker from '@/components/utils/TimePicker.vue'
 import SvgIcon from '@/components/utils/SvgIcon.vue'
 
-import { authFetch } from '@/composables/authFetch'
+import { AuthFetchError, authFetch } from '@/composables/authFetch'
 import { browseChannelPaths } from '@/composables/fileBrowser'
 import { evenlySpacedCuts, maxClipCuts, validClipCuts } from '@/composables/clipSplit'
 import { stringFormatter, playlistOperations } from '@/composables/helper'
@@ -459,6 +460,23 @@ async function importPlaylist(imp: boolean) {
     }
 }
 
+const inputOptionFailure = ref<{ channel?: number; date: string; clip: PlaylistItem; detail: string }>()
+let playlistSaveRequest = 0
+
+const inputOptionError = computed(() => {
+    const failure = inputOptionFailure.value
+    if (!failure || failure.channel !== configStore.channels[configStore.i]?.id || failure.date !== listDate.value) {
+        return undefined
+    }
+
+    const clip = playlistStore.playlist.find((item) => item.uid === failure.clip.uid)
+    if (clip?.source === failure.clip.source && isEqual(clip.input_options, failure.clip.input_options)) {
+        return { uid: clip.uid, detail: failure.detail }
+    }
+
+    return undefined
+})
+
 async function savePlaylist(save: boolean) {
     showCopyModal.value = false
 
@@ -472,6 +490,8 @@ async function savePlaylist(save: boolean) {
         const editorDate = listDate.value
         const snapshot = cloneDeep(playlistStore.playlist)
         const saveList = processPlaylist(editorDate, cloneDeep(snapshot), true)
+        const request = ++playlistSaveRequest
+        inputOptionFailure.value = undefined
 
         await authFetch<any>(`/api/playlist/${channel?.id}`, {
             method: 'POST',
@@ -494,6 +514,29 @@ async function savePlaylist(save: boolean) {
                 }
             })
             .catch((e: any) => {
+                if (
+                    request === playlistSaveRequest &&
+                    e instanceof AuthFetchError &&
+                    e.data &&
+                    typeof e.data === 'object' &&
+                    'code' in e.data &&
+                    e.data.code === 'invalid_input_options' &&
+                    'clip_index' in e.data &&
+                    typeof e.data.clip_index === 'number' &&
+                    Number.isInteger(e.data.clip_index) &&
+                    'detail' in e.data &&
+                    typeof e.data.detail === 'string'
+                ) {
+                    const clip = snapshot[e.data.clip_index]
+                    if (clip)
+                        inputOptionFailure.value = {
+                            channel: channel?.id,
+                            date: editorDate,
+                            clip,
+                            detail: e.data.detail,
+                        }
+                }
+
                 if (e.status === 409) {
                     indexStore.msgAlert('warning', e.message, 2)
                 } else {
@@ -578,7 +621,12 @@ async function deletePlaylist(del: boolean) {
                     <MediaBrowser :preview="previewBrowserFile" />
                 </Pane>
                 <pane>
-                    <PlaylistTable ref="playlistTable" :edit-item="editPlaylistItem" :preview="setPreviewData" />
+                    <PlaylistTable
+                        ref="playlistTable"
+                        :edit-item="editPlaylistItem"
+                        :preview="setPreviewData"
+                        :input-option-error="inputOptionError"
+                    />
                 </pane>
             </Splitpanes>
             <div v-else class="h-full border border-b-2 border-base-content/30 rounded-sm shadow">
@@ -760,6 +808,18 @@ async function deletePlaylist(del: boolean) {
                                 </button>
                             </div>
                         </fieldset>
+                        <p
+                            v-if="
+                                inputOptionError &&
+                                inputOptionError.uid === newSource.uid &&
+                                newSource.source === inputOptionFailure?.clip.source &&
+                                isEqual(newSource.input_options, inputOptionFailure?.clip.input_options)
+                            "
+                            role="alert"
+                            class="mt-3 text-sm text-error"
+                        >
+                            {{ t('sourceOptions.title') }} — {{ inputOptionError.detail }}
+                        </p>
                         <SourceOptionsEditor
                             v-if="showSourceModal"
                             v-model="newSource.input_options"

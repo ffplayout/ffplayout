@@ -211,9 +211,7 @@ pub async fn write_playlist(
     for (index, item) in json_data.program.iter().enumerate() {
         item.input_options
             .resolve(&item.source, &config.source)
-            .map_err(|error| {
-                ServiceError::BadRequest(format!("Playlist item {}: {error}", index + 1))
-            })?;
+            .map_err(|detail| ServiceError::PlaylistInputOptions { index, detail })?;
     }
 
     let date = json_data.date.clone();
