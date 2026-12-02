@@ -12,9 +12,15 @@ package=$(realpath "$package")
         apt-get update
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/ffplayout.deb
         if [ "$1" = mimalloc ]; then
-            version=$(MIMALLOC_VERBOSE=1 /usr/bin/ffplayout --version 2>&1)
-            printf "%s\n" "$version"
-            printf "%s\n" "$version" | grep -q "^mimalloc:"
+            if ! version=$(MIMALLOC_VERBOSE=1 /usr/bin/ffplayout --version 2>&1); then
+                printf "Could not start the installed ffplayout binary:\n%s\n" "$version" >&2
+                exit 1
+            fi
+            if ! printf "%s\n" "$version" | grep -q "^mimalloc:"; then
+                printf "Expected mimalloc in the installed ffplayout binary.\n" >&2
+                exit 1
+            fi
+            printf "%s\n" "$version" | grep "^ffplayout "
         else
             /usr/bin/ffplayout --version
         fi
