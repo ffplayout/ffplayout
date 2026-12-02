@@ -39,6 +39,12 @@ const copyOutputs = computed(() => {
         (output) => output.mode === mode || (mode === 'stream' && output.mode === 'moq'),
     )
 })
+const recordingHasSurround = computed(() =>
+    copyOutputs.value.some(
+        (output) =>
+            output.id === configStore.playout.recording.source_output_id && output.audio_mode === 'stereo_and_surround',
+    ),
+)
 
 const videoCodecs = computed(() => configStore.outputCodecs.recording.video)
 const audioCodecs = computed(() => configStore.outputCodecs.recording.audio)
@@ -66,6 +72,7 @@ function setRecordingAudioCodec() {
 
 function setEncodingSource() {
     const recording = configStore.playout.recording
+    recording.surround_audio = false
     if (recording.source === 'encode') return
 
     recording.source_output_id = copyOutputs.value[0]?.id ?? null
@@ -177,7 +184,10 @@ async function saveRecording() {
                         >
                             {{ t('config.recordingCurrentStream') }}
                         </option>
-                        <option value="hls_variant" :disabled="!configuredOutputs.some((output) => output.mode === 'hls')">
+                        <option
+                            value="hls_variant"
+                            :disabled="!configuredOutputs.some((output) => output.mode === 'hls')"
+                        >
                             {{ t('config.recordingHlsVariant') }}
                         </option>
                         <option value="encode">{{ t('config.recordingEncode') }}</option>
@@ -187,6 +197,7 @@ async function saveRecording() {
                     <span class="fieldset-legend">{{ t('config.recordingSourceOutput') }}</span>
                     <select
                         v-model.number="configStore.playout.recording.source_output_id"
+                        @change="configStore.playout.recording.surround_audio = false"
                         class="select select-sm w-full"
                     >
                         <option :value="null" disabled>{{ t('config.recordingSelectOutput') }}</option>
@@ -199,6 +210,16 @@ async function saveRecording() {
                     <span class="fieldset-legend">{{ t('config.recordingHlsVariant') }}</span>
                     <select v-model="configStore.playout.recording.variant" class="select select-sm w-full">
                         <option v-for="variant in hlsVariants" :key="variant" :value="variant">{{ variant }}</option>
+                    </select>
+                </label>
+                <label
+                    v-if="configStore.playout.recording.source !== 'encode' && recordingHasSurround"
+                    class="fieldset"
+                >
+                    <span class="fieldset-legend">{{ t('config.audioMode') }}</span>
+                    <select v-model="configStore.playout.recording.surround_audio" class="select select-sm w-full">
+                        <option :value="false">Stereo</option>
+                        <option :value="true">5.1</option>
                     </select>
                 </label>
                 <template v-if="configStore.playout.recording.source === 'encode'">
@@ -240,7 +261,11 @@ async function saveRecording() {
                                     :key="choice.value"
                                     :value="choice.value"
                                     :disabled="
-                                        videoChoiceDisabled(setting.key, choice.value, configStore.playout.recording.video_options)
+                                        videoChoiceDisabled(
+                                            setting.key,
+                                            choice.value,
+                                            configStore.playout.recording.video_options,
+                                        )
                                     "
                                 >
                                     {{ encoderChoiceLabel(choice) }}

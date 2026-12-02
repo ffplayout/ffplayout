@@ -119,7 +119,13 @@ pub(super) fn run(
                 let samples = plan.audio_limit_pts.map_or(samples, |end| {
                     samples.min(end.saturating_sub(state.audio_pts).max(0))
                 });
-                write_silence(cfg.sample_rate, &mut state, &mut sender, samples)?;
+                write_silence(
+                    cfg.sample_rate,
+                    cfg.program_audio_layout.ffmpeg(),
+                    &mut state,
+                    &mut sender,
+                    samples,
+                )?;
             }
 
             while let Some(packet) = audio_packets.recv()? {

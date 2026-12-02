@@ -261,7 +261,10 @@ mod tests {
 
     use ffmpeg_next::format::Pixel;
 
-    use crate::{graphics::logo_adapter::LogoOverlay, utils::config::LogoConfig};
+    use crate::{
+        graphics::logo_adapter::{LogoOverlay, blend_logo},
+        utils::config::LogoConfig,
+    };
 
     use super::*;
 
@@ -606,11 +609,11 @@ mod tests {
 
         source.set_pts(Some(0));
         let mut expected = source.clone();
-        super::super::logo_adapter::blend_logo(&mut expected, &logo, 1.0);
+        blend_logo(&mut expected, &logo, 1.0);
         text.blend(&mut expected);
         let mut reversed = source.clone();
         text.blend(&mut reversed);
-        super::super::logo_adapter::blend_logo(&mut reversed, &logo, 1.0);
+        blend_logo(&mut reversed, &logo, 1.0);
         assert_ne!(expected.data(0), reversed.data(0));
         let mut pixels = Pixels::default();
         let mut output = ProgramGraphicsOutput::new(&mut pixels, &mut state, &config);

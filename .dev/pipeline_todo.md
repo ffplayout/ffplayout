@@ -177,16 +177,21 @@ the output is restarted.
 
 **Stored field:** `config_audio.program_layout`
 
-Generalize the internal program-audio bus beyond the current fixed stereo
-pipeline.
+Stereo is the default program layout. The internal 5.1 layout uses FFmpeg's
+native order FL, FR, FC, LFE, BL, BR. Stereo input occupies FL and FR on the
+program bus, mono occupies FC, and side surrounds map to the corresponding
+rear channels. For stereo-sourced samples, the 5.1 encoder adds a quarter of
+the stereo sum to FC and a quarter of the respective stereo differences to
+BL and BR. LFE stays silent. The stereo encoder keeps the original stereo
+mix and uses FFmpeg's downmix for native surround.
 
-- [ ] Define supported layout names and validate them using FFmpeg channel
+- [x] Define supported layout names and validate them using FFmpeg channel
   layouts.
-- [ ] Replace fixed `ChannelLayout::STEREO` assumptions in decoding, resampling,
+- [x] Replace fixed `ChannelLayout::STEREO` assumptions in decoding, resampling,
   mixing, silence generation, loudness analysis, encoding, and tests.
-- [ ] Decide and document deterministic upmix/downmix behaviour for mismatched
+- [x] Decide and document deterministic upmix/downmix behaviour for mismatched
   source layouts.
-- [ ] Keep desktop output stereo until it has an explicit multichannel device
+- [x] Keep desktop output stereo until it has an explicit multichannel device
   implementation; reject unsupported layouts there rather than dropping
   channels silently.
 
@@ -201,14 +206,26 @@ channel loss or reordering.
 Implement independent output tracks after the program-audio bus supports the
 necessary layouts.
 
-- [ ] Define valid `source` values and `source_index` semantics, beginning
-  with the program bus.
-- [ ] Implement track ordering, title, BCP-47 language tag, default-track
-  disposition, codec, bitrate, encoder options, and channel mapping.
-- [ ] Create one encoder and muxed stream per configured track.
-- [ ] Support stream/HLS metadata and verify client-visible language/default
+Independent SRT outputs can select Stereo, 5.1, or both. Native MPEG-TS and
+fMP4 HLS support Stereo or Stereo + 5.1. Stereo is the default rendition in
+the HLS master. The presets persist their program tracks in the existing
+track table. Tracks can override the output's codec, bitrate and encoder
+options independently. HLS publishes track titles and language tags. SRT
+signals track language with the MPEG-TS three-letter code.
+Packet-copy recordings can select 5.1 on dual-track sources. Dedicated
+recording encoders use stereo.
+
+- [x] Presets use the program bus (`source = program`, `source_index = 0`).
+- [x] Set track ordering and default selection through the presets. Stereo
+  comes first in dual-track output.
+- [x] Allow per-track title, language, codec, bitrate, and encoder options.
+- [x] Create one encoder and muxed stream per preset track.
+- [x] Support stream/HLS metadata and verify client-visible language/default
   metadata in generated playlists or containers.
-- [ ] Decide separately how recordings inherit or override output tracks.
+- [x] Allow packet-copy recordings to select their audio track independently.
+- [x] Allow a custom channel map per track. Each output speaker can select
+  one program speaker. Unassigned speakers are silent when a map is set.
+  An empty map uses the standard routing documented above.
 
 **Acceptance criteria:** two differently configured tracks are encoded,
 interleaved, labelled, and selectable by a consuming player; duplicate track

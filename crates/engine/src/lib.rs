@@ -45,6 +45,7 @@ pub use control_live::{
 };
 pub use control_playback::{LiveSession, NavigationBlocked, PlaybackControl, PlaylistNavigation};
 pub use ff_hls::SHARED_AUDIO_NAME as HLS_SHARED_AUDIO_NAME;
+pub use ff_hls::SURROUND_AUDIO_NAME as HLS_SURROUND_AUDIO_NAME;
 pub use graphics::clip::{ClipGraphics, ClipGraphicsPreparation};
 pub use graphics::logo_control::LogoControl;
 pub use graphics::manual::{ManualChange, ManualGraphics};
@@ -67,14 +68,16 @@ pub use utils::source::SourceInputOptions;
 pub use utils::{
     clock,
     config::{
-        AudioOptions, DesktopControlCallback, DesktopControlCommand, EncodingConfig, HlsSubtitle,
-        HlsVariant, LogLevel, LogoConfig, OutputConfig, OutputSize, RecordingConfig,
-        RecordingEncodeConfig, RgbaColor, StreamType, TextBackgroundConfig, TextConfig,
-        TextOverlayState, TextPosition, TextScroll, TextWeight, VideoOptionChoice, VideoOptionKind,
-        VideoOptionSpec, VideoOptionVisibility, VideoOptions, audio_codec_uses_bitrate,
-        validate_audio_options, validate_input_protocol_options, validate_live_demuxer_options,
-        validate_output_metadata, validate_output_protocol_options, validate_video_options,
-        video_codec_uses_bitrate, video_option_defaults, video_option_specs,
+        AudioOptions, AudioOutputMode, AudioTrackSettings, DesktopControlCallback,
+        DesktopControlCommand, EncodingConfig, HlsSubtitle, HlsVariant, LogLevel, LogoConfig,
+        OutputConfig, OutputSize, ProgramAudioLayout, RecordingConfig, RecordingEncodeConfig,
+        RgbaColor, StreamType, TextBackgroundConfig, TextConfig, TextOverlayState, TextPosition,
+        TextScroll, TextWeight, VideoOptionChoice, VideoOptionKind, VideoOptionSpec,
+        VideoOptionVisibility, VideoOptions, audio_codec_uses_bitrate, validate_audio_options,
+        validate_audio_options_for_layout, validate_input_protocol_options,
+        validate_live_demuxer_options, validate_output_metadata, validate_output_protocol_options,
+        validate_video_options, video_codec_uses_bitrate, video_option_defaults,
+        video_option_specs,
     },
     ffmpeg_capabilities::{
         FfmpegCapabilities, FfmpegCodec, FfmpegFeatureSet, FfmpegMediaType, FfmpegMuxer,

@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use jiff::{RoundMode, SignedDuration, Timestamp, TimestampRound, Unit};
 
 use crate::{
-    SHARED_AUDIO_NAME,
+    SHARED_AUDIO_NAME, SURROUND_AUDIO_NAME,
     manifest::{Playlist, Segment, StagedFile, load_codecs, safe_name},
 };
 
@@ -33,7 +33,11 @@ struct BufferBudget {
 impl BufferBudget {
     fn from_config(config: &Config) -> Self {
         let video_tracks = config.renditions.len() as u64;
-        let audio_tracks = if config.shared_audio { 1 } else { video_tracks };
+        let audio_tracks = if config.shared_audio {
+            1 + u64::from(config.surround_audio)
+        } else {
+            video_tracks
+        };
         let bandwidth = config.renditions.iter().fold(0_u64, |total, rendition| {
             total.saturating_add(rendition.bandwidth)
         });
@@ -64,11 +68,18 @@ struct Rendition {
     bandwidth: u64,
 }
 
+struct SharedAudio {
+    playlist: Playlist,
+    name: &'static str,
+    stream: usize,
+    latest_pts: Option<i64>,
+}
+
 pub struct Packager<T, W> {
     writer: W,
     renditions: Vec<Rendition>,
     subtitles: Option<(Subtitle, Playlist)>,
-    audio: Option<Playlist>,
+    audio: Vec<SharedAudio>,
     master: Option<PathBuf>,
     packets: Vec<MediaPacket<T>>,
     completed: Vec<MediaPacket<T>>,
@@ -255,14 +266,30 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             )?;
         }
 
-        let mut audio = if config.shared_audio {
-            let name = format!("{SHARED_AUDIO_NAME}.m3u8");
+        ensure!(
+            !config.surround_audio || config.shared_audio,
+            "surround audio requires shared stereo audio"
+        );
+        let mut audio = Vec::new();
+
+        for (enabled, name, stream) in [
+            (config.shared_audio, SHARED_AUDIO_NAME, 1),
+            (
+                config.surround_audio,
+                SURROUND_AUDIO_NAME,
+                renditions.len() * 2,
+            ),
+        ] {
+            if !enabled {
+                continue;
+            }
+
+            let filename = format!("{name}.m3u8");
             ensure!(
-                !names.contains(SHARED_AUDIO_NAME)
-                    && config.master_playlist.as_deref() != Some(&name),
+                !names.contains(name) && config.master_playlist.as_deref() != Some(&filename),
                 "HLS audio and video playlist names collide"
             );
-            let path = parent.join(name);
+            let path = parent.join(filename);
             let mut playlist = if replace {
                 Playlist::empty(path)
             } else {
@@ -271,14 +298,17 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             playlist.configure(
                 config.segment_seconds,
                 config.delete_threshold,
-                &format!("{SHARED_AUDIO_NAME}_"),
+                &format!("{name}_"),
                 extension,
                 replace,
             )?;
-            Some(playlist)
-        } else {
-            None
-        };
+            audio.push(SharedAudio {
+                playlist,
+                name,
+                stream,
+                latest_pts: None,
+            });
+        }
 
         // Native variants share one file counter. Two manifests assigning
         // different media sequences to that same last set indicate corruption.
@@ -298,7 +328,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             .iter()
             .map(|r| &r.playlist)
             .chain(subtitles.iter().map(|(_, playlist)| playlist))
-            .chain(audio.iter());
+            .chain(audio.iter().map(|track| &track.playlist));
         let mut latest = None;
         let mut missing_resources = false;
         let (mut sequence, mut discontinuity_sequence) = replacement_sequence.unwrap_or_default();
@@ -323,8 +353,8 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                 .zip(playlist.segments.back())
                 .map(|(first, last)| (first.sequence, last.sequence))
         };
-        let incomplete_audio_group = audio.as_ref().is_some_and(|audio| {
-            let audio_range = range(audio);
+        let incomplete_audio_group = audio.iter().any(|audio| {
+            let audio_range = range(&audio.playlist);
             renditions
                 .iter()
                 .any(|rendition| range(&rendition.playlist) != audio_range)
@@ -349,7 +379,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         for playlist in subtitles
             .iter_mut()
             .map(|(_, playlist)| playlist)
-            .chain(audio.iter_mut())
+            .chain(audio.iter_mut().map(|track| &mut track.playlist))
         {
             if missing_resources
                 || incomplete_audio_group
@@ -373,7 +403,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         let prefixes: Vec<_> = renditions
             .iter()
             .map(|rendition| format!("{}_", rendition.name))
-            .chain(audio.iter().map(|_| format!("{SHARED_AUDIO_NAME}_")))
+            .chain(audio.iter().map(|track| format!("{}_", track.name)))
             .collect();
 
         for entry in fs::read_dir(parent)? {
@@ -511,7 +541,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             .iter()
             .map(|rendition| &rendition.playlist)
             .chain(self.subtitles.iter().map(|(_, playlist)| playlist))
-            .chain(self.audio.iter())
+            .chain(self.audio.iter().map(|track| &track.playlist))
     }
 
     fn reset_history(&mut self) -> Result<()> {
@@ -529,7 +559,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             .subtitles
             .iter_mut()
             .map(|(_, playlist)| playlist)
-            .chain(self.audio.iter_mut())
+            .chain(self.audio.iter_mut().map(|track| &mut track.playlist))
         {
             playlist.reset_history(sequence);
         }
@@ -564,27 +594,29 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         let dts = packet.dts_us;
         let packet_keyframe = packet.keyframe;
 
+        let paired_streams = self.renditions.len() * 2;
+        let is_video = |stream: usize| stream < paired_streams && stream.is_multiple_of(2);
         ensure!(
-            stream < self.renditions.len() * 2,
+            stream < paired_streams || self.audio.iter().any(|track| track.stream == stream),
             "native HLS packet stream is out of range"
         );
         ensure!(packet.duration_us >= 0, "negative packet duration");
 
-        if self.audio.is_some() && stream > 1 && !stream.is_multiple_of(2) {
-            return Ok(());
-        }
+        if let Some(track) = self.audio.iter_mut().find(|track| track.stream == stream) {
+            track.latest_pts = Some(pts);
+        } else if is_video(stream) {
+            let rendition = &mut self.renditions[stream / 2];
 
-        let rendition = &mut self.renditions[stream / 2];
-
-        if stream.is_multiple_of(2) {
             if packet.keyframe {
                 rendition.first_key.get_or_insert(pts);
                 rendition.keyframes.push_back((pts, dts));
             } else if rendition.first_key.is_none() {
                 return Ok(());
             }
+        } else if self.audio.is_empty() {
+            self.renditions[stream / 2].latest_audio = Some(pts);
         } else {
-            rendition.latest_audio = Some(pts);
+            return Ok(());
         }
 
         self.bytes = self.bytes.saturating_add(packet.bytes);
@@ -624,7 +656,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                 // Reconnects may first encounter different scene-cut keyframes.
                 // Join the first common keyframe and discard preceding media.
                 self.packets.retain(|packet| {
-                    if packet.stream.is_multiple_of(2) {
+                    if is_video(packet.stream) {
                         packet.dts_us >= cuts[packet.stream / 2]
                     } else {
                         packet.pts_us >= start
@@ -643,7 +675,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             );
 
             // Only keyframes and audio progress can make a boundary ready.
-            if (stream % 2 == 1 || packet_keyframe)
+            if (!is_video(stream) || packet_keyframe)
                 && let Some((end, cuts)) = self.next_boundary(start)
             {
                 let next_target = self.target_after(end)?;
@@ -678,28 +710,21 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                 continue;
             }
 
-            let audio_tracks = if self.audio.is_some() {
-                1
-            } else {
-                self.renditions.len()
-            };
-            if !self
-                .renditions
-                .iter()
-                .take(audio_tracks)
-                .all(|rendition| rendition.latest_audio.is_some_and(|audio| audio >= pts))
-            {
-                continue;
-            }
-
-            // After joining near a grid boundary the first AAC frame can
-            // belong to the next segment. Wait for a cut with audio on both sides.
-            if self.audio.is_some()
-                && !self
-                    .packets
+            let audio_ready = if self.audio.is_empty() {
+                self.renditions
                     .iter()
-                    .any(|packet| packet.stream == 1 && (start..pts).contains(&packet.pts_us))
-            {
+                    .all(|rendition| rendition.latest_audio.is_some_and(|audio| audio >= pts))
+            } else {
+                // Both sides of the cut must contain audio in every track.
+                self.audio.iter().all(|track| {
+                    track.latest_pts.is_some_and(|latest| latest >= pts)
+                        && self.packets.iter().any(|packet| {
+                            packet.stream == track.stream && (start..pts).contains(&packet.pts_us)
+                        })
+                })
+            };
+
+            if !audio_ready {
                 continue;
             }
 
@@ -740,40 +765,42 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         // Keep the completed segment in its existing storage. Move only
         // the packets beyond the cut into the buffer for the next segment.
         mem::swap(&mut self.packets, &mut self.completed);
+        let paired_streams = self.renditions.len() * 2;
+        let is_video = |stream: usize| stream < paired_streams && stream.is_multiple_of(2);
         let pending = self.completed.extract_if(.., |packet| {
             let before_cut = cuts.is_none_or(|cuts| {
-                if packet.stream.is_multiple_of(2) {
+                if is_video(packet.stream) {
                     packet.dts_us < cuts[packet.stream / 2]
                 } else {
                     packet.pts_us < end
                 }
             });
 
-            !before_cut || (!packet.stream.is_multiple_of(2) && packet.pts_us < start)
+            !before_cut || (!is_video(packet.stream) && packet.pts_us < start)
         });
 
-        self.packets.extend(
-            pending.filter(|packet| packet.stream.is_multiple_of(2) || packet.pts_us >= end),
-        );
+        self.packets
+            .extend(pending.filter(|packet| is_video(packet.stream) || packet.pts_us >= end));
         self.completed.sort_by_key(|packet| packet.dts_us);
         self.bytes = self.packets.iter().map(|packet| packet.bytes).sum();
 
-        let audio_timing = if let Some(playlist) = &self.audio {
-            let mut packets = self.completed.iter().filter(|packet| packet.stream == 1);
+        let mut audio_timing = Vec::with_capacity(self.audio.len());
+
+        for track in &self.audio {
+            let mut packets = self
+                .completed
+                .iter()
+                .filter(|packet| packet.stream == track.stream);
             let first = packets
                 .next()
                 .context("native HLS segment has no shared audio")?;
             let last = packets.last().unwrap_or(first);
             let audio_end = last.pts_us.saturating_add(last.duration_us);
-            let audio_duration =
-                (i128::from(audio_end) - i128::from(first.pts_us)) as f64 / 1_000_000.0;
+            let duration = (i128::from(audio_end) - i128::from(first.pts_us)) as f64 / 1_000_000.0;
 
-            playlist.validate_duration(audio_duration)?;
-
-            Some((audio_duration, self.program_date(first.pts_us)?))
-        } else {
-            None
-        };
+            track.playlist.validate_duration(duration)?;
+            audio_timing.push((duration, self.program_date(first.pts_us)?));
+        }
 
         // All media resources are complete before any playlist can expose them.
         let media_result = self
@@ -796,16 +823,18 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             });
 
         media_result?;
-        if let Some(playlist) = &self.audio {
+        for (index, track) in self.audio.iter().enumerate() {
             let uri = format!(
-                "{SHARED_AUDIO_NAME}_{}.{}",
+                "{}_{}.{}",
+                track.name,
                 self.file_number,
                 self.writer.extension()
             );
+
             self.writer.write_segment(
-                &playlist.parent().join(uri),
+                &track.playlist.parent().join(uri),
                 &self.completed,
-                self.renditions.len(),
+                self.renditions.len() + index,
             )?;
         }
         self.completed.clear();
@@ -845,7 +874,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                 .renditions
                 .iter()
                 .map(|r| &r.playlist)
-                .chain(self.audio.iter())
+                .chain(self.audio.iter().map(|track| &track.playlist))
                 .enumerate()
             {
                 if let Some(uri) = playlist
@@ -884,23 +913,24 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             })?;
         }
 
-        if let Some(playlist) = &mut self.audio
-            && let Some((duration, audio_date)) = audio_timing
+        for (index, (track, (duration, date))) in
+            self.audio.iter_mut().zip(audio_timing).enumerate()
         {
-            playlist.append(Segment {
+            track.playlist.append(Segment {
                 sequence: self.sequence,
                 uri: format!(
-                    "{SHARED_AUDIO_NAME}_{}.{}",
+                    "{}_{}.{}",
+                    track.name,
                     self.file_number,
                     self.writer.extension()
                 ),
                 initialization: self
                     .writer
-                    .initialization(self.renditions.len())
+                    .initialization(self.renditions.len() + index)
                     .map(str::to_owned),
                 duration,
                 discontinuity: self.discontinuity,
-                date: audio_date,
+                date,
             })?;
         }
 
@@ -918,7 +948,8 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         // AAC frame boundaries can make the audio window slightly longer or
         // shorter. Keep every track from the earliest required media sequence.
         let list_size = self.list_size;
-        let shared_audio = self.audio.is_some();
+        let shared_audio = !self.audio.is_empty();
+        let surround_audio = self.audio.len() > 1;
         let common_start = if shared_audio {
             self.playlists()
                 .filter_map(|playlist| playlist.trim_start(list_size))
@@ -931,6 +962,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         for playlist in self
             .audio
             .iter_mut()
+            .map(|track| &mut track.playlist)
             .chain(self.subtitles.iter_mut().map(|(_, playlist)| playlist))
             .chain(
                 self.renditions
@@ -941,7 +973,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             if let Some(first) = common_start.or_else(|| playlist.trim_start(list_size)) {
                 playlist.trim_before(first);
             }
-            manifests.push(playlist.stage(shared_audio)?);
+            manifests.push(playlist.stage(shared_audio, surround_audio)?);
         }
 
         manifests.extend(self.stage_master()?);
@@ -978,7 +1010,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             .iter_mut()
             .map(|rendition| &mut rendition.playlist)
             .chain(self.subtitles.iter_mut().map(|(_, playlist)| playlist))
-            .chain(self.audio.iter_mut())
+            .chain(self.audio.iter_mut().map(|track| &mut track.playlist))
         {
             playlist.committed();
 
@@ -1025,15 +1057,48 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             )?;
         }
 
-        let audio_codec = if self.audio.is_some() {
-            writeln!(
+        let mut primary_title = None;
+        for (index, track) in self.audio.iter().enumerate() {
+            let (title, default, channels) = match (index, self.audio.len()) {
+                (0, 1) => ("Program audio", "YES", "2"),
+                (0, _) => ("Stereo", "YES", "2"),
+                _ => ("5.1", "NO", "6"),
+            };
+
+            let (configured_title, language) = self.writer.audio_labels(index);
+            let title = if configured_title.is_empty() {
+                title
+            } else {
+                configured_title
+            };
+
+            ensure!(
+                !title.contains(['"', '\r', '\n']) && !language.contains(['"', '\r', '\n']),
+                "invalid HLS audio label"
+            );
+            let title = if index == 0 {
+                primary_title = Some(title);
+                std::borrow::Cow::Borrowed(title)
+            } else if primary_title == Some(title) {
+                std::borrow::Cow::Owned(format!("{title} (5.1)"))
+            } else {
+                std::borrow::Cow::Borrowed(title)
+            };
+            write!(
                 text,
-                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"program-audio\",NAME=\"Program audio\",DEFAULT=YES,AUTOSELECT=YES,URI=\"{SHARED_AUDIO_NAME}.m3u8\""
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"program-audio\",NAME=\"{title}\",DEFAULT={default},AUTOSELECT={default},CHANNELS=\"{channels}\""
             )?;
-            self.writer.codecs(self.renditions.len())
-        } else {
-            None
-        };
+            if !language.is_empty() {
+                write!(text, ",LANGUAGE=\"{language}\"")?;
+            }
+            writeln!(text, ",URI=\"{}.m3u8\"", track.name)?;
+        }
+
+        let audio_codecs: Vec<_> = (0..self.audio.len())
+            .filter_map(|index| self.writer.codecs(self.renditions.len() + index))
+            .collect();
+        let audio_codecs_known =
+            self.writer.extension() == "ts" || audio_codecs.len() == self.audio.len();
 
         for rendition in &self.renditions {
             write!(
@@ -1052,23 +1117,26 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                     .front()
                     .is_some_and(|segment| segment.sequence <= last)
             });
-            let codecs = match audio_codec {
-                Some(audio) => format!("{},{audio}", rendition.codecs).into(),
-                None => std::borrow::Cow::Borrowed(rendition.codecs.as_str()),
-            };
-            let compatible_history = rendition.resumed_codecs.as_deref() == Some(codecs.as_ref());
+            let mut codecs = rendition.codecs.clone();
+
+            for audio in &audio_codecs {
+                if !codecs.split(',').any(|codec| codec == *audio) {
+                    codecs.push(',');
+                    codecs.push_str(audio);
+                }
+            }
+
+            let compatible_history = rendition.resumed_codecs.as_deref() == Some(codecs.as_str());
 
             // The MPEG-TS adapter supplies the combined video/AAC declaration.
             // The fMP4 writer reports the codecs from each separate init file.
             if !rendition.codecs.is_empty()
-                && (self.audio.is_none()
-                    || self.writer.extension() == "ts"
-                    || audio_codec.is_some())
+                && audio_codecs_known
                 && (!retained_history || compatible_history)
             {
                 write!(text, ",CODECS=\"{codecs}\"")?;
             }
-            if self.audio.is_some() {
+            if !self.audio.is_empty() {
                 text.push_str(",AUDIO=\"program-audio\"");
             }
 
@@ -1091,15 +1159,20 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             let end = self
                 .packets
                 .iter()
-                .filter(|packet| packet.stream.is_multiple_of(2))
+                .filter(|packet| {
+                    packet.stream < self.renditions.len() * 2 && packet.stream.is_multiple_of(2)
+                })
                 .map(|packet| packet.pts_us.saturating_add(packet.duration_us))
                 .max()
                 .unwrap_or(start);
 
             // At shutdown a final sub-AAC-frame video tail can have no new
             // audio samples. Keep the last complete set in the live window.
-            let has_audio =
-                self.audio.is_none() || self.packets.iter().any(|packet| packet.stream == 1);
+            let has_audio = self.audio.iter().all(|track| {
+                self.packets.iter().any(|packet| {
+                    packet.stream == track.stream && (start..end).contains(&packet.pts_us)
+                })
+            });
             if end > start && has_audio {
                 let result = self.publish(end, None);
                 self.failed = result.is_err();

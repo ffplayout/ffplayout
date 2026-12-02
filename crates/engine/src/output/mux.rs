@@ -706,7 +706,7 @@ mod tests {
 
     use bytes::Bytes;
 
-    use crate::EncodedFrame;
+    use crate::{EncodedFrame, output::hls};
 
     use super::*;
 
@@ -918,8 +918,7 @@ mod tests {
             .join("../../tests_assets/storage/media_filler/filler_0.mp4");
         let mut input = format::input(&fixture).unwrap();
         let mut output =
-            super::super::hls::output_context(directory.join("index.m3u8").to_str().unwrap())
-                .unwrap();
+            hls::output_context(directory.join("index.m3u8").to_str().unwrap()).unwrap();
         for source in input.streams() {
             let mut stream = output.add_stream(codec::Id::None).unwrap();
             stream.set_parameters(source.parameters());

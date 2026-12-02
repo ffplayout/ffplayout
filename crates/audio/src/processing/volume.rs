@@ -32,6 +32,10 @@ impl GainEffect {
         f64::from(self.current.max(self.target).max(self.control.volume_f32()))
     }
 
+    pub fn is_unity(&self) -> bool {
+        self.remaining_samples == 0 && self.current == 1.0 && self.control.volume_f32() == 1.0
+    }
+
     fn next_gain(&mut self) -> f32 {
         let requested = self.control.volume_f32();
 

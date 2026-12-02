@@ -6,21 +6,17 @@ use std::{
 };
 
 use anyhow::Result;
-use ffmpeg_next::{
-    frame,
-    util::{
-        channel_layout::ChannelLayout,
-        format::sample::{Sample, Type as SampleType},
-    },
-};
+use ffmpeg_next::frame;
 use log::{debug, info, warn};
 
 use crate::{
-    PlaybackControl,
+    PlaybackControl, ProgramAudioLayout,
     audio_mixer::{LiveLoudnessProcessor, TRUE_PEAK_FUTURE_SAMPLES, lookahead_samples},
     output::FrameOutput,
     playout::check_playback_control,
-    utils::ffmpeg::{make_audio_frame_writable, reference_audio_frame, reference_video_frame},
+    utils::ffmpeg::{
+        make_audio_frame_writable, reference_audio_frame, reference_video_frame, silent_audio,
+    },
 };
 
 use super::delay::collect_audio_preview;
@@ -428,19 +424,13 @@ impl<'a, O: FrameOutput> LiveOverrideOutput<'a, O> {
 
         while fill_pts < next_pts {
             let samples = (next_pts - fill_pts).min(frame_size as i64) as usize;
-            let mut frame = frame::Audio::new(
-                Sample::F32(SampleType::Planar),
+            let frame = silent_audio(
+                self.live.sample_rate,
+                self.live.audio_layout.ffmpeg(),
                 samples,
-                ChannelLayout::STEREO,
+                fill_pts,
             );
-            frame.set_rate(self.live.sample_rate);
-            frame.set_pts(Some(fill_pts));
 
-            for channel in 0..2 {
-                for sample in frame.plane_mut::<f32>(channel) {
-                    *sample = 0.0;
-                }
-            }
             if self.live.active {
                 self.output.encode_live_audio(&frame)?;
             } else {
@@ -463,7 +453,10 @@ impl<'a, O: FrameOutput> LiveOverrideOutput<'a, O> {
             .unwrap_or(self.live.audio_pts);
         let samples = next_pts.saturating_sub(fill_pts);
 
-        if samples > 0 && self.output.pad_audio(samples)? {
+        if samples > 0
+            && self.live.audio_layout == ProgramAudioLayout::Stereo
+            && self.output.pad_audio(samples)?
+        {
             self.remember_audio_frame_end(next_pts);
 
             return Ok(());

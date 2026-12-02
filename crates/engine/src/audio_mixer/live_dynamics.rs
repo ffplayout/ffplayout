@@ -3,7 +3,13 @@ use std::ops::{Deref, DerefMut};
 use anyhow::Result;
 use ffmpeg_next::frame;
 
-use super::{LiveLoudnessConfig, samples::stereo, volume::GainEffect};
+use crate::ProgramAudioLayout;
+
+use super::{
+    LiveLoudnessConfig,
+    samples::{stereo, with_program_audio},
+    volume::GainEffect,
+};
 
 /// FFmpeg adapter; processing and persistent state live in ff-audio.
 pub struct LiveDynamicsProcessor(ff_audio::LiveDynamicsProcessor);
@@ -11,6 +17,14 @@ pub struct LiveDynamicsProcessor(ff_audio::LiveDynamicsProcessor);
 impl LiveDynamicsProcessor {
     pub fn new(rate: u32, config: LiveLoudnessConfig) -> Result<Self, ff_audio::AnalysisError> {
         ff_audio::LiveDynamicsProcessor::new(rate, config).map(Self)
+    }
+
+    pub(crate) fn new_for_layout(
+        rate: u32,
+        config: LiveLoudnessConfig,
+        layout: ProgramAudioLayout,
+    ) -> Result<Self, ff_audio::AnalysisError> {
+        ff_audio::LiveDynamicsProcessor::new_for_layout(rate, config, layout.speakers()).map(Self)
     }
 
     pub fn metrics(&self) -> super::LiveLoudnessMetrics {
@@ -37,21 +51,17 @@ impl LiveDynamicsProcessor {
         Ok(())
     }
 
-    pub(crate) fn process_with_output_gain(
+    pub(crate) fn process_program_audio<const N: usize>(
         &mut self,
         audio: &mut frame::Audio,
-        future: &[[f32; 2]],
+        future: &[[f32; N]],
         hold: bool,
         gain: Option<&mut GainEffect>,
     ) -> Result<()> {
-        self.0.process_with_output_gain(
-            &mut stereo(audio)?,
-            future,
-            hold,
-            gain.map(|gain| &mut gain.0),
-        );
-
-        Ok(())
+        with_program_audio(audio, |audio| {
+            self.0
+                .process_planar(audio, future, hold, gain.map(|gain| &mut gain.0));
+        })
     }
 }
 

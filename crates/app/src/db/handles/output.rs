@@ -3,10 +3,24 @@ use sqlx::{
     sqlite::{SqlitePool, SqliteQueryResult},
 };
 
-use crate::{db::models::Output, utils::errors::ProcessError};
+use crate::{
+    db::models::Output,
+    utils::{config::OutputAudioMode, errors::ProcessError},
+};
 
 pub async fn select_outputs(pool: &SqlitePool, channel: i32) -> Result<Vec<Output>, ProcessError> {
-    const QUERY: &str = "SELECT output.*, config.channel_id
+    const QUERY: &str = "SELECT output.*, config.channel_id,
+        (SELECT group_concat(channel_layout, ',' ORDER BY position)
+         FROM config_output_audio
+         WHERE output_id = output.id AND source = 'program' AND source_index = 0) AS audio_layouts,
+        (SELECT json_group_object(channel_layout, json_object(
+            'title', title, 'language', language, 'codec', codec, 'bitrate', bitrate,
+            'encoder_options', CASE WHEN trim(encoder_options) IN ('', '{}')
+                THEN NULL ELSE json(encoder_options) END,
+            'channel_map', json(channel_map)))
+         FROM config_output_audio
+         WHERE output_id = output.id AND source = 'program' AND source_index = 0
+           AND channel_layout IN ('stereo', '5.1')) AS audio_tracks
         FROM config_output output
         JOIN config ON config.id = output.config_id
         WHERE config.channel_id = $1 ORDER BY output.priority, output.id";
@@ -185,6 +199,8 @@ pub async fn save_outputs_on(
         output.share_encoding = output.encoding_source_id.is_some();
         let record = Output {
             id: output.id,
+            audio_layouts: None,
+            audio_tracks: String::new(),
             channel_id,
             active: output.enabled,
             label: output.label.clone(),
@@ -278,6 +294,60 @@ pub async fn save_outputs_on(
         .bind(&record.forward_mode)
         .execute(&mut *connection)
         .await?;
+
+        let audio_mode = output.audio_mode.or_else(|| {
+            output
+                .audio_tracks
+                .as_ref()
+                .is_some_and(|tracks| tracks.contains_key("stereo"))
+                .then_some(OutputAudioMode::Stereo)
+        });
+
+        if let Some(mode) = audio_mode {
+            save_output_audio_mode(connection, output.id, mode).await?;
+        }
+        if let Some(tracks) = &output.audio_tracks {
+            for layout in audio_mode.unwrap_or_default().layouts() {
+                let Some(track) = tracks.get(*layout) else {
+                    continue;
+                };
+                let bitrate = track
+                    .bitrate
+                    .map(i64::try_from)
+                    .transpose()
+                    .map_err(|error| ProcessError::Custom(error.to_string()))?;
+                let encoder_options = track
+                    .encoder_options
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?
+                    .unwrap_or_else(|| "{}".into());
+                let result = sqlx::query(
+                    "UPDATE config_output_audio
+                     SET title = $3, language = $4, codec = $5, bitrate = $6,
+                         encoder_options = $7, channel_map = $8
+                     WHERE output_id = $1 AND channel_layout = $2
+                         AND source = 'program' AND source_index = 0",
+                )
+                .bind(output.id)
+                .bind(layout)
+                .bind(&track.title)
+                .bind(&track.language)
+                .bind(track.codec.as_deref())
+                .bind(bitrate)
+                .bind(encoder_options)
+                .bind(serde_json::to_string(&track.channel_map)?)
+                .execute(&mut *connection)
+                .await?;
+
+                if result.rows_affected() != 1 {
+                    return Err(ProcessError::Custom(format!(
+                        "Could not update audio track {layout:?} for output {}",
+                        output.id
+                    )));
+                }
+            }
+        }
     }
 
     sqlx::query("UPDATE config SET program_format = $2 WHERE id = $1")
@@ -291,6 +361,92 @@ pub async fn save_outputs_on(
         )
         .execute(&mut *connection)
         .await?;
+
+    Ok(())
+}
+
+async fn save_output_audio_mode(
+    connection: &mut SqliteConnection,
+    output_id: i32,
+    mode: OutputAudioMode,
+) -> Result<(), ProcessError> {
+    let rows: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT source, source_index, channel_layout FROM config_output_audio
+         WHERE output_id = $1 ORDER BY position",
+    )
+    .bind(output_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    let layouts: Vec<_> = rows.iter().map(|(_, _, layout)| layout.as_str()).collect();
+
+    if layouts == mode.layouts() {
+        return Ok(());
+    }
+
+    if !rows.is_empty()
+        && (rows
+            .iter()
+            .any(|(source, index, _)| source != "program" || *index != 0)
+            || OutputAudioMode::from_layouts(&layouts.join(",")).is_none())
+    {
+        return Err(ProcessError::Custom(
+            "Output has custom audio tracks".into(),
+        ));
+    }
+
+    for existing in &layouts {
+        if !mode.layouts().contains(existing) {
+            sqlx::query(
+                "DELETE FROM config_output_audio WHERE output_id = $1 AND channel_layout = $2",
+            )
+            .bind(output_id)
+            .bind(*existing)
+            .execute(&mut *connection)
+            .await?;
+        }
+    }
+
+    // At most one track survives a preset change. Move it before inserting
+    // the new track so position and default-track constraints stay valid.
+    for (position, layout) in mode.layouts().iter().enumerate() {
+        if !layouts.contains(layout) {
+            continue;
+        }
+
+        let result = sqlx::query(
+            "UPDATE config_output_audio SET position = $3, default_track = $4
+             WHERE output_id = $1 AND channel_layout = $2",
+        )
+        .bind(output_id)
+        .bind(layout)
+        .bind(position as i64)
+        .bind(position == 0)
+        .execute(&mut *connection)
+        .await?;
+
+        if result.rows_affected() != 1 {
+            return Err(ProcessError::Custom(format!(
+                "Could not reorder audio track {layout:?} for output {output_id}"
+            )));
+        }
+    }
+
+    for (position, layout) in mode.layouts().iter().enumerate() {
+        if layouts.contains(layout) {
+            continue;
+        }
+
+        sqlx::query(
+            "INSERT INTO config_output_audio (output_id, position, channel_layout, default_track)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(output_id)
+        .bind(position as i64)
+        .bind(layout)
+        .bind(position == 0)
+        .execute(&mut *connection)
+        .await?;
+    }
 
     Ok(())
 }
@@ -321,7 +477,10 @@ mod tests {
     use sqlx::sqlite::SqlitePoolOptions;
 
     use super::*;
-    use crate::{db::handles::db_migrate, utils::config::OutputMode};
+    use crate::{
+        db::handles::{db_migrate, select_configuration},
+        utils::config::OutputMode,
+    };
 
     #[tokio::test]
     async fn forwarding_output_keeps_its_listener_and_mode_when_disabled() {
@@ -536,10 +695,7 @@ mod tests {
                     .any(|record| record.id == output.id && record.stream_url == output.stream_url)
             );
         }
-        let selected_id = super::super::select_configuration(&pool, 1)
-            .await
-            .unwrap()
-            .output_id;
+        let selected_id = select_configuration(&pool, 1).await.unwrap().output_id;
         assert_eq!(selected_id, primary.id);
         config.outputs[0].id = i32::MAX;
         let mut transaction = pool.begin().await.unwrap();

@@ -7,6 +7,8 @@ mod packager;
 pub mod retention;
 
 pub const SHARED_AUDIO_NAME: &str = "audio";
+pub const SURROUND_AUDIO_MARKER: &str = "# ffplayout-audio: surround";
+pub const SURROUND_AUDIO_NAME: &str = "audio_51";
 pub const SHARED_AUDIO_MARKER: &str = "# ffplayout-audio: shared";
 
 pub use durability::sync_directory;

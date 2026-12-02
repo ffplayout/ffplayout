@@ -8,14 +8,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use ffmpeg_next::{Packet, Rational, Rescale, codec, codec::packet::Mut, format, rescale};
+use ffmpeg_next::{Packet, Rational, Rescale, codec::packet::Mut, format, rescale};
 
 use crate::{HlsSubtitle, HlsVariant, OutputConfig, utils::ffmpeg::reference_packet};
 
-use super::{EncodedFormat, EncodedOutput};
+use super::{EncodedFormat, EncodedOutput, RenditionParameters};
 
 struct Sample {
-    parameters: Vec<(codec::Parameters, codec::Parameters)>,
+    parameters: Vec<RenditionParameters>,
     packets: Vec<(usize, Rational, Packet)>,
 }
 
@@ -24,18 +24,20 @@ impl Sample {
         let mut input = format::input(path)?;
         let parameters = (0..variants)
             .map(|index| {
-                Ok((
-                    input
+                Ok(RenditionParameters {
+                    video: input
                         .stream(index * 2)
                         .context("video stream missing")?
                         .parameters()
                         .clone(),
-                    input
-                        .stream(index * 2 + 1)
-                        .context("audio stream missing")?
-                        .parameters()
-                        .clone(),
-                ))
+                    audio: vec![
+                        input
+                            .stream(index * 2 + 1)
+                            .context("audio stream missing")?
+                            .parameters()
+                            .clone(),
+                    ],
+                })
             })
             .collect::<Result<_>>()?;
         let packets = input

@@ -2,6 +2,7 @@ import { cloneDeep } from 'es-toolkit/object'
 import { defineStore } from 'pinia'
 
 import { authFetch } from '@/composables/authFetch'
+import { recordingForOutputs } from '@/composables/outputEncoding'
 import type { Audio } from '@/types/playout_config'
 import { useAuth } from './auth'
 import { useIndex } from './index'
@@ -263,10 +264,11 @@ export const useConfig = defineStore('config', {
                 }
             }
 
+            const recording = recordingForOutputs(obj.recording, collection)
             const update = await authFetch<{ requires_restart: boolean }>(`/api/playout/config/${id}`, {
                 method: 'PUT',
                 headers: { ...this.contentType, ...authStore.authHeader },
-                body: JSON.stringify(obj),
+                body: JSON.stringify({ ...obj, recording }),
             })
 
             return update

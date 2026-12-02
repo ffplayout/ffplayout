@@ -6,7 +6,7 @@ use rten_simd::{
     ops::{BitOps, FloatOps, NumOps},
 };
 
-use crate::buffer::StereoBuffer;
+use crate::buffer::AudioBuffer;
 
 /// Shared live A/V buffering and limiter lookahead. Rebuild after changing it.
 pub const LIVE_LATENCY: Duration = Duration::from_millis(10);
@@ -82,74 +82,89 @@ const COEFFS: [[f32; 12]; 4] = [
 ];
 
 pub(crate) struct LookaheadLimiter {
-    history: [[f32; 2]; HISTORY_SAMPLES],
+    history: Vec<[f32; HISTORY_SAMPLES]>,
     gain: f64,
     release: f64,
     lookahead: usize,
-    left: Vec<f32>,
-    right: Vec<f32>,
+    channels: Vec<Vec<f32>>,
     peaks: Vec<f32>,
+    additional_peaks: Vec<f32>,
     envelope: Vec<f64>,
 }
 
 impl LookaheadLimiter {
     pub(crate) fn new(sample_rate: u32) -> Self {
+        Self::new_for_channels(sample_rate, 2)
+    }
+
+    pub(crate) fn new_for_channels(sample_rate: u32, channels: usize) -> Self {
         Self {
-            history: [[0.0; 2]; HISTORY_SAMPLES],
+            history: vec![[0.0; HISTORY_SAMPLES]; channels],
             gain: 1.0,
             release: 1.0 - (-1.0 / (RELEASE_SECONDS * f64::from(sample_rate))).exp(),
             lookahead: lookahead_samples(sample_rate),
-            left: Vec::new(),
-            right: Vec::new(),
+            channels: vec![Vec::new(); channels],
             peaks: Vec::new(),
+            additional_peaks: Vec::new(),
             envelope: Vec::new(),
         }
     }
 
     /// Future samples are a preview only: no samples are inserted, removed or
     /// shifted. The live event buffer holds the frames until preview is ready.
-    pub(crate) fn process(
+    pub(crate) fn process<const N: usize>(
         &mut self,
-        frame: &mut impl StereoBuffer,
-        future: &[[f32; 2]],
+        frame: &mut (impl AudioBuffer + ?Sized),
+        future: &[[f32; N]],
         future_gain: f64,
         ceiling_db: f64,
     ) -> f64 {
         let samples = frame.samples();
         let preview_len = self.lookahead + TRUE_PEAK_FUTURE_SAMPLES;
-        let (left, right) = (&mut self.left, &mut self.right);
-        left.clear();
-        right.clear();
-        left.extend(self.history.iter().map(|sample| sample[0]));
-        right.extend(self.history.iter().map(|sample| sample[1]));
-        left.extend_from_slice(frame.plane(0));
-        right.extend_from_slice(frame.plane(1));
+        debug_assert_eq!(frame.planes(), N);
+        debug_assert_eq!(self.channels.len(), N);
 
-        for sample in future.iter().take(preview_len) {
-            let [future_left, future_right] = sample.map(|value| {
+        for (channel, (signal, history)) in
+            self.channels.iter_mut().zip(&mut self.history).enumerate()
+        {
+            signal.clear();
+            signal.extend_from_slice(history);
+            signal.extend_from_slice(frame.plane(channel));
+            signal.extend(future.iter().take(preview_len).map(|sample| {
+                let value = sample[channel];
                 if value.is_finite() {
                     (f64::from(value) * future_gain) as f32
                 } else {
                     0.0
                 }
-            });
+            }));
 
-            left.push(future_left);
-            right.push(future_right);
-        }
-
-        // At end of stream, gaps and forced dropout recovery, absent future
-        // audio is silence. History still bridges the previous packet boundary.
-        left.resize(HISTORY_SAMPLES + samples + preview_len, 0.0);
-        right.resize(HISTORY_SAMPLES + samples + preview_len, 0.0);
-
-        for (index, sample) in self.history.iter_mut().enumerate() {
-            *sample = [left[samples + index], right[samples + index]];
+            // Absent future audio is silence. History bridges packet boundaries.
+            signal.resize(HISTORY_SAMPLES + samples + preview_len, 0.0);
+            history.copy_from_slice(&signal[samples..samples + HISTORY_SAMPLES]);
         }
 
         let peaks = &mut self.peaks;
         peaks.resize(samples + self.lookahead, 0.0);
-        true_peaks(left, right, peaks);
+        let mut pairs = self.channels.chunks(2);
+        let pair = pairs
+            .next()
+            .expect("limiter requires at least one audio channel");
+
+        true_peaks(&pair[0], pair.get(1).unwrap_or(&pair[0]), peaks);
+
+        for pair in pairs {
+            self.additional_peaks.resize(peaks.len(), 0.0);
+            true_peaks(
+                &pair[0],
+                pair.get(1).unwrap_or(&pair[0]),
+                &mut self.additional_peaks,
+            );
+
+            for (peak, &additional) in peaks.iter_mut().zip(&self.additional_peaks) {
+                *peak = peak.max(additional);
+            }
+        }
         let envelope = &mut self.envelope;
         envelope.clear();
         envelope.extend(peaks.iter().map(|&peak| f64::from(peak)));
@@ -195,8 +210,11 @@ impl LookaheadLimiter {
             };
             self.gain = released.min(required);
 
-            let sample_peak = f64::from(left[HISTORY_SAMPLES + index].abs())
-                .max(f64::from(right[HISTORY_SAMPLES + index].abs()));
+            let sample_peak = self
+                .channels
+                .iter()
+                .map(|signal| f64::from(signal[HISTORY_SAMPLES + index].abs()))
+                .fold(0.0, f64::max);
 
             if sample_peak * self.gain > ceiling {
                 self.gain = ceiling / sample_peak;
@@ -207,7 +225,7 @@ impl LookaheadLimiter {
             envelope[index] = self.gain;
         }
 
-        for (channel, signal) in [(0, &*left), (1, &*right)] {
+        for (channel, signal) in self.channels.iter().enumerate() {
             let output = frame.plane_mut(channel);
 
             for (index, sample) in output.iter_mut().enumerate() {

@@ -1,6 +1,9 @@
 //! Shared broadcast-style processing for program output and the live_loudness example.
 
-use crate::{analysis::loudness::LoudnessAnalyzer, buffer::StereoBuffer};
+use crate::{
+    analysis::loudness::LoudnessAnalyzer,
+    buffer::{AudioBuffer, Channel, StereoBuffer},
+};
 
 use super::{
     AudioEffect, LiveLoudnessConfig, LiveLoudnessMetrics, lookahead::LookaheadLimiter,
@@ -13,7 +16,7 @@ const RMS_SECONDS: f64 = 0.010;
 const GATE_HYSTERESIS_DB: f64 = 6.0;
 const GAIN_LIMIT_RAMP_SECONDS: f64 = 0.020;
 
-/// Slow loudness AGC, stereo-linked soft-knee compressor and true-peak limiter.
+/// Slow loudness AGC, channel-linked soft-knee compressor and true-peak limiter.
 /// Input leveling, compression and bounded output correction have separate time scales.
 pub struct LiveDynamicsProcessor {
     analyzer: LoudnessAnalyzer,
@@ -38,8 +41,8 @@ pub struct LiveDynamicsProcessor {
     active: bool,
     quiet_samples: usize,
     metrics: LiveLoudnessMetrics,
-    source_left: Vec<f32>,
-    source_right: Vec<f32>,
+    source: Vec<Vec<f32>>,
+    layout: Vec<Channel>,
     powers: Vec<f64>,
     gains: Vec<f32>,
     attack: f64,
@@ -52,10 +55,18 @@ pub struct LiveDynamicsProcessor {
 
 impl LiveDynamicsProcessor {
     pub fn new(rate: u32, config: LiveLoudnessConfig) -> Result<Self, ebur128_stream::Error> {
+        Self::new_for_layout(rate, config, &[Channel::Left, Channel::Right])
+    }
+
+    pub fn new_for_layout(
+        rate: u32,
+        config: LiveLoudnessConfig,
+        layout: &[Channel],
+    ) -> Result<Self, ebur128_stream::Error> {
         Ok(Self {
-            analyzer: LoudnessAnalyzer::new(rate)?,
-            limiter: LookaheadLimiter::new(rate),
-            output_analyzer: LoudnessAnalyzer::new_display_meter(rate)?,
+            analyzer: LoudnessAnalyzer::new_for_layout(rate, layout)?,
+            limiter: LookaheadLimiter::new_for_channels(rate, layout.len()),
+            output_analyzer: LoudnessAnalyzer::new_display_meter_for_layout(rate, layout)?,
             output_gain_db: 0.0,
             output_reference_db: 0.0,
             output_target_db: 0.0,
@@ -75,8 +86,8 @@ impl LiveDynamicsProcessor {
             active: false,
             quiet_samples: 0,
             metrics: LiveLoudnessMetrics::default(),
-            source_left: Vec::new(),
-            source_right: Vec::new(),
+            source: vec![Vec::new(); layout.len()],
+            layout: layout.to_vec(),
             powers: Vec::new(),
             gains: Vec::new(),
             attack: envelope_coefficient(config.compressor_attack_ms, rate),
@@ -170,20 +181,30 @@ impl LiveDynamicsProcessor {
         audio: &mut impl StereoBuffer,
         future: &[[f32; 2]],
         hold: bool,
+        output_gain: Option<&mut GainEffect>,
+    ) {
+        self.process_planar(audio, future, hold, output_gain);
+    }
+
+    pub fn process_planar<const N: usize>(
+        &mut self,
+        audio: &mut dyn AudioBuffer,
+        future: &[[f32; N]],
+        hold: bool,
         mut output_gain: Option<&mut GainEffect>,
     ) {
         self.allow_gain_increase = !hold;
-        if audio.planes() != 2 || audio.samples() == 0 {
+        if N == 0 || audio.layout() != self.layout || audio.planes() != N || audio.samples() == 0 {
             return;
         }
 
         self.frame_reduction_db = 0.0;
-        self.source_left.clear();
-        self.source_right.clear();
-        self.source_left
-            .extend(audio.plane(0).iter().copied().map(finite));
-        self.source_right
-            .extend(audio.plane(1).iter().copied().map(finite));
+
+        for (channel, source) in self.source.iter_mut().enumerate() {
+            source.clear();
+            source.extend(audio.plane(channel).iter().copied().map(finite));
+        }
+
         let samples = audio.samples();
         let preview = (PREVIEW_SECONDS * f64::from(self.rate)).round() as usize;
         let window = ((RMS_SECONDS * f64::from(self.rate)).round() as usize).max(1);
@@ -192,13 +213,17 @@ impl LiveDynamicsProcessor {
         let mut powers = std::mem::take(&mut self.powers);
         powers.clear();
         let mut gains = std::mem::take(&mut self.gains);
-        powers.extend(
-            self.source_left
-                .iter()
-                .zip(&self.source_right)
-                .map(|(&left, &right)| power([left, right])),
-        );
-        powers.extend(future.iter().copied().map(power));
+        let lfe = self
+            .layout
+            .iter()
+            .position(|channel| *channel == Channel::LowFrequency);
+        powers.extend((0..samples).map(|index| {
+            power::<N>(
+                std::array::from_fn(|channel| self.source[channel][index]),
+                lfe,
+            )
+        }));
+        powers.extend(future.iter().copied().map(|sample| power(sample, lfe)));
         let power_at = |index: usize| powers.get(index).copied().unwrap_or(0.0);
         let mut preview_power: f64 = (preview..preview + window).map(power_at).sum();
         if !self.preview_primed {
@@ -237,10 +262,11 @@ impl LiveDynamicsProcessor {
 
         while offset < samples {
             let end = (offset + self.until_analysis).min(samples);
-            let measurements = self.analyzer.process_samples(
-                &self.source_left[offset..end],
-                &self.source_right[offset..end],
-            );
+            let measurements = self
+                .analyzer
+                .process_planar::<N>(std::array::from_fn(|channel| {
+                    &self.source[channel][offset..end]
+                }));
             gains.clear();
 
             for index in offset..end {
@@ -330,10 +356,7 @@ impl LiveDynamicsProcessor {
                 .max(0.0);
             }
 
-            for (plane, source) in [&self.source_left, &self.source_right]
-                .into_iter()
-                .enumerate()
-            {
+            for (plane, source) in self.source.iter().enumerate() {
                 let output = audio.plane_mut(plane);
 
                 for index in offset..end {
@@ -341,9 +364,11 @@ impl LiveDynamicsProcessor {
                 }
             }
 
-            let output_measurements = self
-                .output_analyzer
-                .process_samples(&audio.plane(0)[offset..end], &audio.plane(1)[offset..end]);
+            let output_measurements =
+                self.output_analyzer
+                    .process_planar::<N>(std::array::from_fn(|channel| {
+                        &audio.plane(channel)[offset..end]
+                    }));
 
             self.until_analysis -= end - offset;
             offset = end;
@@ -497,11 +522,23 @@ fn finite(sample: f32) -> f32 {
     if sample.is_finite() { sample } else { 0.0 }
 }
 
-fn power(sample: [f32; 2]) -> f64 {
-    let left = f64::from(finite(sample[0]));
-    let right = f64::from(finite(sample[1]));
+fn power<const N: usize>(sample: [f32; N], lfe: Option<usize>) -> f64 {
+    let sum = sample
+        .into_iter()
+        .enumerate()
+        .fold(0.0, |sum, (channel, value)| {
+            if Some(channel) == lfe {
+                return sum;
+            }
 
-    (left * left + right * right) * 0.5
+            let value = f64::from(finite(value));
+
+            sum + value * value
+        });
+
+    // Keep stereo and stereo carried in a surround program at the same RMS.
+    // LFE is excluded from the detector but still receives linked gain and limiting.
+    sum * if N == 1 { 1.0 } else { 0.5 }
 }
 
 fn compression(level: f64, threshold: f64, ratio: f64, knee_db: f64) -> f64 {

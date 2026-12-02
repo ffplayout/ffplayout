@@ -255,6 +255,8 @@ pub struct Recording {
     pub source: EncodingSource,
     pub source_output_id: Option<i32>,
     pub variant: String,
+    #[serde(default)]
+    pub surround_audio: bool,
     pub path: String,
     pub segment_duration: u32,
     pub retention_days: u32,
@@ -280,6 +282,7 @@ impl Recording {
             },
             source_output_id: recording.source_output_id,
             variant: recording.hls_variant.clone(),
+            surround_audio: recording.surround_audio,
             path: recording.path.clone(),
             segment_duration: u32::try_from(recording.segment_duration).unwrap_or(300),
             retention_days: u32::try_from(recording.retention_days).unwrap_or_default(),
@@ -741,6 +744,9 @@ impl Processing {
 #[ts(export, export_to = "playout_config.d.ts")]
 pub struct Audio {
     pub volume: f64,
+    #[serde(default)]
+    #[ts(type = "\"mono\" | \"stereo\" | \"5.1\" | null")]
+    pub program_layout: Option<String>,
     #[ts(type = "\"all\" | \"live\" | \"off\"")]
     pub loudness_scope: String,
     pub compressor_ratio: f64,
@@ -773,6 +779,7 @@ impl Audio {
     fn new(config: &models::Configuration) -> Self {
         Self {
             volume: config.processing_volume,
+            program_layout: Some(config.processing_program_audio_layout.clone()),
             loudness_scope: config.processing_loudness_scope.clone(),
             compressor_ratio: config.processing_compressor_ratio,
             compressor_attack_ms: config.processing_compressor_attack_ms,
@@ -800,6 +807,10 @@ impl Audio {
             loudness_silence_gate_lufs: config.processing_loudness_silence_gate_lufs,
             loudness_true_peak_ceiling_dbtp: config.processing_loudness_true_peak_ceiling_dbtp,
         }
+    }
+
+    pub(crate) fn program_audio_layout(&self) -> Result<ff_engine::ProgramAudioLayout, String> {
+        self.program_layout.as_deref().unwrap_or("stereo").parse()
     }
 }
 
@@ -1094,6 +1105,52 @@ pub struct Output {
     /// output.
     #[serde(default)]
     pub hls_variants: Vec<String>,
+    #[serde(default)]
+    pub audio_mode: Option<OutputAudioMode>,
+    #[serde(default)]
+    #[ts(
+        type = "Partial<Record<'stereo' | '5.1', { title: string; language: string; codec: string | null; bitrate: number | null; encoder_options: Record<string, string> | null; channel_map: Record<string, string> }>> | null"
+    )]
+    pub audio_tracks: Option<BTreeMap<String, ff_engine::AudioTrackSettings>>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "playout_config.d.ts")]
+pub enum OutputAudioMode {
+    #[default]
+    Stereo,
+    Surround,
+    StereoAndSurround,
+}
+
+impl OutputAudioMode {
+    pub(crate) fn from_layouts(layouts: &str) -> Option<Self> {
+        match layouts {
+            "stereo" => Some(Self::Stereo),
+            "5.1" => Some(Self::Surround),
+            "stereo,5.1" => Some(Self::StereoAndSurround),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn layouts(self) -> &'static [&'static str] {
+        match self {
+            Self::Stereo => &["stereo"],
+            Self::Surround => &["5.1"],
+            Self::StereoAndSurround => &["stereo", "5.1"],
+        }
+    }
+
+    pub(crate) fn engine(self) -> ff_engine::AudioOutputMode {
+        use ff_engine::{AudioOutputMode as Mode, ProgramAudioLayout};
+
+        match self {
+            Self::Stereo => Mode::default(),
+            Self::Surround => Mode::Single(ProgramAudioLayout::Surround51),
+            Self::StereoAndSurround => Mode::StereoAndSurround51,
+        }
+    }
 }
 
 const fn enabled_by_default() -> bool {
@@ -1131,6 +1188,45 @@ impl Default for Output {
 }
 
 impl Output {
+    fn audio_track_target(&self) -> Option<ff_engine::FfmpegOutputTarget> {
+        use ff_engine::FfmpegOutputTarget;
+
+        if self.encoding_source_id.is_some() || self.forward_listener_id.is_some() {
+            return None;
+        }
+
+        match self.mode {
+            OutputMode::Stream if self.stream_type == StreamType::Srt => {
+                Some(FfmpegOutputTarget::Srt)
+            }
+            OutputMode::HLS
+                if self
+                    .muxer_options
+                    .get("ffplayout_packager")
+                    .is_some_and(|value| value == "native") =>
+            {
+                Some(FfmpegOutputTarget::HlsNative)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn audio_track(&self, layout: &str) -> ff_engine::AudioTrackSettings {
+        if self.audio_track_target().is_none() {
+            return Default::default();
+        }
+
+        self.audio_tracks
+            .as_ref()
+            .and_then(|tracks| tracks.get(layout))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn program_audio_mode(&self) -> OutputAudioMode {
+        self.audio_mode.unwrap_or_default()
+    }
+
     pub(crate) fn apply_creation_defaults(&mut self) {
         if self.id == 0
             && self.mode == OutputMode::HLS
@@ -1190,6 +1286,10 @@ impl Output {
         let muxer_options = serde_json::from_str(&output.muxer_options).unwrap_or_default();
         let metadata_options = serde_json::from_str(&output.metadata_options).unwrap_or_default();
         let audio_options = serde_json::from_str(&output.audio_options).unwrap_or_default();
+        let audio_mode = output
+            .audio_layouts
+            .as_deref()
+            .and_then(OutputAudioMode::from_layouts);
 
         Self {
             id: output.id,
@@ -1208,6 +1308,8 @@ impl Output {
             public_moq: output.public_moq,
             mode,
             discard: false,
+            audio_mode,
+            audio_tracks: serde_json::from_str(&output.audio_tracks).ok(),
             stream_url: output.stream_url,
             stream_type: output
                 .stream_type
@@ -1282,9 +1384,11 @@ impl Output {
     }
 
     pub(crate) fn hls_shared_audio(&self) -> bool {
-        self.muxer_options
-            .get("hls_shared_audio")
-            .is_some_and(|value| value == "1")
+        self.program_audio_mode() == OutputAudioMode::StereoAndSurround
+            || self
+                .muxer_options
+                .get("hls_shared_audio")
+                .is_some_and(|value| value == "1")
     }
 
     /// Returns all HLS renditions, with the configured base output first and
@@ -1333,7 +1437,99 @@ impl Output {
         Ok(())
     }
 
+    fn validate_audio_tracks(&self) -> Result<(), String> {
+        let mode = self.program_audio_mode();
+        let track_target = self.audio_track_target();
+
+        if let Some(tracks) = &self.audio_tracks {
+            for (name, track) in tracks {
+                let layout = match name.as_str() {
+                    "stereo" => ff_engine::ProgramAudioLayout::Stereo,
+                    "5.1" => ff_engine::ProgramAudioLayout::Surround51,
+                    _ => return Err(format!("unknown audio track layout {name:?}")),
+                };
+                if track.title.len() > 128
+                    || track.title.chars().any(|ch| ch == '"' || ch.is_control())
+                    || !valid_audio_language(&track.language)
+                    || track
+                        .bitrate
+                        .is_some_and(|bitrate| bitrate == 0 || bitrate > i32::MAX as u64)
+                    || track.codec.as_ref().is_some_and(|codec| {
+                        codec.is_empty()
+                            || !codec
+                                .bytes()
+                                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                    })
+                {
+                    return Err(format!("invalid audio track settings for {name}"));
+                }
+                let Some(target) = track_target else {
+                    continue;
+                };
+                if !mode.layouts().contains(&name.as_str())
+                    || track == &ff_engine::AudioTrackSettings::default()
+                {
+                    continue;
+                }
+
+                if target == ff_engine::FfmpegOutputTarget::Srt
+                    && !track.language.is_empty()
+                    && (track.language.len() != 3
+                        || !track.language.bytes().all(|byte| byte.is_ascii_lowercase()))
+                {
+                    return Err("SRT track language must be a three-letter ISO 639 code".into());
+                }
+                let encoder = track.codec.as_deref().unwrap_or(&self.audio_codec);
+                if !ff_engine::ffmpeg_capabilities()
+                    .audio_codecs_for(target)
+                    .iter()
+                    .any(|codec| !codec.hardware && codec.name == encoder)
+                {
+                    return Err(format!(
+                        "audio track {name}: encoder {encoder:?} is unsupported for this output"
+                    ));
+                }
+                ff_engine::validate_audio_options_for_layout(
+                    encoder,
+                    track.encoder_options_for(&self.audio_codec, &self.audio_options),
+                    ENGINE_AUDIO_SAMPLE_RATE,
+                    track
+                        .bitrate
+                        .unwrap_or(u64::from(self.audio_bitrate) * 1000),
+                    layout,
+                )?;
+            }
+        }
+
+        if mode != OutputAudioMode::Stereo {
+            let supported = match track_target {
+                Some(ff_engine::FfmpegOutputTarget::Srt) => true,
+                Some(ff_engine::FfmpegOutputTarget::HlsNative) => {
+                    mode == OutputAudioMode::StereoAndSurround
+                }
+                _ => false,
+            };
+            if !supported {
+                return Err("5.1 requires independent SRT or native HLS with stereo".into());
+            }
+
+            if self.audio_track("5.1") == ff_engine::AudioTrackSettings::default() {
+                ff_engine::validate_audio_options_for_layout(
+                    &self.audio_codec,
+                    &self.audio_options,
+                    ENGINE_AUDIO_SAMPLE_RATE,
+                    u64::from(self.audio_bitrate) * 1000,
+                    ff_engine::ProgramAudioLayout::Surround51,
+                )?;
+            }
+        }
+
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_audio_tracks()?;
+
         if self.mode == OutputMode::Moq {
             let capabilities = ff_engine::ffmpeg_capabilities();
             let video = capabilities
@@ -1542,10 +1738,11 @@ impl Output {
         )?;
         if self.hls_shared_audio() {
             let variants = self.hls_streams()?;
-            if variants
-                .iter()
-                .any(|variant| variant.name == ff_engine::HLS_SHARED_AUDIO_NAME)
-            {
+            if variants.iter().any(|variant| {
+                variant.name == ff_engine::HLS_SHARED_AUDIO_NAME
+                    || (self.program_audio_mode() == OutputAudioMode::StereoAndSurround
+                        && variant.name == ff_engine::HLS_SURROUND_AUDIO_NAME)
+            }) {
                 return Err("HLS variant name is reserved for shared audio".into());
             }
         }
@@ -1560,6 +1757,22 @@ impl Output {
             .unwrap_or(2_400)
             .saturating_mul(1_000)
     }
+}
+
+fn valid_audio_language(language: &str) -> bool {
+    if language.is_empty() {
+        return true;
+    }
+
+    let mut subtags = language.split('-');
+
+    language.len() <= 63
+        && subtags.next().is_some_and(|tag| {
+            (1..=8).contains(&tag.len()) && tag.bytes().all(|byte| byte.is_ascii_alphabetic())
+        })
+        && subtags.all(|tag| {
+            (1..=8).contains(&tag.len()) && tag.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
 }
 
 fn validate_hls_name(name: &str) -> Result<(), String> {
@@ -1603,6 +1816,39 @@ impl PlayoutConfig {
             .find(|output| Some(output.id) == id)
     }
 
+    pub(crate) fn required_program_outputs(&self) -> Result<Vec<&Output>, String> {
+        let recording_source = if !self.recording.enable {
+            None
+        } else if self.recording.source == EncodingSource::Encode {
+            (!self
+                .active_outputs()
+                .any(|output| output.mode == OutputMode::Desktop))
+            .then_some(&self.output)
+        } else {
+            self.output_source(self.recording.source_output_id)
+        };
+        let mut required: Vec<_> = self.active_outputs().collect();
+
+        if let Some(output) = recording_source
+            && !required.iter().any(|active| std::ptr::eq(*active, output))
+        {
+            required.push(output);
+        }
+
+        for index in 0..required.len() {
+            let output = required[index];
+            if output.encoding_source_id.is_some() {
+                let (owner, _) = self.encoding_source(output)?;
+
+                if !required.iter().any(|active| std::ptr::eq(*active, owner)) {
+                    required.push(owner);
+                }
+            }
+        }
+
+        Ok(required)
+    }
+
     /// Resolve a selected output/variant to the owning encoder, rejecting dependency cycles.
     pub fn encoding_source<'a>(
         &'a self,
@@ -1625,6 +1871,9 @@ impl PlayoutConfig {
                 .ok_or("encoding source must be a configured output")?;
             if source.forward_listener_id.is_some() {
                 return Err("live forwarding destinations do not own a program encoder".into());
+            }
+            if source.program_audio_mode() == OutputAudioMode::Surround {
+                return Err("borrowed encodings require a stereo primary audio track".into());
             }
             if source.mode == OutputMode::Desktop || current.mode == OutputMode::Desktop {
                 return Err("desktop output cannot provide or reuse encoded packets".into());
@@ -1661,14 +1910,20 @@ impl PlayoutConfig {
             return Ok(effective);
         }
         let (source, index) = self.encoding_source(output)?;
+        let stereo = source.audio_track("stereo");
         let mut effective = output.clone();
         effective.width = source.width;
         effective.height = source.height;
         effective.inherit_resolution = source.inherit_resolution;
         effective.video_codec = source.video_codec.clone();
         effective.video_options = source.encoder_video_options();
-        effective.audio_codec = source.audio_codec.clone();
-        effective.audio_options = source.audio_options.clone();
+        effective.audio_codec = stereo
+            .codec
+            .clone()
+            .unwrap_or_else(|| source.audio_codec.clone());
+        effective.audio_options = stereo
+            .encoder_options_for(&source.audio_codec, &source.audio_options)
+            .clone();
         effective.audio_bitrate = source.audio_bitrate;
         effective.hls_variants.clear();
         if source.mode == OutputMode::HLS {
@@ -1683,6 +1938,10 @@ impl PlayoutConfig {
                 .video_options
                 .insert("maxrate".into(), (variant.video_bitrate / 1000).to_string());
             effective.audio_bitrate = u32::try_from(variant.audio_bitrate / 1000)
+                .map_err(|_| "encoding source audio bitrate is out of range")?;
+        }
+        if let Some(bitrate) = stereo.bitrate {
+            effective.audio_bitrate = u32::try_from(bitrate.div_ceil(1000))
                 .map_err(|_| "encoding source audio bitrate is out of range")?;
         }
 
@@ -1701,6 +1960,7 @@ impl PlayoutConfig {
         let mut hls_outputs = 0;
         let mut desktops = 0;
         let mut moq = 0;
+        let required = self.required_program_outputs()?;
 
         for output in std::iter::once(&self.output).chain(self.outputs.iter()) {
             if output.label.chars().count() > 128 {
@@ -1746,10 +2006,17 @@ impl PlayoutConfig {
                 return Err("parallel outputs must use the same frame rate".into());
             }
             if !output.enabled {
+                if required
+                    .iter()
+                    .any(|required| std::ptr::eq(*required, output))
+                {
+                    output.validate_audio_tracks()?;
+                }
+
                 continue;
             }
-            let effective = self.effective_output(output)?;
-            effective.validate()?;
+            self.effective_output(output)?.validate()?;
+
             if output.mode == OutputMode::HLS {
                 hls_outputs += 1;
                 if hls_outputs > 1 {
@@ -2011,11 +2278,15 @@ async fn get_config_with_args(
 mod output_tests {
     use std::collections::BTreeMap;
 
+    use crate::utils::args_parse::{Args, CliOutput};
+
     use super::{Output, OutputMode, PlayoutConfig, StreamType};
 
     fn output(mode: OutputMode) -> Output {
         Output {
             id: 1,
+            audio_mode: None,
+            audio_tracks: None,
             label: String::new(),
             enabled: true,
             inherit_resolution: false,
@@ -2064,14 +2335,11 @@ mod output_tests {
         pool
     }
 
-    async fn cli_config(
-        pool: &sqlx::SqlitePool,
-        selection: super::super::args_parse::CliOutput,
-    ) -> PlayoutConfig {
+    async fn cli_config(pool: &sqlx::SqlitePool, selection: CliOutput) -> PlayoutConfig {
         super::get_config_with_args(
             pool,
             1,
-            super::super::args_parse::Args {
+            Args {
                 output: Some(selection),
                 ..Default::default()
             },
@@ -2082,7 +2350,6 @@ mod output_tests {
 
     #[tokio::test]
     async fn cli_activates_a_disabled_configured_output_without_writing_it() {
-        use super::super::args_parse::CliOutput;
         let pool = cli_pool().await;
         sqlx::query("UPDATE config_output SET active=(name='hls'), configured=1; UPDATE config_output SET width=640,height=360,inherit_resolution=1 WHERE name='stream'; UPDATE config SET program_format='{\"width\":1920,\"height\":1080,\"fps\":30.0}';")
             .execute(&pool).await.unwrap();
@@ -2110,7 +2377,6 @@ mod output_tests {
 
     #[tokio::test]
     async fn cli_resolves_shared_hls_variant_chains_before_removing_other_outputs() {
-        use super::super::args_parse::CliOutput;
         let pool = cli_pool().await;
         let records = crate::db::handles::select_outputs(&pool, 1).await.unwrap();
         let hls = records
@@ -2175,7 +2441,6 @@ mod output_tests {
 
     #[tokio::test]
     async fn cli_prefers_active_then_configured_outputs_over_legacy_presets() {
-        use super::super::args_parse::CliOutput;
         let pool = cli_pool().await;
         let preset = crate::db::handles::select_outputs(&pool, 1)
             .await
@@ -2219,7 +2484,6 @@ mod output_tests {
 
     #[tokio::test]
     async fn null_override_does_not_persist_or_replace_the_stored_output() {
-        use super::super::args_parse::{Args, CliOutput};
         use crate::db::handles;
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
@@ -2402,6 +2666,69 @@ mod output_tests {
     fn validates_structured_output_settings() {
         assert!(output(OutputMode::HLS).validate().is_ok());
         assert!(output(OutputMode::Stream).validate().is_ok());
+    }
+
+    #[test]
+    fn stereo_track_encoder_must_match_the_output_container() {
+        let mut source = output(OutputMode::Stream);
+        source.stream_type = StreamType::Srt;
+        source.stream_url = "srt://localhost:9000".into();
+        source.audio_tracks = Some(
+            [(
+                "stereo".into(),
+                ff_engine::AudioTrackSettings {
+                    codec: Some("flac".into()),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        );
+
+        assert!(
+            source
+                .validate()
+                .unwrap_err()
+                .contains("audio track stereo")
+        );
+
+        source
+            .audio_tracks
+            .as_mut()
+            .unwrap()
+            .get_mut("stereo")
+            .unwrap()
+            .codec = Some("mp2".into());
+
+        assert!(source.validate().is_ok());
+
+        let mut destination = output(OutputMode::Stream);
+        destination.id = 2;
+        destination.encoding_source_id = Some(source.id);
+        let config = PlayoutConfig {
+            output: source.clone(),
+            outputs: vec![destination],
+            ..Default::default()
+        };
+
+        assert!(
+            config
+                .validate_outputs()
+                .unwrap_err()
+                .contains("unsupported audio codec \"mp2\"")
+        );
+
+        source.stream_type = StreamType::Rtmp;
+        source.stream_url = "rtmp://localhost/live/test".into();
+
+        assert!(source.validate().is_ok());
+        assert_eq!(
+            source.audio_track("stereo"),
+            ff_engine::AudioTrackSettings::default()
+        );
+        assert_eq!(
+            source.audio_tracks.unwrap()["stereo"].codec.as_deref(),
+            Some("mp2")
+        );
     }
 
     #[test]
@@ -2978,6 +3305,7 @@ mod recording_tests {
     #[test]
     fn recording_rejects_invalid_audio_encoder_options() {
         let recording = Recording {
+            surround_audio: false,
             enable: true,
             source: EncodingSource::Encode,
             source_output_id: None,

@@ -357,7 +357,7 @@ impl Playlist {
         }
     }
 
-    pub fn stage(&mut self, shared_audio: bool) -> Result<StagedFile> {
+    pub fn stage(&mut self, shared_audio: bool, surround_audio: bool) -> Result<StagedFile> {
         let sequence = self.segments.front().map_or(0, |segment| segment.sequence);
         let version = if self
             .segments
@@ -378,6 +378,10 @@ impl Playlist {
 
         if shared_audio {
             writeln!(text, "{}", crate::SHARED_AUDIO_MARKER)?;
+        }
+
+        if surround_audio {
+            writeln!(text, "{}", crate::SURROUND_AUDIO_MARKER)?;
         }
 
         let mut initialization = None;

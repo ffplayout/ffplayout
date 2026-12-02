@@ -2,14 +2,14 @@
 use std::{mem::size_of, ptr, slice};
 
 use anyhow::{Context, Result};
-use ff_audio::buffer::StereoBlock;
+use ff_audio::buffer::{AudioBuffer, PlanarBlock, StereoBlock};
 use ffmpeg_next::{
     ChannelLayout, ffi,
     format::{Sample, sample::Type},
     frame,
 };
 
-use crate::utils::ffmpeg::make_audio_frame_writable;
+use crate::{ProgramAudioLayout, utils::ffmpeg::make_audio_frame_writable};
 
 /// Empty or unsupported frames are no-ops, as in the original processors.
 /// Failure to detach shared storage is propagated before any DSP is applied.
@@ -21,7 +21,7 @@ fn stereo_with(
     frame: &mut frame::Audio,
     make_writable: impl FnOnce(&mut frame::Audio) -> Result<()>,
 ) -> Result<StereoBlock<'_>> {
-    let Some(mut planes) = validated_planes(frame) else {
+    let Some(mut planes) = validated_planes::<2>(frame, ChannelLayout::STEREO) else {
         return Ok(empty_stereo());
     };
 
@@ -30,8 +30,8 @@ fn stereo_with(
     if unsafe { ffi::av_frame_is_writable(frame.as_mut_ptr()) } == 0 {
         make_writable(frame)?;
 
-        planes =
-            validated_planes(frame).context("invalid audio storage after making frame writable")?;
+        planes = validated_planes(frame, ChannelLayout::STEREO)
+            .context("invalid audio storage after making frame writable")?;
     }
 
     // SAFETY: validated_planes checked alignment, allocation bounds and channel
@@ -47,20 +47,78 @@ fn stereo_with(
 
 /// Read-only bridge used by meters; never accesses planes of an empty frame.
 pub(crate) fn stereo_planes(frame: &frame::Audio) -> Option<(&[f32], &[f32])> {
-    validated_planes(frame)?;
+    validated_planes::<2>(frame, ChannelLayout::STEREO)?;
 
     Some((frame.plane::<f32>(0), frame.plane::<f32>(1)))
+}
+
+pub(crate) fn program_planes<const N: usize>(
+    frame: &frame::Audio,
+    layout: ProgramAudioLayout,
+) -> Option<[&[f32]; N]> {
+    validated_planes::<N>(frame, layout.ffmpeg())?;
+
+    Some(std::array::from_fn(|channel| frame.plane::<f32>(channel)))
+}
+
+pub(super) fn with_program_audio(
+    frame: &mut frame::Audio,
+    process: impl FnOnce(&mut dyn AudioBuffer),
+) -> Result<()> {
+    let layout = frame.channel_layout();
+
+    if layout == ChannelLayout::MONO {
+        return with_planar::<1>(frame, ProgramAudioLayout::Mono, process);
+    }
+
+    if layout == ChannelLayout::_5POINT1_BACK {
+        return with_planar::<6>(frame, ProgramAudioLayout::Surround51, process);
+    }
+
+    process(&mut stereo(frame)?);
+
+    Ok(())
+}
+
+fn with_planar<const N: usize>(
+    frame: &mut frame::Audio,
+    layout: ProgramAudioLayout,
+    process: impl FnOnce(&mut dyn AudioBuffer),
+) -> Result<()> {
+    let Some(mut planes) = validated_planes::<N>(frame, layout.ffmpeg()) else {
+        return Ok(());
+    };
+
+    // SAFETY: the AVFrame is live and exclusively borrowed.
+    if unsafe { ffi::av_frame_is_writable(frame.as_mut_ptr()) } == 0 {
+        make_audio_frame_writable(frame)?;
+        planes = validated_planes(frame, layout.ffmpeg())
+            .context("invalid audio storage after detaching frame")?;
+    }
+
+    let samples = frame.samples();
+    // SAFETY: the writable plane ranges were checked for allocation bounds
+    // and pairwise disjointness. The slices cannot escape the processor.
+    let mut planes = planes.map(|plane| unsafe { slice::from_raw_parts_mut(plane, samples) });
+    let mut block = PlanarBlock::new(&mut planes, layout.speakers())?;
+
+    process(&mut block);
+
+    Ok(())
 }
 
 fn empty_stereo<'a>() -> StereoBlock<'a> {
     StereoBlock::new(&mut [], &mut []).expect("empty stereo block is valid")
 }
 
-fn validated_planes(frame: &frame::Audio) -> Option<[*mut f32; 2]> {
+fn validated_planes<const N: usize>(
+    frame: &frame::Audio,
+    layout: ChannelLayout,
+) -> Option<[*mut f32; N]> {
     if frame.samples() == 0
         || frame.format() != Sample::F32(Type::Planar)
-        || frame.channel_layout() != ChannelLayout::STEREO
-        || frame.planes() != 2
+        || frame.channel_layout() != layout
+        || frame.planes() != N
     {
         return None;
     }
@@ -81,10 +139,10 @@ fn validated_planes(frame: &frame::Audio) -> Option<[*mut f32; 2]> {
             return None;
         }
 
-        let mut planes = [ptr::null_mut(); 2];
-        let mut ranges = [(0, 0); 2];
+        let mut planes = [ptr::null_mut(); N];
+        let mut ranges = [(0, 0); N];
 
-        for channel in 0..2 {
+        for channel in 0..N {
             let plane = (*raw.extended_data.add(channel)).cast::<f32>();
 
             if plane.is_null() || !plane.is_aligned() {
@@ -98,16 +156,18 @@ fn validated_planes(frame: &frame::Audio) -> Option<[*mut f32; 2]> {
             let buffer_start = buffer.data as usize;
             let buffer_end = buffer_start.checked_add(buffer.size)?;
 
-            if buffer.data.is_null() || start < buffer_start || end > buffer_end {
+            if buffer.data.is_null()
+                || start < buffer_start
+                || end > buffer_end
+                || ranges[..channel]
+                    .iter()
+                    .any(|&(other_start, other_end)| other_start < end && start < other_end)
+            {
                 return None;
             }
 
             planes[channel] = plane;
             ranges[channel] = (start, end);
-        }
-
-        if ranges[0].0 < ranges[1].1 && ranges[1].0 < ranges[0].1 {
-            return None;
         }
 
         Some(planes)

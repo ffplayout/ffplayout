@@ -396,6 +396,14 @@ export default {
         finish: 'Adicione ou limpe as opções pendentes.',
     },
     config: {
+        audioTrackTitle: 'Título da faixa',
+        audioTrackLanguage: 'Idioma da faixa',
+        audioChannelMap: 'Mapeamento de canais',
+        audioChannelMapHelp:
+            'Um mapa personalizado silencia os canais sem atribuição. Sem atribuições, é usada a mixagem padrão.',
+        audioChannelUnmapped: 'Sem atribuição',
+        audioChannelMapReset: 'Usar mixagem padrão',
+        audioMode: 'Faixas de áudio',
         stopThresholdLabel: 'Limite de parada',
         mailSubject: 'Assunto',
         mailRecipient: 'Destinatário',
@@ -735,6 +743,9 @@ export default {
         timezone: 'Fuso horário',
     },
     audio: {
+        programLayout: 'Configuração de canais do áudio do programa',
+        programLayoutConfirm:
+            'Se o canal estiver em execução, ele será reiniciado para aplicar a configuração de áudio do programa.',
         title: 'Áudio',
         metersLabel: 'Medidores de áudio da saída do programa',
         volumeMeter: 'Medidor de volume',

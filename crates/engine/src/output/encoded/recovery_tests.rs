@@ -12,7 +12,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use super::*;
 
-struct Fixture(PathBuf, bool);
+struct Fixture(PathBuf, bool, bool);
 
 impl Fixture {
     fn new() -> Self {
@@ -36,7 +36,7 @@ impl Fixture {
         }
         fs::write(directory.join("source.vtt"), captions).unwrap();
 
-        Self(directory, false)
+        Self(directory, false, false)
     }
 
     fn open(&self) -> EncodedOutput {
@@ -98,6 +98,21 @@ impl Fixture {
             config
                 .muxer_options
                 .insert("hls_shared_audio".into(), "1".into());
+        }
+
+        if self.2 {
+            config = config
+                .with_program_audio_layout(ProgramAudioLayout::Surround51)
+                .with_audio_output_mode(AudioOutputMode::StereoAndSurround51)
+                .with_audio_track_settings(
+                    Default::default(),
+                    crate::AudioTrackSettings {
+                        title: "Stereo".into(),
+                        language: "de-DE".into(),
+                        bitrate: Some(256_000),
+                        ..Default::default()
+                    },
+                );
         }
 
         let mut output = EncodedOutput::open(
@@ -181,6 +196,15 @@ impl Drop for Fixture {
 }
 
 fn write_frames(output: &mut EncodedOutput, frames: std::ops::Range<i64>, audio_pts: &mut i64) {
+    write_frames_with_layout(output, frames, audio_pts, ChannelLayout::STEREO);
+}
+
+fn write_frames_with_layout(
+    output: &mut EncodedOutput,
+    frames: std::ops::Range<i64>,
+    audio_pts: &mut i64,
+    layout: ChannelLayout,
+) {
     for index in frames {
         let mut video = frame::Video::new(Pixel::YUV420P, 320, 180);
         video.set_pts(Some(index));
@@ -190,11 +214,10 @@ fn write_frames(output: &mut EncodedOutput, frames: std::ops::Range<i64>, audio_
         output.encode_video(&video).unwrap();
         while *audio_pts < (index + 1) * 1920 {
             let size = output.audio_frame_size();
-            let mut audio =
-                frame::Audio::new(Sample::F32(Type::Planar), size, ChannelLayout::STEREO);
+            let mut audio = frame::Audio::new(Sample::F32(Type::Planar), size, layout);
             audio.set_rate(48_000);
             audio.set_pts(Some(*audio_pts));
-            for channel in 0..2 {
+            for channel in 0..audio.planes() {
                 for (sample, value) in audio.plane_mut::<f32>(channel).iter_mut().enumerate() {
                     let frequency = if channel == 0 { 440.0 } else { 880.0 };
                     let phase =
@@ -1245,12 +1268,12 @@ fn native_hls_preserves_all_b_frames_including_the_short_final_segment() {
 
 #[test]
 fn native_fmp4_shared_audio_has_one_playlist_on_the_video_clock() {
-    check_native_shared_audio("fmp4");
+    check_native_shared_audio("fmp4", false);
 }
 
 #[test]
 fn native_mpegts_shared_audio_has_one_playlist_on_the_video_clock() {
-    check_native_shared_audio("mpegts");
+    check_native_shared_audio("mpegts", false);
 }
 
 #[test]
@@ -1354,9 +1377,22 @@ fn native_mpegts_switches_from_shared_audio_after_losing_the_master_playlist() {
     );
 }
 
-fn check_native_shared_audio(container: &str) {
+#[test]
+fn native_hls_stereo_and_surround_share_the_video_clock() {
+    for container in ["mpegts", "fmp4"] {
+        check_native_shared_audio(container, true);
+    }
+}
+
+fn check_native_shared_audio(container: &str, surround: bool) {
     let mut fixture = Fixture::new();
     fixture.1 = true;
+    fixture.2 = surround;
+    let layout = if surround {
+        ChannelLayout::_5POINT1_BACK
+    } else {
+        ChannelLayout::STEREO
+    };
     let fragmented = container == "fmp4";
     let open = |fixture: &Fixture| {
         fixture
@@ -1365,15 +1401,18 @@ fn check_native_shared_audio(container: &str) {
     };
     let mut output = open(&fixture);
 
-    assert_eq!(output.audio_streams.len(), 1);
-    write_frames(&mut output, 0..100, &mut 0);
+    assert_eq!(output.audio_streams.len(), 1 + usize::from(surround));
+    write_frames_with_layout(&mut output, 0..100, &mut 0, layout);
     output.finish().unwrap();
 
     let master_path = fixture.0.join("master.m3u8");
     let audio_name = "audio.m3u8";
     let master = fs::read_to_string(&master_path).unwrap();
 
-    assert_eq!(master.matches("#EXT-X-MEDIA:TYPE=AUDIO,").count(), 1);
+    assert_eq!(
+        master.matches("#EXT-X-MEDIA:TYPE=AUDIO,").count(),
+        1 + usize::from(surround)
+    );
     assert_eq!(master.matches("AUDIO=\"program-audio\"").count(), 3);
     assert_eq!(master.matches(",mp4a.40.2\"").count(), 3);
     assert!(master.contains(&format!("URI=\"{audio_name}\"")));
@@ -1445,6 +1484,13 @@ fn check_native_shared_audio(container: &str) {
     };
     let audio = inspect(audio_name, ffmpeg::media::Type::Audio);
 
+    if surround {
+        assert!(master.contains("CHANNELS=\"6\",LANGUAGE=\"de-DE\",URI=\"audio_51.m3u8\""));
+        assert!(master.contains("NAME=\"Stereo\",DEFAULT=YES,AUTOSELECT=YES"));
+        assert!(master.contains("NAME=\"Stereo (5.1)\",DEFAULT=NO,AUTOSELECT=NO"));
+        assert_eq!(inspect("audio_51.m3u8", ffmpeg::media::Type::Audio), audio);
+    }
+
     assert!(audio.len() >= 3);
     for name in ["high.m3u8", "mid.m3u8", "low.m3u8"] {
         let video = inspect(name, ffmpeg::media::Type::Video);
@@ -1465,7 +1511,10 @@ fn check_native_shared_audio(container: &str) {
         "mid.m3u8",
         "low.m3u8",
         "high_vtt.m3u8",
-    ] {
+    ]
+    .into_iter()
+    .chain(surround.then_some("audio_51.m3u8"))
+    {
         let finite_name = format!("finite-{name}");
         let manifest = fs::read_to_string(fixture.0.join(name)).unwrap();
         fs::write(
@@ -1483,7 +1532,7 @@ fn check_native_shared_audio(container: &str) {
             .streams()
             .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Audio)
             .count(),
-        1
+        1 + usize::from(surround)
     );
     assert_eq!(
         input
@@ -1509,7 +1558,7 @@ fn check_native_shared_audio(container: &str) {
     let before = fs::read_to_string(fixture.0.join(audio_name)).unwrap();
     let last = before.lines().last().unwrap();
     let mut output = open(&fixture);
-    write_frames(&mut output, 0..25, &mut 0);
+    write_frames_with_layout(&mut output, 0..25, &mut 0, layout);
     output.finish().unwrap();
     let resumed = fs::read_to_string(fixture.0.join(audio_name)).unwrap();
     assert!(resumed.lines().any(|line| line == last));
@@ -1523,6 +1572,10 @@ fn check_native_shared_audio(container: &str) {
     );
 
     fixture.1 = false;
+    fixture.2 = false;
+    if surround {
+        fs::remove_file(&master_path).unwrap();
+    }
     let mut output = open(&fixture);
     write_frames(&mut output, 0..25, &mut 0);
     output.finish().unwrap();
@@ -1532,6 +1585,7 @@ fn check_native_shared_audio(container: &str) {
             .contains("TYPE=AUDIO")
     );
     assert!(!fixture.0.join(audio_name).exists());
+    assert!(!fixture.0.join("audio_51.m3u8").exists());
     assert!(fixture.0.join(last).is_file());
 }
 

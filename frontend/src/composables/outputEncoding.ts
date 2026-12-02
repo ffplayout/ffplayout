@@ -1,7 +1,20 @@
-type EncodingOutput = PlayoutConfigExt['output']
+import type { Output, Recording } from '../types/playout_config'
+
+export function recordingForOutputs(recording: Recording, outputs: Pick<Output, 'id' | 'audio_mode'>[]): Recording {
+    const source = outputs.find((output) => output.id === recording.source_output_id)
+    if (
+        recording.source !== 'encode' &&
+        recording.surround_audio &&
+        source &&
+        (source.audio_mode ?? 'stereo') === 'stereo'
+    ) {
+        return { ...recording, surround_audio: false }
+    }
+    return recording
+}
 
 /** A derived HLS output publishes one rendition under its own playlist name. */
-export function outputVariantNames(output: EncodingOutput): string[] {
+export function outputVariantNames(output: Output): string[] {
     if (output.mode !== 'hls') return []
     return [
         output.hls_playlist_name,
@@ -10,13 +23,9 @@ export function outputVariantNames(output: EncodingOutput): string[] {
 }
 
 /** Resolve the owner without modifying draft settings; invalid chains aren't offered as sources. */
-export function encodingOwner(
-    candidate: EncodingOutput,
-    outputs: EncodingOutput[],
-    destination?: EncodingOutput,
-): EncodingOutput | undefined {
-    const visited = new Set<EncodingOutput>()
-    let current: EncodingOutput | undefined = candidate
+export function encodingOwner(candidate: Output, outputs: Output[], destination?: Output): Output | undefined {
+    const visited = new Set<Output>()
+    let current: Output | undefined = candidate
     while (current) {
         if (current === destination || visited.has(current) || current.mode === 'desktop') {
             return undefined

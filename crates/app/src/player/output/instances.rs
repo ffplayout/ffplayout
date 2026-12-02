@@ -134,6 +134,9 @@ pub(super) fn configure_destinations(
             };
         scoped.recording.enable = record_here;
         let mut settings = program.clone();
+        settings = settings
+            .with_audio_output_mode(output.program_audio_mode().engine())
+            .with_audio_track_settings(output.audio_track("stereo"), output.audio_track("5.1"));
         settings.delivery_enabled = deliver(output);
         settings.forward_listener = output.forward_listener_id;
         settings.forward_mode = output.forward_mode;
@@ -261,6 +264,7 @@ fn encoding_revision(
         "width": output.width, "height": output.height, "inherit_resolution": output.inherit_resolution,
         "fps": output.fps, "video_codec": output.video_codec, "video_options": output.video_options,
         "audio_codec": output.audio_codec, "audio_options": output.audio_options, "audio_bitrate": output.audio_bitrate,
+        "audio_mode": output.program_audio_mode(), "audio_tracks": output.audio_tracks,
         "hls": hls,
         "recording": config.recording,
     });

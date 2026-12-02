@@ -111,6 +111,7 @@ fn test_live_receiver(rx: mpsc::Receiver<LiveEvent>) -> LiveReceiver {
         channel_id: 0,
         fps: 25,
         sample_rate: 48_000,
+        audio_layout: Default::default(),
         loudness_control: LiveLoudnessControl::new(false, LiveLoudnessConfig::default()),
         active: false,
         connecting: false,

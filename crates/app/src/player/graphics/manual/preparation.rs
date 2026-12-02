@@ -10,9 +10,13 @@ use ff_graphics::{
 use serde_json::Value;
 use tokio::sync::OwnedSemaphorePermit;
 
-use crate::{player::controller::ChannelManager, utils::errors::ServiceError};
-
-use super::super::{microseconds, prepare_scene_budgeted};
+use crate::{
+    player::{
+        controller::ChannelManager,
+        graphics::{microseconds, prepare_scene_budgeted},
+    },
+    utils::errors::ServiceError,
+};
 
 pub(super) async fn prepare(
     manager: &ChannelManager,

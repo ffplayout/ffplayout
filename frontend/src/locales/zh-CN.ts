@@ -388,6 +388,13 @@ export default {
         finish: '请添加或清空未完成的选项。',
     },
     config: {
+        audioTrackTitle: '音轨标题',
+        audioTrackLanguage: '音轨语言',
+        audioChannelMap: '声道映射',
+        audioChannelMapHelp: '自定义映射会静音未分配的声道。全部未分配时使用标准混音。',
+        audioChannelUnmapped: '未分配',
+        audioChannelMapReset: '使用标准混音',
+        audioMode: '音轨',
         stopThresholdLabel: '停止阈值',
         mailSubject: '主题',
         mailRecipient: '收件人',
@@ -711,6 +718,8 @@ export default {
         timezone: '时区',
     },
     audio: {
+        programLayout: '节目音频声道布局',
+        programLayoutConfirm: '如果频道正在运行，它将重新启动以应用节目音频声道布局。',
         title: '音频',
         metersLabel: '节目输出音频表',
         volumeMeter: '音量表',

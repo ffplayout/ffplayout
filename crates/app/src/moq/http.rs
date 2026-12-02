@@ -193,6 +193,7 @@ mod tests {
     use super::*;
     use crate::{
         api::file_access::FileAccessState,
+        moq::access::allowed,
         player::controller::ChannelController,
         sse::{SseAuthState, broadcast::Broadcaster},
         utils::system::SystemStat,
@@ -225,7 +226,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(!super::super::access::allowed(&pool, 1, None).await);
+        assert!(!allowed(&pool, 1, None).await);
         for uri in ["/moq/config?channel=1", "/moq/config?channel=999"] {
             let response = app
                 .clone()
@@ -249,8 +250,8 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(super::super::access::allowed(&pool, 1, None).await);
-        assert!(!super::super::access::allowed(&pool, 999, None).await);
+        assert!(allowed(&pool, 1, None).await);
+        assert!(!allowed(&pool, 999, None).await);
         let response = app
             .oneshot(
                 Request::builder()
@@ -268,7 +269,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(!super::super::access::allowed(&pool, 1, None).await);
+        assert!(!allowed(&pool, 1, None).await);
         drop(manager);
     }
 }

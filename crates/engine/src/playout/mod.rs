@@ -20,7 +20,10 @@ use crate::{
     output::FrameOutput,
     utils::{
         config::{OutputConfig, TextOverlayState},
-        ffmpeg::{make_video_frame_writable, reference_video_frame, trim_audio_start},
+        ffmpeg::{
+            make_video_frame_writable, mark_stereo_source, reference_video_frame, silent_audio,
+            trim_audio_start,
+        },
         helper::{even, is_live_input, open_playback_input},
     },
 };
@@ -1291,7 +1294,13 @@ fn receive_audio_frames<O: FrameOutput>(
                     .recovery_padding
                     .min(limit.saturating_sub(timeline.audio_pts))
             });
-            write_silence(converted.rate(), timeline, output, padding)?;
+            write_silence(
+                converted.rate(),
+                converted.channel_layout(),
+                timeline,
+                output,
+                padding,
+            )?;
             audio.recovery_padding -= padding;
 
             if limit_pts.is_some_and(|limit| timeline.audio_pts >= limit) {
@@ -1448,14 +1457,22 @@ fn flush_audio_resampler<O: FrameOutput>(
             return Ok(());
         }
 
+        let target = *audio.resampler.output();
         let mut converted = frame::Audio::new(
-            Sample::F32(format::sample::Type::Planar),
+            target.format,
             output.audio_frame_size().max(1),
-            ChannelLayout::STEREO,
+            target.channel_layout,
         );
+        converted.set_rate(target.rate);
+
         let delay = benchmark::measure(Stage::AudioProcess, || {
             audio.resampler.flush(&mut converted)
         })?;
+        if audio.input_channel_layout == ChannelLayout::STEREO
+            && target.channel_layout == ChannelLayout::_5POINT1_BACK
+        {
+            mark_stereo_source(&mut converted);
+        }
         let samples = retain_audio_tail(
             audio,
             &mut converted,
@@ -2116,7 +2133,13 @@ impl ExternalAudioInput {
             let silence_samples = target_audio_pts.saturating_sub(timeline.audio_pts);
 
             if silence_samples > 0 {
-                write_silence(cfg.sample_rate, timeline, output, silence_samples)?;
+                write_silence(
+                    cfg.sample_rate,
+                    cfg.program_audio_layout.ffmpeg(),
+                    timeline,
+                    output,
+                    silence_samples,
+                )?;
                 *decoded_samples += silence_samples;
             }
         }
@@ -2252,9 +2275,14 @@ impl AudioDecoder {
         }
 
         let buffered = self.resampler.delay().map_or(0, |delay| delay.output);
-        let converted = benchmark::measure(Stage::AudioProcess, || {
+        let mut converted = benchmark::measure(Stage::AudioProcess, || {
             resample_audio_frame(&mut self.resampler, raw)
         })?;
+        if raw.channel_layout() == ChannelLayout::STEREO
+            && converted.channel_layout() == ChannelLayout::_5POINT1_BACK
+        {
+            mark_stereo_source(&mut converted);
+        }
         let time_base = Rational(1, converted.rate() as i32);
         let pts = raw.timestamp().or_else(|| raw.pts()).map(|pts| {
             pts.rescale(self.input_time_base, time_base)
@@ -2308,14 +2336,8 @@ impl AudioDecoder {
         };
         decoder.set_packet_time_base(input_time_base);
         let channel_layout = audio_channel_layout(&decoder);
-        let resampler = resampling::Context::get(
-            decoder.format(),
-            channel_layout,
-            decoder.rate(),
-            Sample::F32(format::sample::Type::Planar),
-            ChannelLayout::STEREO,
-            cfg.sample_rate,
-        )?;
+        let resampler =
+            program_audio_resampler(decoder.format(), channel_layout, decoder.rate(), cfg)?;
         Ok(Self {
             audio_frame_callback: cfg.audio_frame_callback.clone(),
             decoder,
@@ -2345,6 +2367,24 @@ impl AudioDecoder {
             trim_start_us: timestamps_reliable.then_some(trim_start_us).flatten(),
         })
     }
+}
+
+fn program_audio_resampler(
+    input_format: Sample,
+    input_layout: ChannelLayout,
+    input_rate: u32,
+    cfg: &OutputConfig,
+) -> Result<resampling::Context> {
+    // FFmpeg maps named speakers, including side-to-rear surround when the
+    // program uses the AAC-compatible 5.1 layout with rear speakers.
+    Ok(resampling::Context::get(
+        input_format,
+        input_layout,
+        input_rate,
+        Sample::F32(format::sample::Type::Planar),
+        cfg.program_audio_layout.ffmpeg(),
+        cfg.sample_rate,
+    )?)
 }
 
 fn audio_channel_layout(decoder: &codec::decoder::Audio) -> ChannelLayout {
@@ -2394,7 +2434,13 @@ pub(crate) fn write_fallback<O: FrameOutput>(
         } else {
             let remaining = (audio_end - timeline.audio_pts) as usize;
             let samples = remaining.min(output.audio_frame_size().max(1));
-            write_silence_frame(cfg.sample_rate, timeline, output, samples)?;
+            write_silence_frame(
+                cfg.sample_rate,
+                cfg.program_audio_layout.ffmpeg(),
+                timeline,
+                output,
+                samples,
+            )?;
         }
     }
 
@@ -2430,7 +2476,13 @@ fn synchronize_timeline<O: FrameOutput>(
             audio_samples as f64 / f64::from(cfg.sample_rate)
         );
     }
-    write_silence(cfg.sample_rate, timeline, output, audio_samples)
+    write_silence(
+        cfg.sample_rate,
+        cfg.program_audio_layout.ffmpeg(),
+        timeline,
+        output,
+        audio_samples,
+    )
 }
 
 /// Keep audio packets interleaved with video for video-only inputs. Deferring
@@ -2450,7 +2502,13 @@ fn synchronize_silence_to_video<O: FrameOutput>(
     let samples = target_audio_pts.saturating_sub(timeline.audio_pts);
 
     if samples > 0 {
-        write_silence(cfg.sample_rate, timeline, output, samples)?;
+        write_silence(
+            cfg.sample_rate,
+            cfg.program_audio_layout.ffmpeg(),
+            timeline,
+            output,
+            samples,
+        )?;
     }
     check_playback_control(playback_control)
 }
@@ -2745,21 +2803,13 @@ fn copy_video_frame(
 
 fn write_silence_frame<O: FrameOutput>(
     sample_rate: u32,
+    layout: ChannelLayout,
     timeline: &mut Timeline,
     output: &mut O,
     samples: usize,
 ) -> Result<()> {
-    let mut frame = frame::Audio::new(
-        Sample::F32(format::sample::Type::Planar),
-        samples,
-        ChannelLayout::STEREO,
-    );
-    frame.set_rate(sample_rate);
-    frame.set_pts(Some(timeline.audio_pts));
+    let frame = silent_audio(sample_rate, layout, samples, timeline.audio_pts);
 
-    for plane in 0..frame.planes() {
-        frame.plane_mut::<f32>(plane).fill(0.0);
-    }
     output.set_frame_timeline(timeline);
     output.encode_audio(&frame)?;
     timeline.audio_pts += samples as i64;
@@ -2769,11 +2819,12 @@ fn write_silence_frame<O: FrameOutput>(
 
 fn write_silence<O: FrameOutput>(
     sample_rate: u32,
+    layout: ChannelLayout,
     timeline: &mut Timeline,
     output: &mut O,
     mut samples: i64,
 ) -> Result<()> {
-    if samples > 0 && output.pad_audio(samples)? {
+    if samples > 0 && layout == ChannelLayout::STEREO && output.pad_audio(samples)? {
         timeline.audio_pts += samples;
 
         return Ok(());
@@ -2783,7 +2834,7 @@ fn write_silence<O: FrameOutput>(
 
     while samples > 0 {
         let current_samples = samples.min(frame_samples as i64) as usize;
-        write_silence_frame(sample_rate, timeline, output, current_samples)?;
+        write_silence_frame(sample_rate, layout, timeline, output, current_samples)?;
         samples -= current_samples as i64;
     }
 
@@ -2804,7 +2855,7 @@ mod tests {
     use ffmpeg_next::{Rescale, codec, frame, media, util::format::pixel::Pixel};
 
     use crate::{
-        AudioFrameCallback,
+        AudioFrameCallback, ProgramAudioLayout,
         output::FrameOutput,
         utils::{config::OutputConfig, helper::open_media_input},
     };
@@ -2876,10 +2927,135 @@ mod tests {
         audio_samples: usize,
         audio_frame_samples: Vec<usize>,
         audio_pts: Vec<i64>,
+        stereo_source_samples: usize,
+        expected_audio_layout: Option<ffmpeg_next::ChannelLayout>,
         audio_waveform: Option<Vec<f32>>,
         events: Vec<&'static str>,
         reset_on_skip: bool,
         skip_target: Option<(i64, i64)>,
+    }
+
+    #[test]
+    fn surround_program_maps_sources_to_the_correct_speakers() {
+        use ffmpeg_next::{
+            ChannelLayout,
+            format::sample::{Sample, Type},
+        };
+
+        let mut cfg = OutputConfig::new(64, 36, 25, 48_000);
+        cfg.program_audio_layout = ProgramAudioLayout::Surround51;
+        let sample_format = Sample::F32(Type::Planar);
+
+        for (layout, samples, expected) in [
+            (
+                ChannelLayout::MONO,
+                &[0.3][..],
+                [0.0, 0.0, 0.3, 0.0, 0.0, 0.0],
+            ),
+            (
+                ChannelLayout::STEREO,
+                &[0.1, 0.2][..],
+                [0.1, 0.2, 0.0, 0.0, 0.0, 0.0],
+            ),
+            (
+                ChannelLayout::_5POINT1,
+                &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6][..],
+                [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+            ),
+        ] {
+            let mut input = frame::Audio::new(sample_format, 1_024, layout);
+
+            input.set_rate(48_000);
+
+            for (index, value) in samples.iter().enumerate() {
+                input.plane_mut::<f32>(index).fill(*value);
+            }
+
+            let mut resampler =
+                super::program_audio_resampler(sample_format, layout, 48_000, &cfg).unwrap();
+            let output = resample_audio_frame(&mut resampler, &input).unwrap();
+
+            assert_eq!(output.channel_layout(), ChannelLayout::_5POINT1_BACK);
+            assert_eq!(output.samples(), 1_024);
+
+            for (index, value) in expected.into_iter().enumerate() {
+                assert_eq!(
+                    output.plane::<f32>(index)[0],
+                    value,
+                    "incorrect sample for {layout:?} on channel {index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clip_and_fallback_stay_synchronized_in_each_program_audio_layout() {
+        for layout in [
+            ProgramAudioLayout::Mono,
+            ProgramAudioLayout::Stereo,
+            ProgramAudioLayout::Surround51,
+        ] {
+            let mut cfg = OutputConfig::new(64, 36, 25, 48_000);
+            cfg.program_audio_layout = layout;
+            let mut timeline = Timeline::new();
+            let control = PlaybackControl::default();
+            let mut output = RecordingOutput {
+                expected_audio_layout: Some(layout.ffmpeg()),
+                ..Default::default()
+            };
+
+            play_clip(
+                &media_mix_asset("av_sync.mp4"),
+                &cfg,
+                &mut timeline,
+                &mut output,
+                None,
+                Some(0.4),
+                None,
+                LogoFade::default(),
+                &control,
+            )
+            .unwrap();
+
+            assert_eq!(timeline.video_pts, 10);
+            assert_eq!(timeline.audio_pts, 19_200);
+            assert_eq!(output.audio_samples, 19_200);
+            let stereo_source_samples = output.stereo_source_samples;
+            assert_eq!(
+                stereo_source_samples > 0,
+                layout == ProgramAudioLayout::Surround51
+            );
+
+            let start = timeline;
+
+            super::write_fallback(
+                "missing.ts",
+                &cfg,
+                &mut timeline,
+                &mut output,
+                start,
+                0.4,
+                &control,
+            )
+            .unwrap();
+
+            assert_eq!(timeline.video_pts, 20);
+            assert_eq!(timeline.audio_pts, 38_400);
+            assert_eq!(output.audio_samples, 38_400);
+            assert_eq!(output.stereo_source_samples, stereo_source_samples);
+            assert_eq!(
+                output.audio_pts,
+                output
+                    .audio_frame_samples
+                    .iter()
+                    .scan(0, |pts, samples| {
+                        let current = *pts;
+                        *pts += *samples as i64;
+                        Some(current)
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
     }
 
     #[test]
@@ -2946,6 +3122,13 @@ mod tests {
         }
 
         fn encode_audio(&mut self, frame: &frame::Audio) -> Result<()> {
+            if let Some(expected) = self.expected_audio_layout {
+                assert_eq!(frame.channel_layout(), expected);
+            }
+
+            crate::utils::ffmpeg::for_stereo_source_range(frame, |range| {
+                self.stereo_source_samples += range.len();
+            });
             self.audio_samples += frame.samples();
             self.audio_frame_samples.push(frame.samples());
             self.audio_pts.push(frame.pts().unwrap_or_default());

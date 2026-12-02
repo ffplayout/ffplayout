@@ -1,13 +1,18 @@
-use anyhow::{Context, Result};
+use std::{collections::VecDeque, ops::Range};
+
+use anyhow::{Context, Result, ensure};
 use ffmpeg_next::{
-    Packet, Rational, codec, frame, software::resampling, util::channel_layout::ChannelLayout,
+    Packet, Rational, codec, ffi, frame, software::resampling, util::channel_layout::ChannelLayout,
 };
 
 use crate::{
-    HlsVariant, OutputConfig,
+    HlsVariant, OutputConfig, ProgramAudioLayout,
     utils::{
         config::{audio_encoder_context, engine_audio_sample_format},
-        ffmpeg::{reference_audio_frame, reference_packet},
+        ffmpeg::{
+            for_stereo_source_range, is_entirely_stereo_source, mark_stereo_source_ranges,
+            reference_audio_frame, reference_packet, silent_audio,
+        },
     },
 };
 
@@ -15,17 +20,90 @@ pub(in crate::output) struct AudioOutputStream {
     pub(in crate::output) stream_indices: Vec<usize>,
     pub(in crate::output) encoder: codec::encoder::audio::Encoder,
     pub(in crate::output) resampler: Option<resampling::Context>,
+    stereo_downmix: Option<resampling::Context>,
+    upmix: bool,
+    reframe: Option<Box<AudioFrameBuffer>>,
+    routing: Option<ChannelRouting>,
+}
+
+struct ChannelRouting {
+    output: ProgramAudioLayout,
+    sources: [Option<usize>; 6],
+}
+
+impl ChannelRouting {
+    fn apply(&self, source: &frame::Audio) -> frame::Audio {
+        let mut output = silent_audio(source.rate(), self.output.ffmpeg(), source.samples(), 0);
+        output.set_pts(source.pts());
+
+        for (destination, &input) in self.sources.iter().enumerate() {
+            if let Some(input) = input {
+                output
+                    .plane_mut::<f32>(destination)
+                    .copy_from_slice(source.plane::<f32>(input));
+            }
+        }
+
+        output
+    }
 }
 
 impl AudioOutputStream {
     pub(in crate::output) fn submit(&mut self, frame: &frame::Audio) -> Result<()> {
+        let mut adapted = None;
+
+        if let Some(routing) = &self.routing {
+            adapted = Some(routing.apply(frame));
+        } else if let Some(downmix) = &mut self.stereo_downmix {
+            adapted = Some(stereo_from_program(frame, downmix)?);
+        } else if self.upmix {
+            adapted = upmix_stereo_ranges(frame)?;
+        }
+
+        let frame = adapted.as_ref().unwrap_or(frame);
+
         if let Some(resampler) = &mut self.resampler {
             let mut converted = frame::Audio::empty();
-            resampler.run(frame, &mut converted)?;
+            resampler
+                .run(frame, &mut converted)
+                .context("converting audio for the encoder")?;
             converted.set_pts(frame.pts());
             self.encoder.send_frame(&converted)?;
         } else {
             self.encoder.send_frame(frame)?;
+        }
+
+        Ok(())
+    }
+
+    pub(in crate::output) fn use_frame_size(streams: &mut [Self], sample_rate: u32) {
+        let Some((primary, others)) = streams.split_first_mut() else {
+            return;
+        };
+        let primary_size = primary.encoder.frame_size();
+
+        for stream in others {
+            let size = stream.encoder.frame_size();
+
+            if size > 0 && size != primary_size {
+                stream.reframe = Some(Box::new(AudioFrameBuffer::new(sample_rate, size as usize)));
+            }
+        }
+    }
+
+    pub(in crate::output) fn submit_and_drain(
+        &mut self,
+        frame: &frame::Audio,
+        mut emit: impl FnMut(Packet, usize, Rational) -> Result<()>,
+    ) -> Result<()> {
+        if let Some(buffer) = &mut self.reframe {
+            for frame in buffer.push(frame)? {
+                self.submit(&frame)?;
+                self.drain(&mut emit)?;
+            }
+        } else {
+            self.submit(frame)?;
+            self.drain(&mut emit)?;
         }
 
         Ok(())
@@ -56,6 +134,13 @@ impl AudioOutputStream {
         &mut self,
         mut emit: impl FnMut(Packet, usize, Rational) -> Result<()>,
     ) -> Result<()> {
+        if let Some(buffer) = &mut self.reframe {
+            for frame in buffer.finish()? {
+                self.submit(&frame)?;
+                self.drain(&mut emit)?;
+            }
+        }
+
         loop {
             let Some(resampler) = &mut self.resampler else {
                 return Ok(());
@@ -81,38 +166,203 @@ impl AudioOutputStream {
     }
 }
 
+fn stereo_from_program(
+    source: &frame::Audio,
+    downmix: &mut resampling::Context,
+) -> Result<frame::Audio> {
+    if is_entirely_stereo_source(source) {
+        return reference_audio_planes(source, ChannelLayout::STEREO, [(source, 0), (source, 1)]);
+    }
+
+    let mut stereo = frame::Audio::empty();
+
+    downmix.run(source, &mut stereo).with_context(|| {
+        format!(
+            "downmixing {:?} at {} Hz",
+            source.channel_layout(),
+            source.rate()
+        )
+    })?;
+    stereo.set_pts(source.pts());
+
+    for_stereo_source_range(source, |range| {
+        for channel in 0..2 {
+            stereo.plane_mut::<f32>(channel)[range.clone()]
+                .copy_from_slice(&source.plane::<f32>(channel)[range.clone()]);
+        }
+    });
+
+    Ok(stereo)
+}
+
+fn upmix_stereo_ranges(source: &frame::Audio) -> Result<Option<frame::Audio>> {
+    let mut mixed = None;
+    for_stereo_source_range(source, |range| {
+        let left = source.plane::<f32>(0);
+        let right = source.plane::<f32>(1);
+        let mixed = mixed.get_or_insert_with(|| {
+            let mut frame =
+                frame::Audio::new(source.format(), source.samples(), ChannelLayout::SURROUND);
+
+            if range != (0..source.samples()) {
+                for (plane, channel) in [2, 4, 5].into_iter().enumerate() {
+                    frame
+                        .plane_mut::<f32>(plane)
+                        .copy_from_slice(source.plane::<f32>(channel));
+                }
+            }
+
+            frame
+        });
+
+        // Front L/R and LFE stay untouched. Keep native surround outside the
+        // stereo-derived ranges, including when a frame straddles a clip boundary.
+        for (plane, (left_gain, right_gain)) in [(0.25, 0.25), (0.25, -0.25), (-0.25, 0.25)]
+            .into_iter()
+            .enumerate()
+        {
+            let output = &mut mixed.plane_mut::<f32>(plane)[range.clone()];
+            for ((output, left), right) in output
+                .iter_mut()
+                .zip(&left[range.clone()])
+                .zip(&right[range.clone()])
+            {
+                *output = left * left_gain + right * right_gain;
+            }
+        }
+    });
+    let Some(mixed) = mixed else {
+        return Ok(None);
+    };
+
+    reference_audio_planes(
+        source,
+        ChannelLayout::_5POINT1_BACK,
+        [
+            (source, 0),
+            (source, 1),
+            (&mixed, 0),
+            (source, 3),
+            (&mixed, 1),
+            (&mixed, 2),
+        ],
+    )
+    .map(Some)
+}
+
+/// Assemble a read-only planar frame from existing reference-counted buffers.
+fn reference_audio_planes<const N: usize>(
+    source: &frame::Audio,
+    layout: ChannelLayout,
+    planes: [(&frame::Audio, usize); N],
+) -> Result<frame::Audio> {
+    let mut output = frame::Audio::empty();
+    output.set_channel_layout(layout);
+    output.set_format(source.format());
+    output.set_samples(source.samples());
+    output.set_rate(source.rate());
+    output.set_pts(source.pts());
+
+    // SAFETY: all inputs are live, planar FFmpeg frames with at most six channels.
+    // The new AVFrame owns the references as soon as they are assigned. Its
+    // extended_data points at its inline data array, which holds all these planes.
+    unsafe {
+        let frame = &mut *output.as_mut_ptr();
+        frame.linesize[0] = i32::MAX;
+        for (destination, (input, channel)) in planes.into_iter().enumerate() {
+            let input = input.as_ptr();
+            let buffer = ffi::av_frame_get_plane_buffer(input.cast_mut(), channel as i32);
+            ensure!(
+                !buffer.is_null(),
+                "audio plane has no reference-counted buffer"
+            );
+            let reference = ffi::av_buffer_ref(buffer);
+            ensure!(!reference.is_null(), "could not reference audio plane");
+            frame.buf[destination] = reference;
+            frame.data[destination] = *(*input).extended_data.add(channel);
+            frame.linesize[0] = frame.linesize[0].min((*input).linesize[0]);
+        }
+    }
+
+    Ok(output)
+}
+
 pub(in crate::output) fn open_audio_encoder(
     stream_index: usize,
     cfg: &OutputConfig,
     global_header: bool,
     variant: Option<&HlsVariant>,
+    layout: ProgramAudioLayout,
 ) -> Result<AudioOutputStream> {
-    let audio_codec = if cfg.audio_codec.trim().is_empty() {
+    let settings = cfg.audio_track(layout);
+    let codec_name = settings.codec.as_deref().unwrap_or(&cfg.audio_codec).trim();
+    let audio_codec = if codec_name.is_empty() {
         codec::encoder::find(codec::Id::AAC)
     } else {
-        codec::encoder::find_by_name(cfg.audio_codec.trim())
+        codec::encoder::find_by_name(codec_name)
     }
-    .with_context(|| format!("audio encoder {:?} not found", cfg.audio_codec))?;
+    .with_context(|| format!("audio encoder {codec_name:?} not found"))?;
+    let output_layout = layout.ffmpeg();
     let audio_ctx = audio_encoder_context(
         audio_codec,
-        &cfg.audio_options,
+        settings.encoder_options_for(&cfg.audio_codec, &cfg.audio_options),
         cfg.sample_rate,
-        variant.map_or(cfg.audio_bitrate, |variant| variant.audio_bitrate),
+        settings
+            .bitrate
+            .unwrap_or_else(|| variant.map_or(cfg.audio_bitrate, |variant| variant.audio_bitrate)),
         cfg.audio_time_base,
+        output_layout,
         global_header,
     )
     .map_err(anyhow::Error::msg)?;
     let input_sample_format = engine_audio_sample_format();
-    let encoder_sample_format = audio_ctx.format();
-    let audio_encoder = audio_ctx.open_as(audio_codec)?;
-    let resampler = (encoder_sample_format != input_sample_format)
+    let program_layout = cfg.program_audio_layout.ffmpeg();
+    settings
+        .validate_channel_map(cfg.program_audio_layout, layout)
+        .map_err(anyhow::Error::msg)?;
+    let routing = (!settings.channel_map.is_empty()).then(|| ChannelRouting {
+        output: layout,
+        sources: std::array::from_fn(|index| {
+            let destination = layout.channel_names().get(index)?;
+            let source = settings.channel_map.get(*destination)?;
+
+            cfg.program_audio_layout
+                .channel_names()
+                .iter()
+                .position(|name| *name == source)
+        }),
+    });
+    let stereo_downmix = (routing.is_none()
+        && program_layout == ChannelLayout::_5POINT1_BACK
+        && output_layout == ChannelLayout::STEREO)
         .then(|| {
             resampling::Context::get(
                 input_sample_format,
+                program_layout,
+                cfg.sample_rate,
+                input_sample_format,
                 ChannelLayout::STEREO,
                 cfg.sample_rate,
+            )
+        })
+        .transpose()?;
+    let input_layout = if routing.is_some() {
+        output_layout
+    } else if stereo_downmix.is_some() {
+        ChannelLayout::STEREO
+    } else {
+        program_layout
+    };
+    let encoder_sample_format = audio_ctx.format();
+    let audio_encoder = audio_ctx.open_as(audio_codec)?;
+    let resampler = (encoder_sample_format != input_sample_format || input_layout != output_layout)
+        .then(|| {
+            resampling::Context::get(
+                input_sample_format,
+                input_layout,
+                cfg.sample_rate,
                 encoder_sample_format,
-                ChannelLayout::STEREO,
+                output_layout,
                 cfg.sample_rate,
             )
         })
@@ -121,14 +371,21 @@ pub(in crate::output) fn open_audio_encoder(
     Ok(AudioOutputStream {
         stream_indices: vec![stream_index],
         encoder: audio_encoder,
+        reframe: None,
+        routing,
         resampler,
+        stereo_downmix,
+        upmix: program_layout == ChannelLayout::_5POINT1_BACK
+            && output_layout == ChannelLayout::_5POINT1_BACK,
     })
 }
 
-/// Converts processed stereo buffers into codec-sized frames. The same framing
+/// Converts processed planar audio into codec-sized frames. The same framing
 /// and timestamp-discontinuity policy applies to every encoding profile.
 pub(in crate::output) struct AudioFrameBuffer {
-    pub(in crate::output) samples: [std::collections::VecDeque<f32>; 2],
+    pub(in crate::output) samples: Vec<VecDeque<f32>>,
+    channel_mask: Option<u64>,
+    stereo_sources: VecDeque<Range<usize>>,
     pts: Option<i64>,
     rate: u32,
     size: usize,
@@ -156,7 +413,9 @@ impl IntoIterator for AudioFrames {
 impl AudioFrameBuffer {
     pub(in crate::output) fn new(rate: u32, size: usize) -> Self {
         Self {
-            samples: Default::default(),
+            samples: Vec::new(),
+            channel_mask: None,
+            stereo_sources: VecDeque::new(),
             pts: None,
             rate,
             size,
@@ -164,6 +423,40 @@ impl AudioFrameBuffer {
     }
 
     pub(in crate::output) fn push(&mut self, frame: &frame::Audio) -> Result<AudioFrames> {
+        self.push_with_finiteness(frame, false)
+    }
+
+    pub(in crate::output) fn push_with_finiteness(
+        &mut self,
+        frame: &frame::Audio,
+        known_finite: bool,
+    ) -> Result<AudioFrames> {
+        if frame.samples() == 0 {
+            return Ok(AudioFrames::Buffered(Vec::new()));
+        }
+
+        let layout = frame.channel_layout();
+        let channels = layout.channels() as usize;
+
+        ensure!(
+            frame.format() == engine_audio_sample_format()
+                && layout.0.order == ffi::AVChannelOrder::AV_CHANNEL_ORDER_NATIVE
+                && channels > 0
+                && frame.planes() == channels,
+            "audio frame buffer requires planar float audio with a valid channel layout"
+        );
+        let channel_mask = layout.bits();
+
+        if let Some(expected) = self.channel_mask {
+            ensure!(
+                channel_mask == expected && channels == self.samples.len(),
+                "audio frame buffer channel layout changed"
+            );
+        } else {
+            self.channel_mask = Some(channel_mask);
+            self.samples.resize_with(channels, Default::default);
+        }
+
         let mut frames = Vec::new();
 
         if !self.samples[0].is_empty()
@@ -185,12 +478,13 @@ impl AudioFrameBuffer {
             && self.samples[0].is_empty()
             && frame.samples() == self.size
             && frame.rate() == self.rate
-            && (0..2).all(|channel| {
-                frame
-                    .plane::<f32>(channel)
-                    .iter()
-                    .all(|sample| sample.is_finite())
-            })
+            && (known_finite
+                || (0..channels).all(|channel| {
+                    frame
+                        .plane::<f32>(channel)
+                        .iter()
+                        .all(|sample| sample.is_finite())
+                }))
         {
             let referenced = reference_audio_frame(frame)?;
             self.pts = frame.pts().map(|pts| pts + self.size as i64);
@@ -203,13 +497,33 @@ impl AudioFrameBuffer {
             };
         }
 
+        if layout == ChannelLayout::_5POINT1_BACK {
+            let offset = self.samples[0].len();
+
+            for_stereo_source_range(frame, |range| {
+                let range = offset + range.start..offset + range.end;
+
+                if let Some(last) = self.stereo_sources.back_mut()
+                    && last.end == range.start
+                {
+                    last.end = range.end;
+                } else {
+                    self.stereo_sources.push_back(range);
+                }
+            });
+        }
+
         for (channel, samples) in self.samples.iter_mut().enumerate() {
-            samples.extend(
-                frame
-                    .plane::<f32>(channel)
-                    .iter()
-                    .map(|sample| if sample.is_finite() { *sample } else { 0.0 }),
-            );
+            let plane = frame.plane::<f32>(channel);
+            if known_finite {
+                samples.extend(plane.iter().copied());
+            } else {
+                samples.extend(
+                    plane
+                        .iter()
+                        .map(|sample| if sample.is_finite() { *sample } else { 0.0 }),
+                );
+            }
         }
         self.drain_into(&mut frames)?;
 
@@ -225,7 +539,7 @@ impl AudioFrameBuffer {
     }
 
     fn finish_into(&mut self, frames: &mut Vec<frame::Audio>) -> Result<()> {
-        if self.samples[0].is_empty() {
+        if self.samples.first().is_none_or(VecDeque::is_empty) {
             return Ok(());
         }
 
@@ -254,12 +568,40 @@ impl AudioFrameBuffer {
             .all(|samples| samples.len() >= self.size)
         {
             let mut frame = frame::Audio::new(
-                ffmpeg_next::format::Sample::F32(ffmpeg_next::format::sample::Type::Planar),
+                engine_audio_sample_format(),
                 self.size,
-                ChannelLayout::STEREO,
+                ChannelLayout(ffi::AVChannelLayout {
+                    order: ffi::AVChannelOrder::AV_CHANNEL_ORDER_NATIVE,
+                    nb_channels: self.samples.len() as i32,
+                    u: ffi::AVChannelLayout__bindgen_ty_1 {
+                        mask: self
+                            .channel_mask
+                            .context("audio frame buffer has no channel layout")?,
+                    },
+                    opaque: std::ptr::null_mut(),
+                }),
             );
             frame.set_rate(self.rate);
             frame.set_pts(self.pts);
+            mark_stereo_source_ranges(
+                &mut frame,
+                self.stereo_sources
+                    .iter()
+                    .take_while(|range| range.start < self.size)
+                    .map(|range| range.start..range.end.min(self.size)),
+            );
+            while self
+                .stereo_sources
+                .front()
+                .is_some_and(|range| range.end <= self.size)
+            {
+                self.stereo_sources.pop_front();
+            }
+
+            for range in &mut self.stereo_sources {
+                range.start = range.start.saturating_sub(self.size);
+                range.end -= self.size;
+            }
 
             for (channel, samples) in self.samples.iter_mut().enumerate() {
                 let plane = frame.plane_mut::<f32>(channel);
@@ -279,7 +621,26 @@ impl AudioFrameBuffer {
 
 #[cfg(test)]
 mod tests {
+    use crate::utils::ffmpeg::{mark_stereo_source, silent_audio, trim_audio_start};
+
     use super::*;
+
+    #[test]
+    fn custom_routing_copies_selected_speakers_and_preserves_the_clock() {
+        let mut source = silent_audio(48_000, ChannelLayout::_5POINT1_BACK, 3, 1440);
+        source.plane_mut::<f32>(2).copy_from_slice(&[0.1, 0.2, 0.3]);
+        let routing = ChannelRouting {
+            output: ProgramAudioLayout::Stereo,
+            sources: [Some(2), None, None, None, None, None],
+        };
+        let output = routing.apply(&source);
+
+        assert_eq!(output.pts(), Some(1440));
+        assert_eq!(output.rate(), 48_000);
+        assert_eq!(output.channel_layout(), ChannelLayout::STEREO);
+        assert_eq!(output.plane::<f32>(0), &[0.1, 0.2, 0.3]);
+        assert_eq!(output.plane::<f32>(1), &[0.0; 3]);
+    }
 
     fn audio(samples: &[f32], pts: i64) -> frame::Audio {
         let mut frame = frame::Audio::new(
@@ -313,6 +674,124 @@ mod tests {
             );
         }
         assert!(buffer.finish().unwrap().is_empty());
+    }
+
+    #[test]
+    fn upmix_keeps_the_stereo_mix_and_native_surround_at_a_partial_frame_boundary() {
+        let layout = ChannelLayout::_5POINT1_BACK;
+        let mut buffer = AudioFrameBuffer::new(48_000, 4);
+        let mut stereo = silent_audio(48_000, layout, 3, 100);
+        let mut native = silent_audio(48_000, layout, 2, 103);
+
+        stereo.plane_mut::<f32>(0).fill(0.5);
+        stereo.plane_mut::<f32>(1).fill(0.25);
+        mark_stereo_source(&mut stereo);
+        native.plane_mut::<f32>(2).fill(0.4);
+        native.plane_mut::<f32>(3).fill(0.1);
+        native.plane_mut::<f32>(4).fill(0.2);
+        native.plane_mut::<f32>(5).fill(0.3);
+
+        // Live overlap handling can trim a source frame before it reaches
+        // the interleaved encoder frame.
+        let stereo = trim_audio_start(&stereo, 1).unwrap();
+        assert!(buffer.push(&stereo).unwrap().into_iter().next().is_none());
+
+        let source = buffer.push(&native).unwrap().into_iter().next().unwrap();
+        let surround = upmix_stereo_ranges(&source).unwrap().unwrap();
+        let mut downmix = resampling::Context::get(
+            source.format(),
+            layout,
+            48_000,
+            source.format(),
+            ChannelLayout::STEREO,
+            48_000,
+        )
+        .unwrap();
+        let stereo = stereo_from_program(&source, &mut downmix).unwrap();
+
+        assert_eq!(source.pts(), Some(101));
+        assert_eq!(surround.pts(), source.pts());
+        for channel in [0, 1, 3] {
+            assert_eq!(
+                surround.plane::<f32>(channel).as_ptr(),
+                source.plane::<f32>(channel).as_ptr()
+            );
+        }
+        assert_eq!(stereo.pts(), source.pts());
+        assert_eq!(surround.plane::<f32>(0), &[0.5, 0.5, 0.0, 0.0]);
+        assert_eq!(surround.plane::<f32>(1), &[0.25, 0.25, 0.0, 0.0]);
+        assert_eq!(surround.plane::<f32>(2), &[0.1875, 0.1875, 0.4, 0.4]);
+        assert_eq!(surround.plane::<f32>(3), &[0.0, 0.0, 0.1, 0.1]);
+        assert_eq!(surround.plane::<f32>(4), &[0.0625, 0.0625, 0.2, 0.2]);
+        assert_eq!(surround.plane::<f32>(5), &[-0.0625, -0.0625, 0.3, 0.3]);
+        assert_eq!(&stereo.plane::<f32>(0)[..2], &[0.5, 0.5]);
+        assert_eq!(&stereo.plane::<f32>(1)[..2], &[0.25, 0.25]);
+        assert!(stereo.plane::<f32>(0)[2] > 0.0);
+        assert!(stereo.plane::<f32>(1)[2] > 0.0);
+        assert_eq!(&source.plane::<f32>(2)[..2], &[0.0, 0.0]);
+    }
+
+    #[test]
+    fn wholly_stereo_audio_references_front_planes_without_downmixing() {
+        let layout = ChannelLayout::_5POINT1_BACK;
+        let mut source = silent_audio(48_000, layout, 4, 17);
+        source.plane_mut::<f32>(0).fill(0.5);
+        mark_stereo_source(&mut source);
+        let mut downmix = resampling::Context::get(
+            source.format(),
+            layout,
+            48_000,
+            source.format(),
+            ChannelLayout::STEREO,
+            48_000,
+        )
+        .unwrap();
+        let stereo = stereo_from_program(&source, &mut downmix).unwrap();
+
+        assert_eq!(stereo.channel_layout(), ChannelLayout::STEREO);
+        assert_eq!(stereo.pts(), Some(17));
+        for channel in 0..2 {
+            assert_eq!(
+                stereo.plane::<f32>(channel).as_ptr(),
+                source.plane::<f32>(channel).as_ptr()
+            );
+        }
+        drop(source);
+        assert_eq!(stereo.plane::<f32>(0), &[0.5; 4]);
+    }
+
+    #[test]
+    fn buffers_mono_and_surround_without_reordering_channels() {
+        for layout in [ChannelLayout::MONO, ChannelLayout::_5POINT1] {
+            let mut buffer = AudioFrameBuffer::new(48_000, 4);
+
+            for pts in [240, 242] {
+                let mut frame = frame::Audio::new(engine_audio_sample_format(), 2, layout);
+
+                frame.set_rate(48_000);
+                frame.set_pts(Some(pts));
+                for channel in 0..layout.channels() as usize {
+                    frame.plane_mut::<f32>(channel).fill(channel as f32 + 1.0);
+                }
+
+                let frames: Vec<_> = buffer.push(&frame).unwrap().into_iter().collect();
+
+                if pts == 240 {
+                    assert!(frames.is_empty());
+                    continue;
+                }
+
+                assert_eq!(frames.len(), 1);
+                assert_eq!(frames[0].pts(), Some(240));
+                assert_eq!(frames[0].channel_layout(), layout);
+
+                for channel in 0..layout.channels() as usize {
+                    assert_eq!(frames[0].plane::<f32>(channel), &[channel as f32 + 1.0; 4]);
+                }
+            }
+
+            assert!(buffer.finish().unwrap().is_empty());
+        }
     }
 
     #[test]

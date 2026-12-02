@@ -2527,7 +2527,7 @@ mod tests {
 
     #[test]
     fn an_idle_desktop_branch_can_activate_its_first_encoded_destination() {
-        use super::super::parallel::{OutputDestination, OutputTarget};
+        use crate::output::parallel::{OutputDestination, OutputTarget};
         use ffmpeg_next::{
             ChannelLayout,
             format::{Pixel, Sample, sample::Type},

@@ -21,6 +21,7 @@ use log::{debug, error, info, warn};
 
 use crate::{
     LiveIngestControl, LiveListenerFailure, LiveListenerHealth, LiveListenerPhase, PlaybackControl,
+    ProgramAudioLayout,
     audio_mixer::{LIVE_LATENCY, LiveLoudnessControl, LiveLoudnessMetrics, LiveLoudnessProcessor},
     benchmark::{self, BenchHandle, Stage},
     output::FrameOutput,
@@ -42,7 +43,7 @@ pub(super) const LIVE_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const MAX_PENDING_AUDIO_FRAMES: usize = 512;
 pub(super) const LIVE_AUDIO_FRAME_SAMPLES: usize = 1024;
 
-// The live decoder supplies stereo planar f32 at the configured sample rate.
+// The live decoder supplies planar f32 in the configured program layout.
 pub(super) use crate::utils::ffmpeg::trim_audio_start;
 
 pub const DEFAULT_LIVE_IDLE_TIMEOUT_MS: u32 = 2000;
@@ -210,6 +211,7 @@ pub struct LiveReceiver {
     pub(super) channel_id: i32,
     pub(super) fps: u32,
     pub(super) sample_rate: u32,
+    pub(super) audio_layout: ProgramAudioLayout,
     pub(super) loudness_control: LiveLoudnessControl,
     pub(super) active: bool,
     pub(super) connecting: bool,
@@ -851,6 +853,7 @@ impl LiveReceiver {
             channel_id: cfg.channel_id.unwrap_or_default(),
             fps: cfg.fps,
             sample_rate: cfg.sample_rate,
+            audio_layout: cfg.program_audio_layout,
             loudness_control: cfg.live_loudness_control.clone(),
             active: false,
             connecting: false,

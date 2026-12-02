@@ -2,7 +2,10 @@ use std::{fmt, sync::Arc};
 
 use ffmpeg_next::frame;
 
-use crate::audio_mixer::samples::stereo_planes;
+use crate::{
+    ProgramAudioLayout,
+    audio_mixer::samples::{program_planes, stereo_planes},
+};
 
 /// Lightweight access to decoded, normalized audio frames. The callback runs
 /// synchronously on the decoder thread and must return quickly.
@@ -39,7 +42,19 @@ impl AudioLevelMeter {
     }
 
     pub(crate) fn process_frame(&mut self, frame: &frame::Audio) {
-        if let Some((left, right)) = stereo_planes(frame) {
+        let planes = stereo_planes(frame).or_else(|| {
+            if frame.channel_layout() == ProgramAudioLayout::Mono.ffmpeg() {
+                let [mono] = program_planes(frame, ProgramAudioLayout::Mono)?;
+
+                Some((mono, mono))
+            } else {
+                let [left, right, ..] = program_planes::<6>(frame, ProgramAudioLayout::Surround51)?;
+
+                Some((left, right))
+            }
+        });
+
+        if let Some((left, right)) = planes {
             self.0.process_samples(left, right, frame.pts());
         }
     }

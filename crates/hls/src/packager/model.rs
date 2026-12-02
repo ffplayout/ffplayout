@@ -36,6 +36,10 @@ pub trait SegmentWriter<T> {
         None
     }
 
+    fn audio_labels(&self, _track: usize) -> (&str, &str) {
+        ("", "")
+    }
+
     fn presentation_offset_us(&self) -> i64 {
         0
     }
@@ -91,6 +95,8 @@ pub struct Config {
     pub subtitle: Option<Subtitle>,
     /// Publish audio from stream 1 once as an external rendition.
     pub shared_audio: bool,
+    /// Publish an additional audio-only rendition from stream index 2 * video count.
+    pub surround_audio: bool,
     pub master_playlist: Option<String>,
     pub segment_seconds: u32,
     /// Nominal video frames per second per rendition for packet budgeting.

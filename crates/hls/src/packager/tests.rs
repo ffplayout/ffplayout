@@ -48,6 +48,7 @@ impl Fixture {
             delete_threshold: 1,
             program_date_time: false,
             shared_audio: false,
+            surround_audio: false,
         }
     }
 }

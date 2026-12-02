@@ -95,7 +95,7 @@ enum TrackCodec {
     },
     Audio {
         decoder: codec::decoder::Audio,
-        encoder: AudioOutputStream,
+        encoder: Box<AudioOutputStream>,
         resampler: Option<resampling::Context>,
         buffer: AudioFrameBuffer,
         next_pts: Option<i64>,
@@ -145,14 +145,20 @@ impl TrackEncoder {
                 .audio()
                 .context("opening forwarding audio decoder")?;
             let cfg = profile.config(0, 0);
-            let encoder = open_audio_encoder(index, &cfg, global_header, None)
-                .context("opening forwarding audio encoder")?;
+            let encoder = open_audio_encoder(
+                index,
+                &cfg,
+                global_header,
+                None,
+                crate::ProgramAudioLayout::Stereo,
+            )
+            .context("opening forwarding audio encoder")?;
             let buffer =
                 AudioFrameBuffer::new(cfg.sample_rate, encoder.encoder.frame_size() as usize);
 
             TrackCodec::Audio {
                 decoder,
-                encoder,
+                encoder: Box::new(encoder),
                 resampler: None,
                 buffer,
                 next_pts: None,

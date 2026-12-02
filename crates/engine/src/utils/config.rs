@@ -20,6 +20,127 @@ use crate::{
     LiveLoudnessControl, LoudnessMeterControl,
 };
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProgramAudioLayout {
+    Mono,
+    #[default]
+    Stereo,
+    Surround51,
+}
+
+impl ProgramAudioLayout {
+    pub(crate) fn ffmpeg(self) -> ChannelLayout {
+        match self {
+            Self::Mono => ChannelLayout::MONO,
+            Self::Stereo => ChannelLayout::STEREO,
+            Self::Surround51 => ChannelLayout::_5POINT1_BACK,
+        }
+    }
+
+    pub fn channel_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Mono => &["FC"],
+            Self::Stereo => &["FL", "FR"],
+            Self::Surround51 => &["FL", "FR", "FC", "LFE", "BL", "BR"],
+        }
+    }
+
+    pub(crate) fn speakers(self) -> &'static [ff_audio::buffer::Channel] {
+        use ff_audio::buffer::Channel::{Center, Left, LowFrequency, RearLeft, RearRight, Right};
+
+        match self {
+            Self::Mono => &[Center],
+            Self::Stereo => &[Left, Right],
+            Self::Surround51 => &[Left, Right, Center, LowFrequency, RearLeft, RearRight],
+        }
+    }
+}
+
+impl FromStr for ProgramAudioLayout {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "mono" => Ok(Self::Mono),
+            "stereo" => Ok(Self::Stereo),
+            "5.1" => Ok(Self::Surround51),
+            _ => Err(format!("unsupported program audio layout {value:?}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioOutputMode {
+    Single(ProgramAudioLayout),
+    StereoAndSurround51,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AudioTrackSettings {
+    pub title: String,
+    pub language: String,
+    pub codec: Option<String>,
+    /// Bits per second. An unset value inherits the output's audio bitrate.
+    pub bitrate: Option<u64>,
+    pub encoder_options: Option<AudioOptions>,
+    /// Explicit output-to-program speaker routing. Omitted speakers are silent.
+    pub channel_map: BTreeMap<String, String>,
+}
+
+impl AudioTrackSettings {
+    pub fn encoder_options_for<'a>(
+        &'a self,
+        base_codec: &str,
+        base_options: &'a AudioOptions,
+    ) -> &'a AudioOptions {
+        static EMPTY: AudioOptions = BTreeMap::new();
+
+        match (&self.encoder_options, self.codec.as_deref()) {
+            (Some(options), _) => options,
+            (None, Some(codec)) if codec != base_codec => &EMPTY,
+            (None, _) => base_options,
+        }
+    }
+
+    pub fn validate_channel_map(
+        &self,
+        program: ProgramAudioLayout,
+        output: ProgramAudioLayout,
+    ) -> Result<(), String> {
+        for (destination, source) in &self.channel_map {
+            if !output.channel_names().contains(&destination.as_str()) {
+                return Err(format!("invalid output speaker {destination:?}"));
+            }
+            if !program.channel_names().contains(&source.as_str()) {
+                return Err(format!("invalid program speaker {source:?}"));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl Default for AudioOutputMode {
+    fn default() -> Self {
+        Self::Single(ProgramAudioLayout::Stereo)
+    }
+}
+
+impl AudioOutputMode {
+    pub(crate) fn layouts(self) -> impl Iterator<Item = ProgramAudioLayout> {
+        let (first, second) = match self {
+            Self::Single(layout) => (layout, None),
+            Self::StereoAndSurround51 => (
+                ProgramAudioLayout::Stereo,
+                Some(ProgramAudioLayout::Surround51),
+            ),
+        };
+
+        std::iter::once(first).chain(second)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HlsVariant {
     pub name: String,
@@ -270,6 +391,7 @@ pub struct OutputConfig {
     pub desktop_fullscreen: bool,
     pub fps: u32,
     pub sample_rate: u32,
+    pub(crate) program_audio_layout: ProgramAudioLayout,
     pub video_time_base: Rational,
     pub audio_time_base: Rational,
     pub audio_effects: AudioEffectsControl,
@@ -299,6 +421,8 @@ pub struct OutputConfig {
     pub audio_codec: String,
     pub audio_options: AudioOptions,
     pub audio_bitrate: u64,
+    pub(crate) audio_output_mode: AudioOutputMode,
+    pub(crate) audio_track_settings: [AudioTrackSettings; 2],
     pub ffmpeg_log_level: LogLevel,
     pub ingest_log_level: LogLevel,
     pub ffmpeg_ignore_lines: Vec<String>,
@@ -317,6 +441,7 @@ pub struct RecordingConfig {
     pub retention_days: u32,
     pub minimum_free_space_gb: u32,
     pub video_stream_index: usize,
+    pub surround_audio: bool,
     pub encode: Option<EncodingConfig>,
     pub channel_id: Option<i32>,
 }
@@ -343,9 +468,16 @@ impl RecordingConfig {
             retention_days: 0,
             minimum_free_space_gb: 0,
             video_stream_index: 0,
+            surround_audio: false,
             encode: None,
             channel_id: None,
         }
+    }
+
+    pub fn with_surround_audio(mut self, surround_audio: bool) -> Self {
+        self.surround_audio = surround_audio;
+
+        self
     }
 
     pub fn with_video_stream_index(mut self, video_stream_index: usize) -> Self {
@@ -1090,6 +1222,22 @@ pub fn validate_audio_options(
         return Ok(());
     }
 
+    validate_audio_options_for_layout(
+        codec_name,
+        options,
+        sample_rate,
+        bit_rate,
+        ProgramAudioLayout::Stereo,
+    )
+}
+
+pub fn validate_audio_options_for_layout(
+    codec_name: &str,
+    options: &AudioOptions,
+    sample_rate: u32,
+    bit_rate: u64,
+    layout: ProgramAudioLayout,
+) -> Result<(), String> {
     let codec = codec::encoder::find_by_name(codec_name)
         .ok_or_else(|| format!("audio encoder {codec_name:?} not found"))?;
     if codec.medium() != ffmpeg_next::media::Type::Audio {
@@ -1102,6 +1250,7 @@ pub fn validate_audio_options(
         sample_rate,
         bit_rate,
         Rational(1, sample_rate as i32),
+        layout.ffmpeg(),
         false,
     )?;
     context
@@ -1117,6 +1266,7 @@ pub(crate) fn audio_encoder_context(
     sample_rate: u32,
     bit_rate: u64,
     time_base: Rational,
+    channel_layout: ChannelLayout,
     global_header: bool,
 ) -> Result<codec::encoder::audio::Audio, String> {
     if sample_rate == 0 || sample_rate > i32::MAX as u32 {
@@ -1143,7 +1293,7 @@ pub(crate) fn audio_encoder_context(
         None => input_format,
     };
     context.set_rate(sample_rate as i32);
-    context.set_channel_layout(ChannelLayout::STEREO);
+    context.set_channel_layout(channel_layout);
     context.set_format(sample_format);
     context.set_time_base(time_base);
 
@@ -1428,6 +1578,7 @@ impl OutputConfig {
             output_timing_diagnostics: false,
             fps,
             sample_rate,
+            program_audio_layout: ProgramAudioLayout::default(),
             video_time_base: Rational(1, fps as i32),
             audio_time_base: Rational(1, sample_rate as i32),
             audio_effects: AudioEffectsControl::default(),
@@ -1453,6 +1604,8 @@ impl OutputConfig {
             audio_codec: "aac".to_string(),
             audio_options: AudioOptions::new(),
             audio_bitrate: 128_000,
+            audio_output_mode: AudioOutputMode::default(),
+            audio_track_settings: Default::default(),
             ffmpeg_log_level: LogLevel::Warning,
             ingest_log_level: LogLevel::Warning,
             ffmpeg_ignore_lines: Vec::new(),
@@ -1471,6 +1624,32 @@ impl OutputConfig {
     pub fn with_audio_effects(mut self, audio_effects: AudioEffectsControl) -> Self {
         self.audio_effects = audio_effects;
         self
+    }
+
+    pub fn with_program_audio_layout(mut self, layout: ProgramAudioLayout) -> Self {
+        self.program_audio_layout = layout;
+
+        self
+    }
+
+    pub fn with_audio_output_mode(mut self, mode: AudioOutputMode) -> Self {
+        self.audio_output_mode = mode;
+
+        self
+    }
+
+    pub fn with_audio_track_settings(
+        mut self,
+        stereo: AudioTrackSettings,
+        surround: AudioTrackSettings,
+    ) -> Self {
+        self.audio_track_settings = [stereo, surround];
+
+        self
+    }
+
+    pub(crate) fn audio_track(&self, layout: ProgramAudioLayout) -> &AudioTrackSettings {
+        &self.audio_track_settings[usize::from(layout == ProgramAudioLayout::Surround51)]
     }
 
     pub fn with_loudness_scope(mut self, scope: crate::LoudnessScope) -> Self {
@@ -1823,6 +2002,34 @@ mod tests {
     }
 
     #[test]
+    fn aac_encoder_opens_with_the_requested_mono_or_surround_layout() {
+        ffmpeg_next::init().unwrap();
+
+        let codec = ffmpeg_next::codec::encoder::find(ffmpeg_next::codec::Id::AAC).unwrap();
+        let options = super::AudioOptions::default();
+
+        for layout in [
+            ffmpeg_next::ChannelLayout::MONO,
+            ffmpeg_next::ChannelLayout::_5POINT1_BACK,
+        ] {
+            let encoder = super::audio_encoder_context(
+                codec,
+                &options,
+                48_000,
+                192_000,
+                ffmpeg_next::Rational(1, 48_000),
+                layout,
+                true,
+            )
+            .unwrap()
+            .open_as(codec)
+            .unwrap();
+
+            assert_eq!(encoder.channel_layout(), layout);
+        }
+    }
+
+    #[test]
     fn audio_context_prefers_the_engine_sample_format() {
         let codec = ffmpeg_next::codec::encoder::find_by_name("libmp3lame").unwrap();
         let context = super::audio_encoder_context(
@@ -1831,6 +2038,7 @@ mod tests {
             44_100,
             192_000,
             ffmpeg_next::Rational(1, 44_100),
+            ffmpeg_next::ChannelLayout::STEREO,
             true,
         )
         .unwrap();

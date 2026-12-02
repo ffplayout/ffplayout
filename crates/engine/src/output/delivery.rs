@@ -9,13 +9,13 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
-use ffmpeg_next::{Rescale, codec, rescale};
+use ffmpeg_next::{Rescale, rescale};
 
 use crate::utils::pipeline_queue::{PipelineControl, PipelineQueue};
 
 use super::{
     encoded::EncodedOutput,
-    encoding::EncodedPacket,
+    encoding::{EncodedPacket, RenditionParameters},
     mux::{MuxOutput, NetworkShutdown},
     parallel::{Message, OutputDestination, destination_mux},
     shared::Delivery,
@@ -29,13 +29,13 @@ enum DestinationOutput {
 impl DestinationOutput {
     fn open(
         destination: &OutputDestination,
-        parameters: &[(codec::Parameters, codec::Parameters)],
+        parameters: &[RenditionParameters],
         network_shutdown: Arc<NetworkShutdown>,
     ) -> Result<Self> {
         if let Some(endpoint) = &destination.config.stream_endpoint {
             let streams = parameters
                 .iter()
-                .flat_map(|(video, audio)| [video, audio])
+                .flat_map(|rendition| std::iter::once(&rendition.video).chain(&rendition.audio))
                 .map(|parameters| {
                     // FFmpeg owns this initialization until parameters are dropped. Copy once
                     // for the connection; per-frame delivery never exposes FFmpeg pointers.
@@ -242,6 +242,8 @@ impl Retry {
 
 #[derive(Default)]
 struct Keyframes {
+    single_video: bool,
+    extra_audio_stream: Option<usize>,
     starts: BTreeMap<usize, i64>,
     pending_audio: VecDeque<EncodedPacket>,
     pending_audio_bytes: usize,
@@ -255,12 +257,20 @@ impl Keyframes {
     const MAX_PENDING_PACKETS: usize = 512;
     const MAX_PENDING_BYTES: usize = 32 * 1024 * 1024;
 
+    fn video_stream(&self, stream: usize) -> usize {
+        if self.single_video || self.extra_audio_stream == Some(stream) {
+            0
+        } else {
+            stream & !1
+        }
+    }
+
     fn forward(
         &mut self,
         packet: EncodedPacket,
         mut emit: impl FnMut(EncodedPacket) -> Result<()>,
     ) -> Result<()> {
-        let video = packet.stream & !1;
+        let video = self.video_stream(packet.stream);
 
         if packet.stream != video && !self.starts.contains_key(&video) {
             let bytes = packet.packet.size();
@@ -295,7 +305,7 @@ impl Keyframes {
                     break;
                 };
 
-                if pending.stream & !1 == video {
+                if self.video_stream(pending.stream) == video {
                     self.pending_audio_bytes -= pending.packet.size();
 
                     if self.accept(&pending) {
@@ -311,7 +321,7 @@ impl Keyframes {
     }
 
     fn accept(&mut self, packet: &EncodedPacket) -> bool {
-        let video = packet.stream & !1;
+        let video = self.video_stream(packet.stream);
         let timestamp = packet
             .packet
             .dts()
@@ -331,7 +341,7 @@ impl Keyframes {
 
 pub(super) fn deliver(
     destination: OutputDestination,
-    parameters: Vec<(codec::Parameters, codec::Parameters)>,
+    parameters: Vec<RenditionParameters>,
     queue: &Arc<PipelineQueue<Delivery>>,
     control: &Arc<PipelineControl>,
     interrupted: &AtomicBool,
@@ -358,7 +368,7 @@ pub(super) fn deliver(
 
 fn deliver_with_retry(
     destination: OutputDestination,
-    parameters: Vec<(codec::Parameters, codec::Parameters)>,
+    parameters: Vec<RenditionParameters>,
     queue: &Arc<PipelineQueue<Delivery>>,
     control: &Arc<PipelineControl>,
     interrupted: &AtomicBool,
@@ -368,7 +378,15 @@ fn deliver_with_retry(
     let channel = destination.config.channel_id.unwrap_or_default();
     let status = &destination.config.output_status;
     let mut output: Option<DestinationOutput> = None;
-    let mut keyframes = Keyframes::default();
+    let new_keyframes = || Keyframes {
+        single_video: parameters.len() == 1,
+        extra_audio_stream: parameters
+            .first()
+            .filter(|first| first.audio.len() > 1)
+            .map(|_| parameters.len() * 2),
+        ..Default::default()
+    };
+    let mut keyframes = new_keyframes();
     let mut error = None;
     let mut ready = false;
     let mut exhausted = false;
@@ -428,7 +446,7 @@ fn deliver_with_retry(
                         queue.discard_where(|message| matches!(message, Delivery::Packet(_)));
                     }
                     interrupted.store(false, Ordering::Release);
-                    keyframes = Keyframes::default();
+                    keyframes = new_keyframes();
                     ready = false;
                     output = Some(opened);
                 }
@@ -508,7 +526,7 @@ fn deliver_with_retry(
                             subtitle_position = None;
                         }
                         Message::AdvanceSubtitles(position) => subtitle_position = Some(position),
-                        Message::Video(..) | Message::Audio(..) | Message::Destinations(..) => {
+                        Message::Video(..) | Message::Audio { .. } | Message::Destinations(..) => {
                             unreachable!("delivery accepts compressed media")
                         }
                     }
@@ -528,7 +546,9 @@ fn deliver_with_retry(
                             Message::AdvanceSubtitles(position) => {
                                 opened.advance_vtt_subtitles(position)
                             }
-                            Message::Video(..) | Message::Audio(..) | Message::Destinations(..) => {
+                            Message::Video(..)
+                            | Message::Audio { .. }
+                            | Message::Destinations(..) => {
                                 unreachable!()
                             }
                         }
@@ -557,6 +577,8 @@ fn deliver_with_retry(
 
 #[cfg(test)]
 mod tests {
+    use crate::output::parallel::{OutputStatus, OutputTarget};
+
     use super::*;
 
     #[test]
@@ -784,7 +806,7 @@ mod tests {
         queue: std::sync::Arc<PipelineQueue<Delivery>>,
         control: std::sync::Arc<PipelineControl>,
         worker: Option<std::thread::JoinHandle<Result<()>>>,
-        status: super::super::parallel::OutputStatus,
+        status: OutputStatus,
         packets: Vec<EncodedPacket>,
     }
 
@@ -810,7 +832,7 @@ mod tests {
             slow_interval: Duration,
             setup: impl FnOnce(&mut OutputDestination),
         ) -> Self {
-            use super::super::encoding::EncodingProfile;
+            use crate::output::encoding::EncodingProfile;
             use crate::utils::pipeline_queue::QueueLimits;
             use crate::{EncodingConfig, OutputConfig, StreamType};
             use ffmpeg_next::{
@@ -837,8 +859,15 @@ mod tests {
                 audio_options: config.audio_options.clone(),
                 audio_bitrate: config.audio_bitrate,
             };
-            let (mut profile, video, audio) =
-                EncodingProfile::open_shared(&config, &encode, 5, None).unwrap();
+            let (mut profile, parameters) = EncodingProfile::open_shared(
+                &config,
+                &encode,
+                5,
+                Default::default(),
+                &Default::default(),
+                None,
+            )
+            .unwrap();
             let mut packets = Vec::new();
             for index in 0..10 {
                 let mut video = frame::Video::new(Pixel::YUV420P, 160, 90);
@@ -860,7 +889,7 @@ mod tests {
                     audio.plane_mut::<f32>(channel).fill(0.1);
                 }
                 profile
-                    .audio(&audio, |packet| {
+                    .audio(&audio, false, |packet| {
                         packets.push(packet);
                         Ok(())
                     })
@@ -888,13 +917,13 @@ mod tests {
             let mut destination = OutputDestination {
                 id: 1,
                 config,
-                target: super::super::parallel::OutputTarget::Stream { url },
+                target: OutputTarget::Stream { url },
             };
             setup(&mut destination);
             let worker = std::thread::spawn(move || {
                 deliver_with_retry(
                     destination,
-                    vec![(video, audio)],
+                    vec![parameters],
                     &worker_queue,
                     &worker_control,
                     &AtomicBool::new(false),
@@ -1046,7 +1075,7 @@ mod tests {
             Duration::from_millis(30),
             Duration::from_millis(150),
             |destination| {
-                destination.target = super::super::parallel::OutputTarget::Hls {
+                destination.target = OutputTarget::Hls {
                     playlist: directory.join("index.m3u8").to_string_lossy().into_owned(),
                     variants: vec![],
                     subtitle: Some(crate::HlsSubtitle {
@@ -1410,7 +1439,7 @@ mod tests {
                     .config
                     .muxer_options
                     .insert("ffplayout_packager".into(), "native".into());
-                destination.target = super::super::parallel::OutputTarget::Hls {
+                destination.target = OutputTarget::Hls {
                     playlist: blocked.join("master.m3u8").to_string_lossy().into_owned(),
                     variants: vec![],
                     subtitle: None,

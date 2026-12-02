@@ -14,7 +14,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use ffmpeg_next::{Rescale, codec, rescale};
 
 use crate::{
-    EncodingConfig, OutputConfig,
+    AudioOutputMode, EncodingConfig, OutputConfig,
     utils::{
         ffmpeg::reference_packet,
         pipeline_queue::{PipelineControl, PipelineQueue, QueueLimits},
@@ -24,7 +24,7 @@ use crate::{
 use super::{
     diagnostics::EncodingProgress,
     encoded::EncodedOutput,
-    encoding::{EncodedPacket, EncodingProfile, video::hls_gop_size},
+    encoding::{EncodedPacket, EncodingProfile, RenditionParameters, video::hls_gop_size},
     parallel::{Message, OutputDestination, OutputStatus, OutputTarget},
     recording::{RecordingMuxer, RecordingReopen, RecordingRetry},
 };
@@ -36,6 +36,23 @@ pub(super) fn groups(destinations: &[OutputDestination]) -> Result<Vec<Vec<Outpu
     for destination in destinations {
         ensure!(ids.insert(destination.id), "duplicate output ID");
         if destination.config.encoding_source.is_none() {
+            if destination.config.audio_output_mode != AudioOutputMode::default() {
+                let (_, format) = super::parallel::destination_mux(destination)?;
+
+                ensure!(
+                    destination.config.stream_endpoint.is_none()
+                        && (matches!(format, super::encoded::EncodedFormat::Stream { ref muxer } if muxer == "mpegts")
+                            || (matches!(format, super::encoded::EncodedFormat::Hls { .. })
+                                && destination.config.audio_output_mode
+                                    == AudioOutputMode::StereoAndSurround51
+                                && destination
+                                    .config
+                                    .muxer_options
+                                    .get("ffplayout_packager")
+                                    .is_some_and(|value| value == "native"))),
+                    "non-stereo audio requires MPEG-TS streaming or native HLS with stereo"
+                );
+            }
             groups.insert(destination.id, vec![destination.clone()]);
         }
     }
@@ -44,6 +61,12 @@ pub(super) fn groups(destinations: &[OutputDestination]) -> Result<Vec<Vec<Outpu
             let group = groups
                 .get_mut(&source)
                 .context("encoding source must be an owning output")?;
+            ensure!(
+                destination.config.audio_output_mode == AudioOutputMode::default()
+                    && group[0].config.audio_output_mode.layouts().next()
+                        == Some(crate::ProgramAudioLayout::Stereo),
+                "borrowed encodings require a stereo primary audio track"
+            );
             let count = match &group[0].target {
                 OutputTarget::Hls { variants, .. } => variants.len().max(1),
                 _ => 1,
@@ -75,12 +98,13 @@ struct Sink {
     interrupted: Arc<AtomicBool>,
     revision: String,
     subtitles: bool,
+    shared_hls_audio: bool,
 }
 
 impl Sink {
     fn start(
         mut destination: OutputDestination,
-        parameters: Vec<(codec::Parameters, codec::Parameters)>,
+        parameters: Vec<RenditionParameters>,
         previous: Option<JoinHandle<()>>,
     ) -> Result<Self> {
         let control = Arc::new(PipelineControl::default());
@@ -102,6 +126,17 @@ impl Sink {
         destination.config.output_status = status.clone();
         let revision = destination.config.destination_revision.clone();
         let subtitles = destination.writes_subtitles();
+        let config = &destination.config;
+        let shared_hls_audio = matches!(destination.target, OutputTarget::Hls { .. })
+            && config
+                .muxer_options
+                .get("ffplayout_packager")
+                .is_some_and(|value| value == "native")
+            && (config.audio_output_mode == AudioOutputMode::StereoAndSurround51
+                || config
+                    .muxer_options
+                    .get("hls_shared_audio")
+                    .is_some_and(|value| value == "1"));
         let delivery_lock = status.delivery_lock(id);
         let worker_status = status.clone();
         let channel = destination.config.channel_id.unwrap_or_default();
@@ -164,6 +199,7 @@ impl Sink {
             interrupted,
             revision,
             subtitles,
+            shared_hls_audio,
         })
     }
 
@@ -241,7 +277,7 @@ fn update_sinks(
     sinks: &mut Vec<(Sink, Option<usize>)>,
     retired: &mut BTreeMap<i32, JoinHandle<()>>,
     destinations: Vec<OutputDestination>,
-    parameters: &[(codec::Parameters, codec::Parameters)],
+    parameters: &[RenditionParameters],
     context: &DeliveryContext,
 ) -> Result<()> {
     retired.retain(|_, worker| !worker.is_finished());
@@ -270,7 +306,12 @@ fn update_sinks(
         }
         let codecs = rendition.map_or_else(
             || parameters.to_vec(),
-            |index| vec![parameters[index].clone()],
+            |index| {
+                let mut selected = parameters[index].clone();
+                selected.audio.truncate(1);
+
+                vec![selected]
+            },
         );
         let previous = retired.remove(&destination.id);
         let sink = Sink::start(destination, codecs, previous)?;
@@ -303,6 +344,8 @@ pub(super) fn gop_size(destinations: &[OutputDestination]) -> Result<u32> {
 /// A recording that copies the encoded packets of one rendition.
 struct CopyRecording {
     rendition: usize,
+    audio_rendition: usize,
+    audio_stream: usize,
     config: crate::RecordingConfig,
     video: codec::Parameters,
     audio: codec::Parameters,
@@ -394,14 +437,17 @@ pub(super) fn run(
     control.check()?;
     let root = &destinations[0];
     let config = &root.config;
+    let audio_mode = config.audio_output_mode;
     let composition_resolution = root.composition_resolution();
     let variants = match &root.target {
         OutputTarget::Hls { variants, .. } => variants.as_slice(),
         _ => &[],
     };
+    let surround_hls = matches!(root.target, OutputTarget::Hls { .. })
+        && audio_mode == AudioOutputMode::StereoAndSurround51;
     let gop = gop_size(&destinations)?;
     let mut profiles = Vec::new();
-    let mut parameters: Vec<(codec::Parameters, codec::Parameters)> = Vec::new();
+    let mut parameters: Vec<RenditionParameters> = Vec::new();
     let mut audio_owners = Vec::new();
     let mut audio_bitrates = Vec::new();
 
@@ -426,14 +472,25 @@ pub(super) fn run(
             .iter()
             .position(|bitrate| *bitrate == encode.audio_bitrate)
             .map_or(index, |previous| audio_owners[previous]);
-        let shared_audio = (owner != index).then(|| parameters[owner].1.clone());
-        let (profile, video, audio) =
-            EncodingProfile::open_shared(program, &encode, gop, shared_audio)?;
+        let shared_audio = (owner != index).then(|| vec![parameters[owner].audio[0].clone()]);
+        let mode = if surround_hls && index > 0 {
+            AudioOutputMode::default()
+        } else {
+            audio_mode
+        };
+        let (profile, codecs) = EncodingProfile::open_shared(
+            program,
+            &encode,
+            gop,
+            mode,
+            &config.audio_track_settings,
+            shared_audio,
+        )?;
 
         audio_bitrates.push(encode.audio_bitrate);
         audio_owners.push(owner);
         profiles.push(profile);
-        parameters.push((video, audio));
+        parameters.push(codecs);
     }
     let channel = program.channel_id.unwrap_or_default();
     // Recording errors disable the recording, never the encoding group. The
@@ -468,14 +525,20 @@ pub(super) fn run(
                 .config
                 .encoding_source
                 .map_or(recording.video_stream_index, |(_, index)| index);
-            let (video, audio) = parameters
+            let codecs = parameters
                 .get(index)
                 .context("recording rendition is unavailable")?;
+            let surround =
+                recording.surround_audio && audio_mode == AudioOutputMode::StereoAndSurround51;
+            let audio_rendition = if surround { 0 } else { index };
+            let audio_stream = if surround { 2 } else { 1 };
             let mut copy = CopyRecording {
                 rendition: index,
+                audio_rendition,
+                audio_stream,
                 config: recording.clone(),
-                video: video.clone(),
-                audio: audio.clone(),
+                video: codecs.video.clone(),
+                audio: parameters[audio_rendition].audio[audio_stream - 1].clone(),
                 mux: None,
                 retry: RecordingRetry::default(),
                 reopen: RecordingReopen::default(),
@@ -496,58 +559,81 @@ pub(super) fn run(
         &parameters,
         &context,
     )?;
-    let mut deliver = |index: usize, packet: EncodedPacket| -> Result<()> {
-        let _stage = progress.map(|progress| progress.enter("packet_handoff", Some(index)));
-        for copy in &mut copies {
-            if copy.rendition == index {
-                copy.write(program, channel, &packet);
-            }
-        }
-        let bytes = packet.packet.size();
-        let timestamp = packet
-            .packet
-            .dts()
-            .or_else(|| packet.packet.pts())
-            .map(|pts| pts.rescale(packet.time_base, rescale::TIME_BASE));
-        let sinks = sinks.borrow();
-        let mut targets = sinks
-            .iter()
-            .filter(|(sink, rendition)| {
-                !sink.control.cancelled() && rendition.is_none_or(|rendition| rendition == index)
-            })
-            .peekable();
-        let mut packet = Some(packet);
-        while let Some((sink, rendition)) = targets.next() {
-            // Transfer the original packet to the last consumer. Only additional
-            // destinations need another FFmpeg packet header/buffer reference.
-            let mut next = if targets.peek().is_none() {
-                packet.take().context("encoded packet already delivered")?
-            } else {
-                let packet = packet
-                    .as_ref()
-                    .context("encoded packet already delivered")?;
-                EncodedPacket {
-                    packet: reference_packet(&packet.packet)?,
-                    stream: packet.stream,
-                    time_base: packet.time_base,
+    let recorded_audio_renditions: BTreeSet<_> =
+        copies.iter().map(|copy| copy.audio_rendition).collect();
+    let mut deliver =
+        |index: usize, packet: EncodedPacket, variant_audio_only: bool| -> Result<()> {
+            let _stage = progress.map(|progress| progress.enter("packet_handoff", Some(index)));
+            for copy in &mut copies {
+                if (packet.stream == 0 && copy.rendition == index)
+                    || (packet.stream == copy.audio_stream && copy.audio_rendition == index)
+                {
+                    copy.write(program, channel, &packet);
                 }
-            };
-            if rendition.is_none() {
-                next.stream += index * 2;
             }
-            sink.send(Delivery::Packet(next), bytes, timestamp);
-        }
-        Ok(())
-    };
+            let bytes = packet.packet.size();
+            let timestamp = packet
+                .packet
+                .dts()
+                .or_else(|| packet.packet.pts())
+                .map(|pts| pts.rescale(packet.time_base, rescale::TIME_BASE));
+            let sinks = sinks.borrow();
+            let primary_track = packet.stream < 2;
+            let mut targets = sinks
+                .iter()
+                .filter(|(sink, rendition)| {
+                    !sink.control.cancelled()
+                        && rendition.is_none_or(|rendition| rendition == index)
+                        && (rendition.is_none() || primary_track)
+                        && (!variant_audio_only || !sink.shared_hls_audio)
+                })
+                .peekable();
+            let mut packet = Some(packet);
+            while let Some((sink, rendition)) = targets.next() {
+                // Transfer the original packet to the last consumer. Only additional
+                // destinations need another FFmpeg packet header/buffer reference.
+                let mut next = if targets.peek().is_none() {
+                    packet.take().context("encoded packet already delivered")?
+                } else {
+                    let packet = packet
+                        .as_ref()
+                        .context("encoded packet already delivered")?;
+                    EncodedPacket {
+                        packet: reference_packet(&packet.packet)?,
+                        stream: packet.stream,
+                        time_base: packet.time_base,
+                    }
+                };
+                if rendition.is_none() {
+                    next.stream = if surround_hls && next.stream == 2 {
+                        parameters.len() * 2
+                    } else {
+                        next.stream + index * 2
+                    };
+                }
+                sink.send(Delivery::Packet(next), bytes, timestamp);
+            }
+            Ok(())
+        };
     // Fan out compressed audio, including delayed packets drained by video
     // submissions or shutdown. Each rendition keeps its existing stream layout.
     let mut emit = |index: usize, packet: EncodedPacket| -> Result<()> {
-        if packet.stream == 0 {
-            return deliver(index, packet);
+        if packet.stream != 1 {
+            return deliver(index, packet, false);
         }
 
         for (rendition, owner) in audio_owners.iter().enumerate() {
             if *owner == index && rendition != index {
+                if !recorded_audio_renditions.contains(&rendition)
+                    && !sinks.borrow().iter().any(|(sink, selected)| {
+                        !sink.shared_hls_audio
+                            && selected.is_none_or(|selected| selected == rendition)
+                            && !sink.control.cancelled()
+                    })
+                {
+                    continue;
+                }
+
                 deliver(
                     rendition,
                     EncodedPacket {
@@ -555,11 +641,12 @@ pub(super) fn run(
                         stream: packet.stream,
                         time_base: packet.time_base,
                     },
+                    true,
                 )?;
             }
         }
 
-        deliver(index, packet)
+        deliver(index, packet, false)
     };
 
     loop {
@@ -641,7 +728,10 @@ pub(super) fn run(
                     profile.video_frame(video, |packet| emit(index, packet))?;
                 }
             }
-            Message::Audio(frame) => {
+            Message::Audio {
+                frame,
+                known_finite,
+            } => {
                 let _stage = progress.map(|progress| {
                     progress.frame(
                         false,
@@ -661,7 +751,7 @@ pub(super) fn run(
                 for (index, profile) in profiles.iter_mut().enumerate() {
                     let _stage =
                         progress.map(|progress| progress.enter("audio_submit", Some(index)));
-                    profile.audio(&frame, |packet| emit(index, packet))?;
+                    profile.audio(&frame, known_finite, |packet| emit(index, packet))?;
                 }
             }
             Message::Rate(rate) => {
@@ -788,6 +878,7 @@ mod tests {
                 interrupted: Arc::new(AtomicBool::new(false)),
                 revision: String::new(),
                 subtitles: false,
+                shared_hls_audio: false,
             }
         };
         let blocked = make_sink(1);

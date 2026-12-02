@@ -4,9 +4,10 @@ use anyhow::{Result, anyhow, ensure};
 use ff_graphics::playback::Transition;
 use serde_json::Value;
 
-use crate::file::norm_abs_path;
-
-use super::super::{GraphicAction, GraphicEvent, microseconds};
+use crate::{
+    file::norm_abs_path,
+    player::graphics::{GraphicAction, GraphicEvent, microseconds},
+};
 
 /// Validate saved definitions without opening media or starting decoder workers.
 pub(super) fn validate(settings: &Value, root: &Path) -> Result<()> {

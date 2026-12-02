@@ -4,6 +4,7 @@ use anyhow::Result;
 use ffmpeg_next::{Rational, Rescale, frame};
 
 use crate::{
+    ProgramAudioLayout,
     benchmark::{self, Stage},
     graphics::text_adapter::TextOverlays,
     output::FrameOutput,
@@ -14,8 +15,8 @@ use crate::{
 };
 
 use super::{
-    AudioEffect, LiveDynamicsProcessor, LiveLoudnessControl, LoudnessScope, collect_audio_preview,
-    volume::GainEffect,
+    AudioEffect, LiveDynamicsProcessor, LiveLoudnessControl, LoudnessScope,
+    lookahead::collect_program_audio_preview, volume::GainEffect,
 };
 
 /// Processor history survives clip and live-session boundaries; preview frames do not.
@@ -23,7 +24,65 @@ use super::{
 pub(crate) struct ProgramAudioState {
     processor: Option<LiveDynamicsProcessor>,
     volume: Option<GainEffect>,
-    preview: Vec<[f32; 2]>,
+    preview: ProgramPreview,
+}
+
+enum ProgramPreview {
+    Mono(Vec<[f32; 1]>),
+    Stereo(Vec<[f32; 2]>),
+    Surround51(Vec<[f32; 6]>),
+}
+
+impl Default for ProgramPreview {
+    fn default() -> Self {
+        Self::Stereo(Vec::new())
+    }
+}
+
+impl ProgramPreview {
+    fn layout(&self) -> ProgramAudioLayout {
+        match self {
+            Self::Mono(_) => ProgramAudioLayout::Mono,
+            Self::Stereo(_) => ProgramAudioLayout::Stereo,
+            Self::Surround51(_) => ProgramAudioLayout::Surround51,
+        }
+    }
+
+    fn for_layout(layout: ProgramAudioLayout) -> Self {
+        match layout {
+            ProgramAudioLayout::Mono => Self::Mono(Vec::new()),
+            ProgramAudioLayout::Stereo => Self::default(),
+            ProgramAudioLayout::Surround51 => Self::Surround51(Vec::new()),
+        }
+    }
+
+    fn process<'a>(
+        &mut self,
+        audio: &mut frame::Audio,
+        future: impl Iterator<Item = &'a frame::Audio>,
+        processor: &mut LiveDynamicsProcessor,
+        volume: Option<&mut GainEffect>,
+        hold: bool,
+        limit: usize,
+    ) -> Result<()> {
+        let layout = self.layout();
+        let start = audio.pts().unwrap_or_default() + audio.samples() as i64;
+
+        match self {
+            Self::Mono(samples) => {
+                collect_program_audio_preview(samples, future, layout, start, limit, 0);
+                processor.process_program_audio(audio, samples, hold, volume)
+            }
+            Self::Stereo(samples) => {
+                collect_program_audio_preview(samples, future, layout, start, limit, 0);
+                processor.process_program_audio(audio, samples, hold, volume)
+            }
+            Self::Surround51(samples) => {
+                collect_program_audio_preview(samples, future, layout, start, limit, 0);
+                processor.process_program_audio(audio, samples, hold, volume)
+            }
+        }
+    }
 }
 
 enum PendingFrame {
@@ -61,10 +120,16 @@ impl<'a, O: FrameOutput> ProgramAudioOutput<'a, O> {
         state: &'a mut ProgramAudioState,
         config: &OutputConfig,
     ) -> Result<Self> {
+        if state.preview.layout() != config.program_audio_layout {
+            state.preview = ProgramPreview::for_layout(config.program_audio_layout);
+            state.processor = None;
+        }
+
         if config.loudness_scope != LoudnessScope::Off && state.processor.is_none() {
-            state.processor = Some(LiveDynamicsProcessor::new(
+            state.processor = Some(LiveDynamicsProcessor::new_for_layout(
                 config.sample_rate,
                 config.live_loudness_control.settings().config,
+                config.program_audio_layout,
             )?);
         }
 
@@ -120,6 +185,24 @@ impl<'a, O: FrameOutput> ProgramAudioOutput<'a, O> {
     }
 
     fn queue_audio(&mut self, audio: &frame::Audio, live: bool, hold_gain: bool) -> Result<()> {
+        if self.scope == LoudnessScope::Off
+            && self
+                .state
+                .volume
+                .as_ref()
+                .is_some_and(|gain| gain.0.is_unity())
+        {
+            let finite = match audio.channel_layout().channels() {
+                1 => audio_is_finite::<1>(audio, ProgramAudioLayout::Mono),
+                2 => audio_is_finite::<2>(audio, ProgramAudioLayout::Stereo),
+                6 => audio_is_finite::<6>(audio, ProgramAudioLayout::Surround51),
+                _ => false,
+            };
+            if finite {
+                return self.output.encode_finite_audio(audio);
+            }
+        }
+
         let mut frame = reference_audio_frame(audio)?;
         make_audio_frame_writable(&mut frame)?;
 
@@ -192,14 +275,6 @@ impl<'a, O: FrameOutput> ProgramAudioOutput<'a, O> {
                             })
                             .take_while(|(_, live)| self.scope != LoudnessScope::Live || *live)
                             .map(|(frame, _)| frame);
-                        collect_audio_preview(
-                            &mut self.state.preview,
-                            frames,
-                            frame.pts().unwrap_or_default() + frame.samples() as i64,
-                            preview,
-                            0,
-                        );
-
                         if let Some(processor) = self.state.processor.as_mut() {
                             if self.last_audio_source != Some(live) {
                                 processor.begin_segment();
@@ -207,11 +282,13 @@ impl<'a, O: FrameOutput> ProgramAudioOutput<'a, O> {
 
                             processor.update_config(self.control.settings().config);
                             benchmark::measure(Stage::AudioProcess, || {
-                                processor.process_with_output_gain(
+                                self.state.preview.process(
                                     &mut frame,
-                                    &self.state.preview,
-                                    hold_gain,
+                                    frames,
+                                    processor,
                                     self.state.volume.as_mut(),
+                                    hold_gain,
+                                    preview,
                                 )
                             })?;
                             self.control.set_metrics(processor.metrics());
@@ -243,6 +320,15 @@ impl<'a, O: FrameOutput> ProgramAudioOutput<'a, O> {
 
         Ok(())
     }
+}
+
+fn audio_is_finite<const N: usize>(audio: &frame::Audio, layout: ProgramAudioLayout) -> bool {
+    super::samples::program_planes::<N>(audio, layout).is_some_and(|planes| {
+        planes
+            .into_iter()
+            .flatten()
+            .all(|sample| sample.is_finite())
+    })
 }
 
 impl<O: FrameOutput> FrameOutput for ProgramAudioOutput<'_, O> {
@@ -422,7 +508,10 @@ mod tests {
     #[derive(Default)]
     struct Capture {
         audio: Vec<(i64, Vec<f32>)>,
+        last_audio_plane: usize,
+        finite_audio_frames: usize,
         video: Vec<i64>,
+        monitor_channel: usize,
         finished: bool,
     }
 
@@ -437,15 +526,47 @@ mod tests {
         }
 
         fn encode_audio(&mut self, audio: &frame::Audio) -> Result<()> {
-            self.audio
-                .push((audio.pts().unwrap(), audio.plane::<f32>(0).to_vec()));
+            self.last_audio_plane = audio.plane::<f32>(self.monitor_channel).as_ptr() as usize;
+            self.audio.push((
+                audio.pts().unwrap(),
+                audio.plane::<f32>(self.monitor_channel).to_vec(),
+            ));
             Ok(())
+        }
+
+        fn encode_finite_audio(&mut self, audio: &frame::Audio) -> Result<()> {
+            self.finite_audio_frames += 1;
+            self.encode_audio(audio)
         }
 
         fn video_finished(&mut self) -> Result<()> {
             self.finished = true;
             Ok(())
         }
+    }
+
+    #[test]
+    fn unity_gain_forwards_finite_audio_and_sanitizes_nonfinite_audio() {
+        let mut capture = Capture::default();
+        let mut state = ProgramAudioState::default();
+        let cfg = config(LoudnessScope::Off);
+        let mut input = audio(0, 0.25);
+        let mut output = ProgramAudioOutput::new(&mut capture, &mut state, &cfg).unwrap();
+        let plane = input.plane::<f32>(0).as_ptr() as usize;
+
+        output.encode_audio(&input).unwrap();
+
+        assert_eq!(output.output.last_audio_plane, plane);
+        assert_eq!(output.output.finite_audio_frames, 1);
+
+        input.plane_mut::<f32>(0)[0] = f32::NAN;
+        input.plane_mut::<f32>(0)[1] = f32::INFINITY;
+        output.encode_audio(&input).unwrap();
+
+        assert_ne!(output.output.last_audio_plane, plane);
+        assert_eq!(output.output.finite_audio_frames, 1);
+        assert_eq!(&output.output.audio[1].1[..2], &[0.0, 0.0]);
+        assert!(input.plane::<f32>(0)[0].is_nan());
     }
 
     fn audio(pts: i64, amplitude: f32) -> frame::Audio {
@@ -474,6 +595,83 @@ mod tests {
                     ..LiveLoudnessConfig::default()
                 },
             ))
+    }
+
+    #[test]
+    fn surround_audio_limits_peaks_beyond_the_front_pair_across_live_takeover() {
+        let mut cfg = config(LoudnessScope::All);
+        cfg.program_audio_layout = ProgramAudioLayout::Surround51;
+        cfg.live_loudness_control.update(
+            true,
+            LiveLoudnessConfig {
+                compressor_ratio: 1.0,
+                gain_up_db_per_second: 0.0,
+                gain_down_db_per_second: 0.0,
+                ..LiveLoudnessConfig::default()
+            },
+        );
+        let mut capture = Capture {
+            monitor_channel: 5,
+            ..Default::default()
+        };
+        let mut state = ProgramAudioState::default();
+        let mut output = ProgramAudioOutput::new(&mut capture, &mut state, &cfg).unwrap();
+        let mut analyzer =
+            ff_audio::LoudnessAnalyzer::new_for_layout(48_000, cfg.program_audio_layout.speakers())
+                .unwrap();
+
+        for pts in [0, 4800, 9600, 14400, 19200] {
+            let source = audio(pts, 1.0);
+            let mut surround = frame::Audio::new(
+                source.format(),
+                source.samples(),
+                cfg.program_audio_layout.ffmpeg(),
+            );
+
+            surround.set_rate(source.rate());
+            surround.set_pts(source.pts());
+
+            for channel in 0..5 {
+                surround.plane_mut::<f32>(channel).fill(0.0);
+            }
+
+            surround
+                .plane_mut::<f32>(5)
+                .copy_from_slice(source.plane::<f32>(0));
+
+            if pts == 0 {
+                output.encode_audio(&surround).unwrap();
+            } else {
+                output.encode_live_audio(&surround).unwrap();
+            }
+        }
+
+        output.finish().unwrap();
+        drop(output);
+
+        assert_eq!(
+            capture
+                .audio
+                .iter()
+                .map(|(pts, _)| *pts)
+                .collect::<Vec<_>>(),
+            [0, 4800, 9600, 14400, 19200]
+        );
+
+        let silence = [0.0; 4800];
+
+        for (_, rear) in &capture.audio {
+            let metrics = analyzer.process_planar([
+                &silence[..],
+                &silence,
+                &silence,
+                &silence,
+                &silence,
+                rear,
+            ]);
+
+            assert!(metrics.true_peak_dbtp.unwrap() <= -1.0);
+        }
     }
 
     #[test]

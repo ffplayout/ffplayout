@@ -135,19 +135,25 @@ impl HlsSession {
             let path = Path::new(playlist);
             let stem = path.file_stem().context("HLS playlist has no file stem")?;
             let subtitle_path = path.with_file_name(format!("{}_vtt.m3u8", stem.to_string_lossy()));
-            let audio_path = resolved_variant_playlist_path(playlist, ff_hls::SHARED_AUDIO_NAME)?;
-
             if subtitles || subtitle_path.exists() {
                 paths.push(subtitle_path.to_string_lossy().into_owned());
             }
 
-            // A crash can leave the media playlists ahead of the master.
-            // Only claim the audio playlist if it belongs to these renditions.
-            if !paths.contains(&audio_path) && Path::new(&audio_path).try_exists()? {
-                for path in media_playlists {
-                    if read_media_playlist(path)?.is_some_and(|text| has_shared_audio(&text)) {
-                        paths.push(audio_path);
-                        break;
+            // Recover ownership when a crash publishes media ahead of the master.
+            for (name, marker) in [
+                (ff_hls::SHARED_AUDIO_NAME, ff_hls::SHARED_AUDIO_MARKER),
+                (ff_hls::SURROUND_AUDIO_NAME, ff_hls::SURROUND_AUDIO_MARKER),
+            ] {
+                let audio_path = resolved_variant_playlist_path(playlist, name)?;
+
+                if !paths.contains(&audio_path) && Path::new(&audio_path).try_exists()? {
+                    for path in media_playlists {
+                        if read_media_playlist(path)?
+                            .is_some_and(|text| text.lines().any(|line| line == marker))
+                        {
+                            paths.push(audio_path);
+                            break;
+                        }
                     }
                 }
             }
@@ -251,10 +257,20 @@ impl HlsSession {
         self.retirement_failed = result.is_err();
     }
 
+    #[cfg(test)]
     pub(super) fn requires_replacement(
         &self,
         native: Option<bool>,
         shared_audio: bool,
+    ) -> Result<bool> {
+        self.requires_audio_group_replacement(native, shared_audio, false)
+    }
+
+    pub(super) fn requires_audio_group_replacement(
+        &self,
+        native: Option<bool>,
+        shared_audio: bool,
+        surround_audio: bool,
     ) -> Result<bool> {
         if self.master_playlist.is_none()
             && self.owned_playlists.iter().any(|path| {
@@ -289,6 +305,16 @@ impl HlsSession {
                     if master_has_shared_audio != shared_audio {
                         return Ok(true);
                     }
+                    let surround_playlist = format!("{}.m3u8", ff_hls::SURROUND_AUDIO_NAME);
+                    let master_has_surround_audio = content.lines().any(|line| {
+                        line.starts_with("#EXT-X-MEDIA:TYPE=AUDIO,")
+                            && playlist_attribute_uri(line, "URI")
+                                == Some(surround_playlist.as_str())
+                    });
+
+                    if master_has_surround_audio != surround_audio {
+                        return Ok(true);
+                    }
                 }
             }
             latest = latest.max(fresh_playlist_modified_time(path)?);
@@ -302,6 +328,12 @@ impl HlsSession {
                 return Ok(true);
             }
             if self.media_playlists.contains(path) && has_shared_audio(&content) != shared_audio {
+                return Ok(true);
+            }
+            let was_surround = content
+                .lines()
+                .any(|line| line == ff_hls::SURROUND_AUDIO_MARKER);
+            if self.media_playlists.contains(path) && was_surround != surround_audio {
                 return Ok(true);
             }
             if let Some(fragmented) = native

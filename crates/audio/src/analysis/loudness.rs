@@ -5,7 +5,7 @@ use std::sync::{
 
 use ebur128_stream::{Analyzer, AnalyzerBuilder, Channel, Mode};
 
-use crate::buffer::StereoBuffer;
+use crate::buffer::{Channel as Speaker, StereoBuffer};
 
 use super::integrated::IntegratedLoudness;
 
@@ -26,32 +26,66 @@ pub struct LoudnessAnalyzer {
     integrated: IntegratedLoudness,
     samples_per_block: usize,
     samples_until_block: usize,
+    channels: usize,
     metrics: LoudnessMetrics,
 }
 
 impl LoudnessAnalyzer {
     pub fn new(sample_rate: u32) -> Result<Self, ebur128_stream::Error> {
+        Self::new_for_layout(sample_rate, &[Speaker::Left, Speaker::Right])
+    }
+
+    pub fn new_for_layout(
+        sample_rate: u32,
+        layout: &[Speaker],
+    ) -> Result<Self, ebur128_stream::Error> {
         Self::with_modes(
             sample_rate,
+            layout,
             Mode::Momentary | Mode::ShortTerm | Mode::TruePeak,
         )
     }
 
     /// Display meters report sample peaks separately and do not need 4x true-peak analysis.
     pub fn new_display_meter(sample_rate: u32) -> Result<Self, ebur128_stream::Error> {
-        Self::with_modes(sample_rate, Mode::Momentary | Mode::ShortTerm)
+        Self::new_display_meter_for_layout(sample_rate, &[Speaker::Left, Speaker::Right])
     }
 
-    fn with_modes(sample_rate: u32, modes: Mode) -> Result<Self, ebur128_stream::Error> {
+    pub(crate) fn new_display_meter_for_layout(
+        sample_rate: u32,
+        layout: &[Speaker],
+    ) -> Result<Self, ebur128_stream::Error> {
+        Self::with_modes(sample_rate, layout, Mode::Momentary | Mode::ShortTerm)
+    }
+
+    fn with_modes(
+        sample_rate: u32,
+        layout: &[Speaker],
+        modes: Mode,
+    ) -> Result<Self, ebur128_stream::Error> {
+        let channels: Vec<_> = layout
+            .iter()
+            .map(|speaker| match speaker {
+                Speaker::Left => Channel::Left,
+                Speaker::Right => Channel::Right,
+                Speaker::Center => Channel::Center,
+                Speaker::LowFrequency => Channel::Lfe,
+                Speaker::SurroundLeft | Speaker::RearLeft => Channel::LeftSurround,
+                Speaker::SurroundRight | Speaker::RearRight => Channel::RightSurround,
+                Speaker::Discrete(_) => Channel::Other,
+            })
+            .collect();
+
         Ok(Self {
             analyzer: AnalyzerBuilder::new()
                 .sample_rate(sample_rate)
-                .channels(&[Channel::Left, Channel::Right])
+                .channels(&channels)
                 .modes(modes)
                 .build()?,
             integrated: IntegratedLoudness::new(),
             samples_per_block: sample_rate as usize / 10,
             samples_until_block: sample_rate as usize / 10,
+            channels: channels.len(),
             metrics: LoudnessMetrics::default(),
         })
     }
@@ -65,32 +99,41 @@ impl LoudnessAnalyzer {
     }
 
     pub fn process_samples(&mut self, left: &[f32], right: &[f32]) -> LoudnessMetrics {
-        if left.is_empty() || left.len() != right.len() {
+        self.process_planar([left, right])
+    }
+
+    pub fn process_planar<const N: usize>(&mut self, planes: [&[f32]; N]) -> LoudnessMetrics {
+        let samples = planes.first().map_or(0, |plane| plane.len());
+
+        if N != self.channels || samples == 0 || planes.iter().any(|plane| plane.len() != samples) {
             return self.metrics;
         }
 
         // Reject the entire frame before pushing chunks: otherwise an invalid
         // sample could leave our block cadence out of sync with the analyzer.
-        if left.iter().chain(right).any(|sample| !sample.is_finite()) {
+        if planes
+            .iter()
+            .any(|plane| plane.iter().any(|sample| !sample.is_finite()))
+        {
             return self.metrics;
         }
 
         let mut offset = 0;
         let mut completed_block = false;
 
-        while offset < left.len() {
-            let samples = self.samples_until_block.min(left.len() - offset);
-            let end = offset + samples;
+        while offset < samples {
+            let count = self.samples_until_block.min(samples - offset);
+            let end = offset + count;
 
             if self
                 .analyzer
-                .push_planar::<f32>(&[&left[offset..end], &right[offset..end]])
+                .push_planar::<f32>(&planes.map(|plane| &plane[offset..end]))
                 .is_err()
             {
                 return self.metrics;
             }
 
-            self.samples_until_block -= samples;
+            self.samples_until_block -= count;
             offset = end;
 
             if self.samples_until_block == 0 {
@@ -156,18 +199,32 @@ pub struct LoudnessMeter {
     control: LoudnessMeterControl,
     analyzer: Option<LoudnessAnalyzer>,
     sample_rate: u32,
+    layout: &'static [Speaker],
 }
 
 impl LoudnessMeter {
     pub fn new(sample_rate: u32, control: LoudnessMeterControl) -> Self {
+        Self::new_for_layout(sample_rate, control, &[Speaker::Left, Speaker::Right])
+    }
+
+    pub fn new_for_layout(
+        sample_rate: u32,
+        control: LoudnessMeterControl,
+        layout: &'static [Speaker],
+    ) -> Self {
         Self {
             control,
             analyzer: None,
             sample_rate,
+            layout,
         }
     }
 
     pub fn process_samples(&mut self, left: &[f32], right: &[f32]) {
+        self.process_planar([left, right]);
+    }
+
+    pub fn process_planar<const N: usize>(&mut self, planes: [&[f32]; N]) {
         if !self.control.active() {
             self.analyzer = None;
 
@@ -175,12 +232,11 @@ impl LoudnessMeter {
         }
 
         if self.analyzer.is_none() {
-            self.analyzer = LoudnessAnalyzer::new(self.sample_rate).ok();
+            self.analyzer = LoudnessAnalyzer::new_for_layout(self.sample_rate, self.layout).ok();
         }
 
         if let Some(analyzer) = &mut self.analyzer {
-            self.control
-                .set_metrics(analyzer.process_samples(left, right));
+            self.control.set_metrics(analyzer.process_planar(planes));
         }
     }
 }
@@ -191,6 +247,40 @@ mod tests {
     use crate::test_support::Audio as TestAudio;
 
     use super::*;
+
+    #[test]
+    fn surround_weights_center_and_rear_channels_and_excludes_lfe_from_loudness() {
+        let layout = [
+            Speaker::Left,
+            Speaker::Right,
+            Speaker::Center,
+            Speaker::LowFrequency,
+            Speaker::RearLeft,
+            Speaker::RearRight,
+        ];
+        let rate = 48_000;
+        let tone: Vec<_> = (0..rate)
+            .map(|index| (std::f32::consts::TAU * 997.0 * index as f32 / rate as f32).sin() * 0.2)
+            .collect();
+        let silence = vec![0.0; tone.len()];
+        let measure = |channel| {
+            let mut analyzer = LoudnessAnalyzer::new_for_layout(rate, &layout).unwrap();
+
+            analyzer.process_planar::<6>(std::array::from_fn(|index| {
+                if index == channel {
+                    &tone[..]
+                } else {
+                    &silence[..]
+                }
+            }))
+        };
+        let center = measure(2).momentary_lufs.unwrap();
+        let rear = measure(4).momentary_lufs.unwrap();
+        let lfe = measure(3);
+
+        assert!((rear - center - 10.0 * 1.41_f64.log10()).abs() < 0.02);
+        assert!(lfe.momentary_lufs.is_none_or(|value| value < -100.0));
+    }
 
     fn audio_frame(left: &[f32], right: &[f32], sample_rate: u32) -> TestAudio {
         let mut frame = TestAudio::new(left.len());

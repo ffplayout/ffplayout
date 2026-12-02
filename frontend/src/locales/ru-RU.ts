@@ -395,6 +395,14 @@ export default {
         finish: 'Добавьте или очистите незаполненные параметры.',
     },
     config: {
+        audioTrackTitle: 'Название дорожки',
+        audioTrackLanguage: 'Язык дорожки',
+        audioChannelMap: 'Маршрутизация каналов',
+        audioChannelMapHelp:
+            'Пользовательская схема отключает неназначенные каналы. Если ничего не назначено, используется стандартное микширование.',
+        audioChannelUnmapped: 'Не назначен',
+        audioChannelMapReset: 'Использовать стандартное микширование',
+        audioMode: 'Аудиодорожки',
         stopThresholdLabel: 'Порог остановки',
         mailSubject: 'Тема',
         mailRecipient: 'Получатель',
@@ -736,6 +744,8 @@ export default {
         timezone: 'Часовой пояс',
     },
     audio: {
+        programLayout: 'Конфигурация каналов звука программы',
+        programLayoutConfirm: 'Если канал запущен, он будет перезапущен, чтобы применить новую конфигурацию звука.',
         title: 'Аудио',
         metersLabel: 'Измерители звука программного выхода',
         volumeMeter: 'Измеритель уровня',

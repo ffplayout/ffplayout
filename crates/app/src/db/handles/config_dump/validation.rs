@@ -252,13 +252,20 @@ fn validate_structured_settings(dump: &ConfigDump) -> Result<(), ProcessError> {
         }
     }
 
-    for (table, column) in [
-        ("config_graphics", "settings"),
-        ("config_output_audio", "channel_map"),
-    ] {
-        for row in &dump.tables[table] {
-            parse_field::<BTreeMap<String, Value>>(table, column, row[column].as_str().unwrap())?;
-        }
+    for row in &dump.tables["config_graphics"] {
+        parse_field::<BTreeMap<String, Value>>(
+            "config_graphics",
+            "settings",
+            row["settings"].as_str().unwrap(),
+        )?;
+    }
+
+    for row in &dump.tables["config_output_audio"] {
+        parse_field::<BTreeMap<String, String>>(
+            "config_output_audio",
+            "channel_map",
+            row["channel_map"].as_str().unwrap(),
+        )?;
     }
 
     for row in &dump.tables["config_graphics_schedule"] {

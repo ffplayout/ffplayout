@@ -814,6 +814,81 @@ async fn new_hls_output_uses_native_options_before_validation() {
 
 #[tokio::test]
 #[serial]
+async fn config_put_preserves_omitted_recording_audio_and_accepts_explicit_stereo() {
+    use ffplayout::utils::config::{OutputAudioMode, OutputMode, StreamType};
+
+    let fixture = security_fixture().await;
+    let pool = &fixture.state.pool;
+    let admin = access_token(&fixture.state, 2).await;
+    let mut config = PlayoutConfig::new(pool, 1, None).await.unwrap();
+    let path = env::current_dir()
+        .unwrap()
+        .join("target")
+        .join(format!("recording-audio-api-{}", uuid_for_test()));
+
+    config.audio.program_layout = Some("5.1".into());
+    config.output.mode = OutputMode::Stream;
+    config.output.stream_type = StreamType::Srt;
+    config.output.stream_url = "srt://127.0.0.1:5002".into();
+    config.output.muxer_options.clear();
+    config.output.audio_mode = Some(OutputAudioMode::StereoAndSurround);
+    config.recording.enable = true;
+    config.recording.source = EncodingSource::Stream;
+    config.recording.source_output_id = Some(config.output.id);
+    config.recording.path = path.to_string_lossy().into_owned();
+    config.recording.surround_audio = true;
+    let save = |payload| {
+        fixture.app.clone().oneshot(json_request(
+            "PUT",
+            "/api/playout/config/1",
+            Some(&admin),
+            payload,
+        ))
+    };
+
+    let response = save(serde_json::to_value(&config).unwrap()).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+    let mut legacy = serde_json::to_value(&config).unwrap();
+    legacy["recording"]
+        .as_object_mut()
+        .unwrap()
+        .remove("surround_audio");
+    legacy["general"]["stop_threshold"] = json!(17.0);
+
+    assert_eq!(save(legacy).await.unwrap().status(), StatusCode::OK);
+    assert!(
+        handles::select_recording(pool, 1)
+            .await
+            .unwrap()
+            .surround_audio
+    );
+
+    config.output.audio_mode = Some(OutputAudioMode::Stereo);
+    config.recording.surround_audio = false;
+
+    assert_eq!(
+        save(serde_json::to_value(&config).unwrap())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert!(
+        !handles::select_recording(pool, 1)
+            .await
+            .unwrap()
+            .surround_audio
+    );
+
+    fs::remove_dir(path).unwrap();
+}
+
+#[tokio::test]
+#[serial]
 async fn unwritable_channel_and_recording_paths_are_rejected_before_database_changes() {
     let fixture = security_fixture().await;
     let admin = access_token(&fixture.state, 2).await;

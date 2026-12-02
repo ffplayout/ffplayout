@@ -261,12 +261,20 @@ audio settings reuse one encoder and mux its packets into each rendition.
 
 To publish one AAC playlist shared by all video renditions, select **Native**
 and enable **Shared audio track** in the HLS settings. The shared track uses
-the base output's audio bitrate. This works with MPEG-TS (H.264) and fMP4. For API
+the base output's audio bitrate unless the stereo track overrides it. This
+works with MPEG-TS (H.264) and fMP4. For API
 configuration, the switch is stored as `hls_shared_audio=1` in the muxer
 options. Changing the switch starts a fresh live window. Use the master
 playlist for playback with shared audio. The audio playlist is named
 `audio.m3u8`, with segments named `audio_*`. With shared audio enabled,
 `audio` is reserved as a rendition name.
+
+With **5.1** selected for program audio, native HLS can publish **Stereo + 5.1**
+in both containers. The master playlist offers stereo by default and 5.1 as a
+second track in `audio_51.m3u8`. All video renditions share both tracks. In the
+output editor, each track has its own language, title, encoder settings and
+optional channel mapping. Independent SRT outputs can also use **5.1** by
+itself. Packet-copy recordings can select the 5.1 track of a dual-track output.
 
 **It is recommended to serve the HLS stream with nginx or another web server,
 and not with ffplayout (which is more meant for previewing).**

@@ -16,7 +16,7 @@ mod packager_bench;
 mod recovery_tests;
 
 use crate::{
-    HlsHealth,
+    AudioOutputMode, HlsHealth, ProgramAudioLayout,
     analysis::{audio_level::AudioLevelMeter, loudness::LoudnessMeter},
     audio_mixer::AudioEffectChain,
     benchmark::{self, Stage},
@@ -39,7 +39,8 @@ use super::{
 };
 
 use super::encoding::{
-    AudioOutputStream, EncodeFrame, EncodedPacket, EncodingWorkers, VideoOutputStream,
+    AudioOutputStream, EncodeFrame, EncodedPacket, EncodingWorkers, RenditionParameters,
+    VideoOutputStream,
 };
 
 pub(super) struct EncodedOutput {
@@ -48,7 +49,7 @@ pub(super) struct EncodedOutput {
     mux: MuxOutput,
     encoding_workers: Option<EncodingWorkers>,
     video_stream_indices: Vec<usize>,
-    audio_stream_indices: Vec<usize>,
+    recording_audio_stream_index: Option<usize>,
     video_streams: Vec<VideoOutputStream>,
     audio_streams: Vec<AudioOutputStream>,
     subtitle_streams: Vec<SubtitleOutputStream>,
@@ -111,6 +112,8 @@ impl EncodedOutput {
         recording_cfg.audio_codec = encode.audio_codec.clone();
         recording_cfg.audio_options = encode.audio_options.clone();
         recording_cfg.audio_bitrate = encode.audio_bitrate;
+        recording_cfg.audio_output_mode = AudioOutputMode::default();
+        recording_cfg.audio_track_settings = Default::default();
         recording_cfg.audio_effects = crate::AudioEffectsControl::default();
         recording_cfg.audio_level_callback = None;
         recording_cfg.audio_frame_callback = None;
@@ -162,7 +165,7 @@ impl EncodedOutput {
         path: &str,
         cfg: &OutputConfig,
         output_format: EncodedFormat,
-        parameters: Vec<(codec::Parameters, codec::Parameters)>,
+        parameters: Vec<RenditionParameters>,
         network_shutdown: Arc<NetworkShutdown>,
     ) -> Result<Self> {
         let health = matches!(output_format, EncodedFormat::Hls { .. }).then(HlsHealth::new);
@@ -184,10 +187,32 @@ impl EncodedOutput {
         output_format: EncodedFormat,
         hls_health: Option<HlsHealth>,
         paced: bool,
-        parameters: Option<Vec<(codec::Parameters, codec::Parameters)>>,
+        parameters: Option<Vec<RenditionParameters>>,
         network_shutdown: Option<Arc<NetworkShutdown>>,
     ) -> Result<Self> {
         validate_output_metadata(&cfg.metadata_options).map_err(anyhow::Error::msg)?;
+        let surround_hls = matches!(output_format, EncodedFormat::Hls { .. })
+            && cfg.audio_output_mode == AudioOutputMode::StereoAndSurround51
+            && cfg
+                .muxer_options
+                .get("ffplayout_packager")
+                .is_some_and(|value| value == "native");
+        ensure!(
+            cfg.audio_output_mode == AudioOutputMode::default()
+                || surround_hls
+                || matches!(&output_format, EncodedFormat::Stream { muxer } if muxer == "mpegts"),
+            "non-stereo audio requires MPEG-TS streaming or native HLS with stereo"
+        );
+        if parameters.is_none() {
+            ensure!(
+                cfg.program_audio_layout == ProgramAudioLayout::Surround51
+                    || !cfg
+                        .audio_output_mode
+                        .layouts()
+                        .any(|layout| layout == ProgramAudioLayout::Surround51),
+                "5.1 output requires a 5.1 program layout"
+            );
+        }
 
         match &output_format {
             EncodedFormat::Hls { .. } => {
@@ -245,17 +270,16 @@ impl EncodedOutput {
                 .get("ffplayout_packager")
                 .is_some_and(|value| value == "native");
         let native_format = if native_hls {
-            let (video, audio) = if let Some((video, audio)) =
-                parameters.as_ref().and_then(|tracks| tracks.first())
-            {
-                (video.id(), audio.id())
-            } else {
-                let video = codec::encoder::find_by_name(&cfg.video_codec)
-                    .context("native HLS video encoder is unavailable")?;
-                let audio = codec::encoder::find_by_name(&cfg.audio_codec)
-                    .context("native HLS audio encoder is unavailable")?;
-                (video.id(), audio.id())
-            };
+            let (video, audio) =
+                if let Some(rendition) = parameters.as_ref().and_then(|tracks| tracks.first()) {
+                    (rendition.video.id(), rendition.audio[0].id())
+                } else {
+                    let video = codec::encoder::find_by_name(&cfg.video_codec)
+                        .context("native HLS video encoder is unavailable")?;
+                    let audio = codec::encoder::find_by_name(&cfg.audio_codec)
+                        .context("native HLS audio encoder is unavailable")?;
+                    (video.id(), audio.id())
+                };
             let fragmented = crate::native_hls_uses_fmp4(
                 video.name(),
                 audio.name(),
@@ -268,17 +292,19 @@ impl EncodedOutput {
         } else {
             None
         };
-        let shared_audio = native_hls
-            && cfg
-                .muxer_options
-                .get("hls_shared_audio")
-                .is_some_and(|value| value == "1");
+        let shared_audio = surround_hls
+            || (native_hls
+                && cfg
+                    .muxer_options
+                    .get("hls_shared_audio")
+                    .is_some_and(|value| value == "1"));
         if shared_audio {
             ensure!(
-                !hls_variants.is_empty()
+                (!hls_variants.is_empty() || surround_hls)
                     && hls_variants
                         .iter()
-                        .all(|variant| variant.name != ff_hls::SHARED_AUDIO_NAME),
+                        .all(|variant| variant.name != ff_hls::SHARED_AUDIO_NAME
+                            && (!surround_hls || variant.name != ff_hls::SURROUND_AUDIO_NAME)),
                 "shared HLS audio requires named video variants with distinct playlist names"
             );
             ensure!(
@@ -317,7 +343,7 @@ impl EncodedOutput {
             video_bitrate: 0,
             audio_bitrate: 0,
         }];
-        let uses_var_stream_map = !hls_variants.is_empty() || vtt_subtitles;
+        let uses_var_stream_map = !hls_variants.is_empty() || vtt_subtitles || surround_hls;
         let variants_for_naming: &[HlsVariant] = if hls_variants.is_empty() && vtt_subtitles {
             &default_variant
         } else {
@@ -348,6 +374,12 @@ impl EncodedOutput {
                     ff_hls::SHARED_AUDIO_NAME,
                 )?);
             }
+            if surround_hls {
+                resume_playlists.push(hls::resolved_variant_playlist_path(
+                    path,
+                    ff_hls::SURROUND_AUDIO_NAME,
+                )?);
+            }
             let master_playlist = uses_var_stream_map.then(|| {
                 hls::master_playlist_path(path)
                     .to_string_lossy()
@@ -367,7 +399,11 @@ impl EncodedOutput {
         let mut staged_hls = None;
         let mut hls_start_number = None;
         if let Some(session) = &hls_session {
-            if session.requires_replacement(native_format, shared_audio)? {
+            if session.requires_audio_group_replacement(
+                native_format,
+                shared_audio,
+                surround_hls,
+            )? {
                 let previous = session.replacement(vtt_subtitles)?;
                 if native_hls {
                     replacement = Some(previous);
@@ -464,21 +500,37 @@ impl EncodedOutput {
         let mut audio_streams: Vec<AudioOutputStream> = Vec::with_capacity(stream_count);
         let mut audio_bitrates = Vec::new();
         let mut subtitle_streams = Vec::with_capacity(usize::from(vtt_subtitles));
+        let mut video_stream_indices = Vec::with_capacity(stream_count);
+        let mut audio_stream_indices = Vec::with_capacity(stream_count);
+        let layouts: Vec<_> = cfg
+            .audio_output_mode
+            .layouts()
+            .take(if surround_hls { 1 } else { 2 })
+            .collect();
 
         for index in 0..stream_count {
             let variant = hls_variants.get(index);
+            video_stream_indices.push(octx.nb_streams() as usize);
+            audio_stream_indices.push(octx.nb_streams() as usize + 1);
+
             if let Some(parameters) = &parameters {
                 anyhow::ensure!(
                     parameters.len() == stream_count,
                     "encoding rendition count must match the muxer"
                 );
-                let (video, audio) = &parameters[index];
+                let rendition = &parameters[index];
                 let mut stream = octx.add_stream(codec::Id::None)?;
-                stream.set_parameters(video.clone());
+                stream.set_parameters(rendition.video.clone());
                 stream.set_time_base(cfg.video_time_base);
-                let mut stream = octx.add_stream(codec::Id::None)?;
-                stream.set_parameters(audio.clone());
-                stream.set_time_base(cfg.audio_time_base);
+
+                for (audio, layout) in rendition.audio.iter().zip(&layouts) {
+                    let mut stream = octx.add_stream(codec::Id::None)?;
+
+                    stream.set_parameters(audio.clone());
+                    stream.set_time_base(cfg.audio_time_base);
+                    set_audio_labels(&mut stream, cfg.audio_track(*layout))?;
+                }
+
                 continue;
             }
             video_streams.push(open_video_stream(
@@ -497,12 +549,45 @@ impl EncodedOutput {
 
                 stream.set_parameters(&encoder.encoder);
                 stream.set_time_base(cfg.audio_time_base);
-                encoder.stream_indices.push(index);
+                if !shared_audio {
+                    encoder.stream_indices.push(index);
+                }
             } else {
-                audio_streams.push(open_audio_stream(&mut octx, cfg, global_header, variant)?);
+                for &layout in &layouts {
+                    audio_streams.push(open_audio_stream(
+                        &mut octx,
+                        cfg,
+                        global_header,
+                        variant,
+                        layout,
+                    )?);
+                }
                 audio_bitrates.push(bitrate);
             }
         }
+
+        if surround_hls {
+            if let Some(parameters) = &parameters {
+                let surround = parameters
+                    .first()
+                    .and_then(|rendition| rendition.audio.get(1))
+                    .context("native HLS surround encoding parameters missing")?;
+                let mut stream = octx.add_stream(codec::Id::None)?;
+
+                stream.set_parameters(surround.clone());
+                stream.set_time_base(cfg.audio_time_base);
+            } else {
+                audio_streams.push(open_audio_stream(
+                    &mut octx,
+                    cfg,
+                    global_header,
+                    hls_variants.first(),
+                    ProgramAudioLayout::Surround51,
+                )?);
+            }
+        }
+
+        AudioOutputStream::use_frame_size(&mut audio_streams, cfg.sample_rate);
 
         if vtt_subtitles {
             subtitle_streams.push(open_subtitle_stream(&mut octx)?);
@@ -631,6 +716,18 @@ impl EncodedOutput {
             .recording
             .as_ref()
             .map_or(0, |recording| recording.video_stream_index);
+        let recording_audio_stream_index =
+            if cfg.recording.as_ref().is_some_and(|r| r.surround_audio)
+                && cfg.audio_output_mode == AudioOutputMode::StereoAndSurround51
+            {
+                Some(stream_count * 2)
+            } else if shared_audio {
+                audio_stream_indices.first().copied()
+            } else {
+                audio_stream_indices
+                    .get(recording_video_stream_index)
+                    .copied()
+            };
         let recording = if let Some(recording_config) = cfg
             .recording
             .as_ref()
@@ -638,13 +735,22 @@ impl EncodedOutput {
         {
             match (|| -> Result<_> {
                 if let Some(parameters) = &parameters {
-                    let (video, audio) = parameters
+                    let rendition = parameters
                         .get(recording_video_stream_index)
                         .context("recording source rendition is unavailable")?;
                     return RecordingMuxer::open_parameters(
                         recording_config,
-                        (video.clone(), cfg.video_time_base),
-                        (audio.clone(), cfg.audio_time_base),
+                        (rendition.video.clone(), cfg.video_time_base),
+                        (
+                            if recording_config.surround_audio
+                                && cfg.audio_output_mode == AudioOutputMode::StereoAndSurround51
+                            {
+                                parameters[0].audio[1].clone()
+                            } else {
+                                rendition.audio[0].clone()
+                            },
+                            cfg.audio_time_base,
+                        ),
                     );
                 }
                 let video_stream = video_streams
@@ -653,9 +759,8 @@ impl EncodedOutput {
                 let audio_stream = audio_streams
                     .iter()
                     .find(|stream| {
-                        stream
-                            .stream_indices
-                            .contains(&(recording_video_stream_index * 2 + 1))
+                        recording_audio_stream_index
+                            .is_some_and(|index| stream.stream_indices.contains(&index))
                     })
                     .context("recording audio stream index is out of range")?;
 
@@ -702,15 +807,8 @@ impl EncodedOutput {
             video_time_base: cfg.video_time_base,
             mux,
             encoding_workers: None,
-            video_stream_indices: if parameters.is_some() {
-                (0..stream_count).map(|index| index * 2).collect()
-            } else {
-                video_streams
-                    .iter()
-                    .map(|stream| stream.stream_index)
-                    .collect()
-            },
-            audio_stream_indices: (0..stream_count).map(|index| index * 2 + 1).collect(),
+            video_stream_indices,
+            recording_audio_stream_index,
             video_streams,
             audio_streams,
             subtitle_streams,
@@ -721,7 +819,11 @@ impl EncodedOutput {
                 cfg.sample_rate,
                 cfg.audio_level_callback.clone(),
             ),
-            loudness_meter: LoudnessMeter::new(cfg.sample_rate, cfg.loudness_meter_control.clone()),
+            loudness_meter: LoudnessMeter::new_for_layout(
+                cfg.sample_rate,
+                cfg.loudness_meter_control.clone(),
+                cfg.program_audio_layout,
+            ),
             audio_buffer,
             recording,
             recording_video_stream_index,
@@ -760,10 +862,7 @@ impl EncodedOutput {
             .video_stream_indices
             .get(self.recording_video_stream_index)
             == Some(&packet.stream);
-        let audio = self
-            .audio_stream_indices
-            .get(self.recording_video_stream_index)
-            == Some(&packet.stream);
+        let audio = self.recording_audio_stream_index == Some(packet.stream);
         if let Some(recording) = &mut self.recording {
             let result = if video {
                 recording.write_video(&packet.packet, packet.time_base)
@@ -846,23 +945,30 @@ impl EncodedOutput {
     }
 
     pub(super) fn encode_audio(&mut self, frame: &frame::Audio) -> Result<()> {
-        self.encode_audio_with_effects(frame, true)
+        self.encode_audio_with_effects(frame, true, false)
     }
 
     pub(super) fn encode_processed_audio(&mut self, frame: &frame::Audio) -> Result<()> {
-        self.encode_audio_with_effects(frame, false)
+        self.encode_audio_with_effects(frame, false, false)
+    }
+
+    pub(super) fn encode_finite_audio(&mut self, frame: &frame::Audio) -> Result<()> {
+        self.encode_audio_with_effects(frame, false, true)
     }
 
     fn encode_audio_with_effects(
         &mut self,
         frame: &frame::Audio,
         apply_effects: bool,
+        known_finite: bool,
     ) -> Result<()> {
         if frame.samples() == 0 {
             return Ok(());
         }
 
-        let mut processed = apply_effects.then(|| frame.clone());
+        let mut processed = apply_effects
+            .then(|| crate::utils::ffmpeg::reference_audio_frame(frame))
+            .transpose()?;
         let frames = benchmark::measure(Stage::AudioProcess, || {
             let frame = if let Some(frame) = processed.as_mut() {
                 self.audio_effects.process(frame)?;
@@ -873,7 +979,7 @@ impl EncodedOutput {
 
             self.audio_level_meter.process_frame(frame);
             self.loudness_meter.process_frame(frame);
-            self.audio_buffer.push(frame)
+            self.audio_buffer.push_with_finiteness(frame, known_finite)
         })?;
 
         for frame in frames {
@@ -941,8 +1047,23 @@ impl EncodedOutput {
                 return self.submit_encoding(EncodeFrame::Audio(frame));
             }
             for index in 0..self.audio_streams.len() {
-                self.audio_streams[index].submit(&frame)?;
-                self.write_audio_packets(index)?;
+                let mut packets = Vec::new();
+
+                self.audio_streams[index].submit_and_drain(
+                    &frame,
+                    |packet, stream, time_base| {
+                        packets.push(EncodedPacket {
+                            packet,
+                            stream,
+                            time_base,
+                        });
+                        Ok(())
+                    },
+                )?;
+
+                for packet in packets {
+                    self.handle_encoded_packet(packet)?;
+                }
             }
             Ok::<_, anyhow::Error>(())
         })
@@ -1256,17 +1377,45 @@ fn open_audio_stream(
     cfg: &OutputConfig,
     global_header: bool,
     variant: Option<&HlsVariant>,
+    layout: ProgramAudioLayout,
 ) -> Result<AudioOutputStream> {
     let encoder = super::encoding::audio::open_audio_encoder(
         octx.nb_streams() as usize,
         cfg,
         global_header,
         variant,
+        layout,
     )?;
     let mut stream = octx.add_stream(codec::Id::None)?;
     stream.set_parameters(&encoder.encoder);
     stream.set_time_base(cfg.audio_time_base);
+    set_audio_labels(&mut stream, cfg.audio_track(layout))?;
     Ok(encoder)
+}
+fn set_audio_labels(
+    stream: &mut format::stream::StreamMut<'_>,
+    settings: &crate::AudioTrackSettings,
+) -> Result<()> {
+    ensure!(
+        !settings.title.contains('\0') && !settings.language.contains('\0'),
+        "invalid audio track metadata"
+    );
+
+    if !settings.title.is_empty() || !settings.language.is_empty() {
+        let mut metadata = ffmpeg::Dictionary::new();
+
+        if !settings.title.is_empty() {
+            metadata.set("title", &settings.title);
+        }
+
+        if !settings.language.is_empty() {
+            metadata.set("language", &settings.language);
+        }
+
+        stream.set_metadata(metadata);
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1694,6 +1843,206 @@ mod open_tests {
         assert!(output.is_ok(), "expected CBR encoder options to be valid");
         drop(output);
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn srt_receiver_gets_stereo_and_surround_pids() {
+        use std::{net::UdpSocket, sync::mpsc, thread};
+
+        ffmpeg::init().unwrap();
+
+        let reservation = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let url = format!("srt://{}", reservation.local_addr().unwrap());
+        let listen = format!("{url}?mode=listener&listen_timeout=3000000&timeout=3000000");
+        let (ready, received) = mpsc::sync_channel(0);
+        let (finished, wait_for_finish) = mpsc::channel();
+        let receiver = thread::spawn(move || {
+            let mut options = ffmpeg::Dictionary::new();
+            options.set("analyzeduration", "300000");
+            options.set("probesize", "32768");
+            drop(reservation);
+            let input = format::input_with_dictionary(&listen, options).unwrap();
+            let tracks: Vec<_> = input
+                .streams()
+                .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Audio)
+                .map(|stream| {
+                    let decoder = codec::context::Context::from_parameters(stream.parameters())
+                        .unwrap()
+                        .decoder()
+                        .audio()
+                        .unwrap();
+
+                    (stream.id(), decoder.channel_layout())
+                })
+                .collect();
+
+            assert_eq!(tracks.len(), 2);
+            assert_ne!(tracks[0].0, tracks[1].0);
+            assert_eq!(tracks[0].1, ChannelLayout::STEREO);
+            assert_eq!(tracks[1].1, ChannelLayout::_5POINT1_BACK);
+            ready.send(()).unwrap();
+            wait_for_finish
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+        });
+        let cfg = OutputConfig::new(64, 64, 25, 48_000)
+            .with_stream_type(crate::StreamType::Srt)
+            .with_program_audio_layout(ProgramAudioLayout::Surround51)
+            .with_audio_output_mode(AudioOutputMode::StereoAndSurround51);
+        let mut output = EncodedOutput::open(
+            &url,
+            &cfg,
+            EncodedFormat::Stream {
+                muxer: "mpegts".to_string(),
+            },
+        )
+        .unwrap();
+
+        for pts in 0..15 {
+            let mut video = frame::Video::new(Pixel::YUV420P, 64, 64);
+            let audio = crate::utils::ffmpeg::silent_audio(
+                48_000,
+                ChannelLayout::_5POINT1_BACK,
+                1920,
+                pts * 1920,
+            );
+
+            video.set_pts(Some(pts));
+            for plane in 0..video.planes() {
+                video.data_mut(plane).fill(128);
+            }
+            output.encode_video(&video).unwrap();
+            output.encode_processed_audio(&audio).unwrap();
+        }
+
+        received.recv_timeout(Duration::from_secs(5)).unwrap();
+        output.finish().unwrap();
+        finished.send(()).unwrap();
+        receiver.join().unwrap();
+    }
+
+    #[test]
+    fn mpegts_audio_tracks_use_independent_codec_frame_sizes() {
+        ffmpeg::init().unwrap();
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("independent.ts");
+        let cfg = OutputConfig::new(64, 64, 25, 48_000)
+            .with_program_audio_layout(ProgramAudioLayout::Surround51)
+            .with_audio_output_mode(AudioOutputMode::StereoAndSurround51)
+            .with_audio_track_settings(
+                Default::default(),
+                crate::AudioTrackSettings {
+                    language: "deu".into(),
+                    codec: Some("ac3".into()),
+                    bitrate: Some(384_000),
+                    ..Default::default()
+                },
+            );
+        let mut output = EncodedOutput::open(
+            path.to_str().unwrap(),
+            &cfg,
+            EncodedFormat::Stream {
+                muxer: "mpegts".to_string(),
+            },
+        )
+        .unwrap()
+        .threaded()
+        .unwrap();
+
+        for pts in 0..50 {
+            let mut video = frame::Video::new(Pixel::YUV420P, 64, 64);
+            let audio = crate::utils::ffmpeg::silent_audio(
+                48_000,
+                ChannelLayout::_5POINT1_BACK,
+                1920,
+                pts * 1920,
+            );
+
+            video.set_pts(Some(pts));
+            for plane in 0..video.planes() {
+                video.data_mut(plane).fill(128);
+            }
+            output.encode_video(&video).unwrap();
+            output.encode_processed_audio(&audio).unwrap();
+        }
+
+        output.finish().unwrap();
+
+        let mut input = format::input(&path).unwrap();
+        let surround = input
+            .streams()
+            .find(|stream| stream.parameters().id() == codec::Id::AC3)
+            .unwrap();
+        assert_eq!(surround.metadata().get("language"), Some("deu"));
+
+        let mut counts = [0; 2];
+        for (stream, _) in input.packets() {
+            match stream.parameters().id() {
+                codec::Id::AAC => counts[0] += 1,
+                codec::Id::AC3 => counts[1] += 1,
+                _ => {}
+            }
+        }
+
+        assert!(counts[0] >= 93 && counts[1] >= 62, "{counts:?}");
+    }
+
+    #[test]
+    fn mpegts_encodes_the_program_in_its_selected_layout() {
+        ffmpeg::init().unwrap();
+
+        for layout in [
+            crate::ProgramAudioLayout::Mono,
+            crate::ProgramAudioLayout::Surround51,
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("program.ts");
+            let mut cfg = OutputConfig::new(64, 64, 25, 48_000);
+            cfg.program_audio_layout = layout;
+            cfg.audio_output_mode = AudioOutputMode::Single(layout);
+            let mut output = EncodedOutput::open(
+                path.to_str().unwrap(),
+                &cfg,
+                EncodedFormat::Stream {
+                    muxer: "mpegts".to_string(),
+                },
+            )
+            .unwrap();
+
+            for index in 0..15 {
+                let mut video = frame::Video::new(Pixel::YUV420P, 64, 64);
+                let mut audio =
+                    crate::utils::ffmpeg::silent_audio(48_000, layout.ffmpeg(), 1920, index * 1920);
+
+                video.set_pts(Some(index));
+                for plane in 0..video.planes() {
+                    video
+                        .data_mut(plane)
+                        .fill(if plane == 0 { 16 } else { 128 });
+                }
+                for channel in 0..audio.planes() {
+                    audio
+                        .plane_mut::<f32>(channel)
+                        .fill(0.01 * (channel + 1) as f32);
+                }
+
+                output.encode_video(&video).unwrap();
+                output.encode_processed_audio(&audio).unwrap();
+            }
+
+            output.finish().unwrap();
+
+            let input = format::input(&path).unwrap();
+            let stream = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
+            let decoder = codec::context::Context::from_parameters(stream.parameters())
+                .unwrap()
+                .decoder()
+                .audio()
+                .unwrap();
+
+            assert_eq!(decoder.channel_layout(), layout.ffmpeg());
+        }
     }
 
     #[test]

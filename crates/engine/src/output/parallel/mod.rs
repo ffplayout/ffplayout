@@ -459,7 +459,10 @@ impl OutputDestination {
 
 pub(super) enum Message {
     Video(Arc<ProgramVideo>),
-    Audio(frame::Audio),
+    Audio {
+        frame: frame::Audio,
+        known_finite: bool,
+    },
     Rate(f64),
     Destinations(Vec<OutputDestination>),
     Subtitles(String, i64, i64, Option<i64>),
@@ -739,6 +742,7 @@ impl ParallelOutput {
             config.destinations.len() <= 8,
             "at most eight outputs are supported"
         );
+        validate_program_audio(config, &config.destinations)?;
         let (forwards, destinations): (Vec<_>, Vec<_>) = config
             .destinations
             .iter()
@@ -775,7 +779,11 @@ impl ParallelOutput {
             paced,
             meters: Mutex::new((
                 AudioLevelMeter::new(config.sample_rate, config.audio_level_callback.clone()),
-                LoudnessMeter::new(config.sample_rate, config.loudness_meter_control.clone()),
+                LoudnessMeter::new_for_layout(
+                    config.sample_rate,
+                    config.loudness_meter_control.clone(),
+                    config.program_audio_layout,
+                ),
             )),
             compositor: Arc::new(Mutex::new(VideoCompositor::new(
                 config.logo.as_ref().map(|logo| logo.position.clone()),
@@ -793,6 +801,7 @@ impl ParallelOutput {
 
             return Ok(());
         };
+        validate_program_audio(&self.config, &destinations)?;
         // A new configuration replaces failed groups right away.
         self.failures
             .lock()
@@ -815,6 +824,9 @@ impl ParallelOutput {
             let reusable = previous.iter().position(|worker| {
                 worker.id == root.id
                     && worker.encoding_revision == root.config.encoding_revision
+                    && worker.destinations.first().is_none_or(|old| {
+                        old.config.audio_output_mode == root.config.audio_output_mode
+                    })
                     && gop.is_multiple_of(worker.gop.max(1))
                     && !worker.control.cancelled()
             });
@@ -1100,6 +1112,10 @@ impl ParallelOutput {
     }
 
     pub(crate) fn encode_audio(&self, frame: &frame::Audio) -> Result<()> {
+        self.queue_audio(frame, false)
+    }
+
+    fn queue_audio(&self, frame: &frame::Audio, known_finite: bool) -> Result<()> {
         self.pace(frame.pts(), self.audio_time_base);
         if self.paced {
             let mut meters = self.meters.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1116,7 +1132,10 @@ impl ParallelOutput {
         Self::wait_for_encoding_capacity(&workers, bytes, timestamp);
         for worker in workers.iter() {
             worker.send(
-                Message::Audio(reference_audio_frame(frame)?),
+                Message::Audio {
+                    frame: reference_audio_frame(frame)?,
+                    known_finite,
+                },
                 bytes,
                 timestamp,
             );
@@ -1127,6 +1146,10 @@ impl ParallelOutput {
 
     pub(crate) fn encode_processed_audio(&self, frame: &frame::Audio) -> Result<()> {
         self.encode_audio(frame)
+    }
+
+    pub(super) fn encode_finite_audio(&self, frame: &frame::Audio) -> Result<()> {
+        self.queue_audio(frame, true)
     }
 
     pub(crate) fn set_playout_rate(&self, rate: f64) {
@@ -1251,6 +1274,25 @@ impl Drop for ParallelOutput {
             let _ = worker.join();
         }
     }
+}
+
+fn validate_program_audio(
+    program: &OutputConfig,
+    destinations: &[OutputDestination],
+) -> Result<()> {
+    ensure!(
+        program.program_audio_layout == crate::ProgramAudioLayout::Surround51
+            || destinations.iter().all(|output| {
+                !output
+                    .config
+                    .audio_output_mode
+                    .layouts()
+                    .any(|layout| layout == crate::ProgramAudioLayout::Surround51)
+            }),
+        "5.1 output requires a 5.1 program layout"
+    );
+
+    Ok(())
 }
 
 pub(super) fn destination_mux(destination: &OutputDestination) -> Result<(String, EncodedFormat)> {
@@ -1917,6 +1959,226 @@ mod tests {
         current.set(7, "failed", None);
         old.reconnectable(7, false);
         assert!(status.can_retry(7));
+    }
+
+    #[test]
+    fn parallel_mpegts_routes_both_audio_tracks_on_the_same_clock() {
+        use crate::{AudioOutputMode, ProgramAudioLayout};
+        use ffmpeg_next::{Rescale, codec, format, media, rescale};
+
+        ffmpeg_next::init().unwrap();
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("dual-audio.ts");
+        let mut config = OutputConfig::new(64, 64, 25, 48_000)
+            .with_program_audio_layout(ProgramAudioLayout::Surround51);
+        config
+            .video_options
+            .insert("preset".into(), "ultrafast".into());
+        config
+            .video_options
+            .insert("tune".into(), "zerolatency".into());
+        for (id, name, stream_type, mode) in [
+            (
+                1,
+                "dual-audio.ts",
+                crate::StreamType::Srt,
+                AudioOutputMode::StereoAndSurround51,
+            ),
+            (
+                2,
+                "surround.ts",
+                crate::StreamType::Srt,
+                AudioOutputMode::Single(ProgramAudioLayout::Surround51),
+            ),
+            (
+                3,
+                "stereo.flv",
+                crate::StreamType::Rtmp,
+                AudioOutputMode::default(),
+            ),
+        ] {
+            let mut destination = config
+                .clone()
+                .with_stream_type(stream_type)
+                .with_audio_output_mode(mode);
+            destination.destinations.clear();
+
+            config.destinations.push(OutputDestination {
+                id,
+                config: destination,
+                target: OutputTarget::Stream {
+                    url: directory.path().join(name).to_string_lossy().into_owned(),
+                },
+            });
+        }
+        let recording_path = directory.path().join("recording");
+        config.destinations[0].config.recording = Some(
+            crate::RecordingConfig::new(recording_path.to_string_lossy(), 60)
+                .with_surround_audio(true),
+        );
+        let hls_path = directory.path().join("hls");
+        let mut hls = config
+            .clone()
+            .with_audio_output_mode(AudioOutputMode::StereoAndSurround51);
+        hls.destinations.clear();
+        hls.muxer_options
+            .insert("ffplayout_packager".into(), "native".into());
+        config.destinations.push(OutputDestination {
+            id: 4,
+            config: hls,
+            target: OutputTarget::Hls {
+                playlist: hls_path.join("base.m3u8").to_string_lossy().into_owned(),
+                variants: ["base", "other"]
+                    .into_iter()
+                    .map(|name| HlsVariant {
+                        name: name.into(),
+                        width: 64,
+                        height: 64,
+                        audio_bitrate: 128_000,
+                        video_bitrate: 400_000,
+                    })
+                    .collect(),
+                subtitle: None,
+                segment_seconds: 1,
+                list_size: 4,
+            },
+        });
+        let borrowed_path = directory.path().join("borrowed.ts");
+        let borrowed_recording = directory.path().join("borrowed-recording");
+        let mut borrowed = config.destinations[0].config.clone();
+        borrowed.audio_output_mode = AudioOutputMode::default();
+        borrowed.encoding_source = Some((4, 1));
+        borrowed.recording = Some(crate::RecordingConfig::new(
+            borrowed_recording.to_string_lossy(),
+            60,
+        ));
+        config.destinations.push(OutputDestination {
+            id: 5,
+            config: borrowed,
+            target: OutputTarget::Stream {
+                url: borrowed_path.to_string_lossy().into_owned(),
+            },
+        });
+        let output = ParallelOutput::start(&config, false).unwrap();
+
+        for pts in 0..50 {
+            let mut video = frame::Video::new(Pixel::YUV420P, 64, 64);
+            let mut audio = crate::utils::ffmpeg::silent_audio(
+                48_000,
+                ChannelLayout::_5POINT1_BACK,
+                1920,
+                pts * 1920,
+            );
+
+            video.set_pts(Some(pts));
+
+            for plane in 0..video.planes() {
+                video.data_mut(plane).fill(128);
+            }
+
+            audio.plane_mut::<f32>(2).fill(0.1);
+            output.encode_video(&video).unwrap();
+            output.encode_finite_audio(&audio).unwrap();
+        }
+
+        output.finish().unwrap();
+
+        let mut input = format::input(&path).unwrap();
+        let audio: Vec<_> = input
+            .streams()
+            .filter(|stream| stream.parameters().medium() == media::Type::Audio)
+            .map(|stream| {
+                let decoder = codec::context::Context::from_parameters(stream.parameters())
+                    .unwrap()
+                    .decoder()
+                    .audio()
+                    .unwrap();
+
+                (stream.index(), stream.id(), decoder.channel_layout())
+            })
+            .collect();
+
+        assert_eq!(audio.len(), 2);
+        assert_ne!(audio[0].1, audio[1].1);
+        assert_eq!(audio[0].2, ChannelLayout::STEREO);
+        assert_eq!(audio[1].2, ChannelLayout::_5POINT1_BACK);
+
+        let mut audio_pts = [Vec::new(), Vec::new()];
+        let mut first_video = None;
+
+        for (stream, packet) in input.packets() {
+            let pts = packet
+                .pts()
+                .unwrap()
+                .rescale(stream.time_base(), rescale::TIME_BASE);
+
+            if let Some(track) = audio
+                .iter()
+                .position(|(index, ..)| *index == stream.index())
+            {
+                audio_pts[track].push(pts);
+            } else if stream.parameters().medium() == media::Type::Video {
+                first_video.get_or_insert(pts);
+            }
+        }
+
+        assert!(audio_pts[0].len() >= 45);
+        assert_eq!(audio_pts[0], audio_pts[1]);
+        assert!(audio_pts[0][0].abs_diff(first_video.unwrap()) < 22_000);
+
+        for (name, expected) in [
+            ("surround.ts", ChannelLayout::_5POINT1_BACK),
+            ("stereo.flv", ChannelLayout::STEREO),
+            ("borrowed.ts", ChannelLayout::STEREO),
+        ] {
+            let input = format::input(&directory.path().join(name)).unwrap();
+            let mut tracks = input
+                .streams()
+                .filter(|stream| stream.parameters().medium() == media::Type::Audio);
+            let audio = tracks.next().unwrap();
+            let decoder = codec::context::Context::from_parameters(audio.parameters())
+                .unwrap()
+                .decoder()
+                .audio()
+                .unwrap();
+
+            assert_eq!(decoder.channel_layout(), expected);
+            assert!(tracks.next().is_none());
+        }
+        let master = std::fs::read_to_string(hls_path.join("master.m3u8")).unwrap();
+        assert_eq!(master.matches("#EXT-X-MEDIA:TYPE=AUDIO,").count(), 2);
+
+        for (path, expected) in [
+            (recording_path, ChannelLayout::_5POINT1_BACK),
+            (borrowed_recording, ChannelLayout::STEREO),
+        ] {
+            let file = std::fs::read_dir(path)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            let mut recording = format::input(&file).unwrap();
+            let mut audio = recording
+                .streams()
+                .filter(|stream| stream.parameters().medium() == media::Type::Audio);
+            let stream = audio.next().unwrap();
+            let index = stream.index();
+            let decoder = codec::context::Context::from_parameters(stream.parameters())
+                .unwrap()
+                .decoder()
+                .audio()
+                .unwrap();
+
+            assert_eq!(decoder.channel_layout(), expected);
+            assert!(audio.next().is_none());
+            assert!(
+                recording
+                    .packets()
+                    .any(|(stream, _)| stream.index() == index)
+            );
+        }
     }
 
     #[test]
@@ -2893,7 +3155,10 @@ mod tests {
                         .map(|plane| audio.data(plane).len())
                         .sum();
                     worker.send(
-                        Message::Audio(audio),
+                        Message::Audio {
+                            frame: audio,
+                            known_finite: false,
+                        },
                         bytes,
                         Some(index * 40_000 + part * 20_000),
                     );

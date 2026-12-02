@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+use crate::db::handles::{create_channel_records, db_migrate, select_global};
+
 use super::*;
 
 async fn pool() -> SqlitePool {
@@ -9,7 +11,7 @@ async fn pool() -> SqlitePool {
         .await
         .unwrap();
 
-    super::super::db_migrate(&pool).await.unwrap();
+    db_migrate(&pool).await.unwrap();
 
     pool
 }
@@ -22,6 +24,22 @@ async fn full_settings_roundtrip() {
 
     restore(&target, original.clone()).await.unwrap();
     assert_eq!(export(&target).await.unwrap(), original);
+}
+
+#[tokio::test]
+async fn restores_exports_from_before_recording_audio_selection() {
+    let source = populated().await;
+    let target = pool().await;
+    let expected = export(&source).await.unwrap();
+    let mut legacy = expected.clone();
+
+    for recording in legacy.tables.get_mut("config_recording").unwrap() {
+        assert_eq!(recording.remove("surround_audio"), Some(Value::from(0)));
+    }
+
+    restore(&target, legacy).await.unwrap();
+
+    assert_eq!(export(&target).await.unwrap(), expected);
 }
 
 async fn populated() -> SqlitePool {
@@ -53,7 +71,7 @@ async fn populated() -> SqlitePool {
 async fn restores_every_persistent_table_with_sparse_ids_and_relationships() {
     let source = populated().await;
 
-    super::super::create_channel_records(
+    create_channel_records(
         &source,
         crate::db::models::Channel {
             name: "Another channel".into(),
@@ -111,12 +129,7 @@ async fn restores_every_persistent_table_with_sparse_ids_and_relationships() {
             .unwrap(),
         0
     );
-    assert!(
-        super::super::select_global(&target)
-            .await
-            .unwrap()
-            .setup_completed
-    );
+    assert!(select_global(&target).await.unwrap().setup_completed);
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT secret FROM config_global")
             .fetch_one(&target)
@@ -294,6 +307,7 @@ async fn rejects_invalid_structured_settings_and_encoding_cycles() {
         ("config_output_audio", "encoder_options", "[]"),
         ("config_graphics", "settings", "[]"),
         ("config_output_audio", "channel_map", "null"),
+        ("config_output_audio", "channel_map", r#"{"FL":2}"#),
     ] {
         let target = pool().await;
         let before = export(&target).await.unwrap();

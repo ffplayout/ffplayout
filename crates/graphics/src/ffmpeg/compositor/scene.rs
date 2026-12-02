@@ -485,7 +485,8 @@ impl FrozenScene {
 
 #[cfg(test)]
 mod tests {
-    use super::super::overlay::blend_overlay;
+    use crate::ffmpeg::compositor::overlay::blend_overlay;
+
     use super::*;
     use crate::{
         playback::Transition,

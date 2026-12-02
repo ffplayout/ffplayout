@@ -5,7 +5,7 @@ use ff_hls::{MediaPacket, SegmentWriter};
 use ffmpeg_next::{Dictionary, Packet, Rational, Rescale, codec, ffi, format, rescale};
 
 use super::{super::hls::HlsReplacement, fmp4};
-use crate::utils::ffmpeg::reference_packet;
+use crate::{AudioTrackSettings, utils::ffmpeg::reference_packet};
 
 pub(super) struct Track {
     pub parameters: codec::Parameters,
@@ -17,6 +17,9 @@ pub(super) struct ContainerWriter {
     fragments: Option<Vec<fmp4::Initialization>>,
     offset_us: Option<i64>,
     shared_audio: bool,
+    surround: Option<Track>,
+    audio_settings: [AudioTrackSettings; 2],
+    surround_codec: Option<String>,
     replacement: Option<HlsReplacement>,
 }
 
@@ -25,18 +28,27 @@ impl ContainerWriter {
         tracks: Vec<[Track; 2]>,
         fragmented: bool,
         shared_audio: bool,
+        surround: Option<Track>,
+        audio_settings: [AudioTrackSettings; 2],
         replacement: Option<HlsReplacement>,
     ) -> Self {
         let fragments = fragmented.then(|| {
-            (0..tracks.len() + usize::from(shared_audio))
+            (0..tracks.len() + usize::from(shared_audio) + usize::from(surround.is_some()))
                 .map(|_| fmp4::Initialization::default())
                 .collect()
         });
+        let surround_codec = surround
+            .as_ref()
+            .and_then(|track| super::codecs::aac_codec(&track.parameters));
+
         Self {
             tracks,
             fragments,
             offset_us: None,
             shared_audio,
+            surround,
+            audio_settings,
+            surround_codec,
             replacement,
         }
     }
@@ -73,7 +85,19 @@ impl SegmentWriter<Packet> for ContainerWriter {
     }
 
     fn codecs(&self, rendition: usize) -> Option<&str> {
-        self.fragments.as_ref()?.get(rendition)?.codecs()
+        if let Some(fragments) = &self.fragments {
+            return fragments.get(rendition)?.codecs();
+        }
+
+        (rendition == self.tracks.len() + 1)
+            .then_some(self.surround_codec.as_deref())
+            .flatten()
+    }
+
+    fn audio_labels(&self, track: usize) -> (&str, &str) {
+        let settings = &self.audio_settings[track];
+
+        (&settings.title, &settings.language)
     }
 
     fn presentation_offset_us(&self) -> i64 {
@@ -126,8 +150,15 @@ impl SegmentWriter<Packet> for ContainerWriter {
         } else {
             0
         };
-        let audio_only = self.shared_audio && rendition == self.tracks.len();
-        let tracks = if audio_only {
+        let audio_only = self.shared_audio && rendition >= self.tracks.len();
+        let surround = audio_only && rendition > self.tracks.len();
+        let tracks = if surround {
+            std::slice::from_ref(
+                self.surround
+                    .as_ref()
+                    .context("missing HLS surround track")?,
+            )
+        } else if audio_only {
             &self.tracks[0][1..]
         } else if self.shared_audio {
             &self.tracks[rendition][..1]
@@ -196,7 +227,7 @@ impl SegmentWriter<Packet> for ContainerWriter {
 
             for packet in packets.iter().filter(|packet| {
                 if audio_only {
-                    packet.stream == 1
+                    packet.stream == if surround { self.tracks.len() * 2 } else { 1 }
                 } else {
                     packet.stream / 2 == rendition
                         && (!self.shared_audio || packet.stream.is_multiple_of(2))

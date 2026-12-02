@@ -157,3 +157,8 @@ video variants. Each segment set uses the common video keyframe cut. The audio
 playlist uses the actual AAC sample start and duration, and all fragments and
 WebVTT use the same presentation-clock offset. A layout change starts a new
 window under the same output ownership locks.
+
+Stereo + 5.1 uses the same mechanism for two audio playlists. Stereo is
+the default in the master playlist. Each audio rendition uses its own sample
+boundaries and optional title and language, with the same cut points and
+presentation-clock offset as the video variants.

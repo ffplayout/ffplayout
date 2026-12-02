@@ -260,6 +260,7 @@ fn actual_aac_encoders_report_lc_he_and_hev2_initialization() {
                 48_000,
                 32_000,
                 ffmpeg_next::Rational(1, 48_000),
+                ffmpeg_next::ChannelLayout::STEREO,
                 true,
             )
             .unwrap();

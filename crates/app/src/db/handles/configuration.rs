@@ -82,6 +82,7 @@ pub async fn select_configuration(
         processing.logo_high_quality AS processing_logo_high_quality,
         processing.graphics_cache_mib AS processing_graphics_cache_mib,
         audio.volume AS processing_volume,
+        audio.program_layout AS processing_program_audio_layout,
         audio.loudness_scope AS processing_loudness_scope,
         audio.compressor_ratio AS processing_compressor_ratio,
         audio.compressor_attack_ms AS processing_compressor_attack_ms,
@@ -445,7 +446,7 @@ pub async fn update_configuration_audio<'e, E>(
 where
     E: Executor<'e, Database = Sqlite>,
 {
-    Ok(sqlx::query("UPDATE config_audio SET volume = $2, loudness_enable = $3, loudness_target_lufs = $4, loudness_dead_band_lu = $5, loudness_max_gain_db = $6, loudness_max_attenuation_db = $7, loudness_gain_up_db_per_second = $8, loudness_gain_down_db_per_second = $9, loudness_silence_gate_lufs = $10, loudness_true_peak_ceiling_dbtp = $11, loudness_scope = $12, compressor_ratio = $13, compressor_threshold_dbfs = $14, pause_threshold_dbfs = $15, compressor_attack_ms = $16, compressor_hold_ms = $17, compressor_release_ms = $18, compressor_strong_release_ms = $19, compressor_knee_db = $20, pause_hold_ms = $21, pause_return_delay_ms = $22, loudness_output_max_correction_db = $23, loudness_output_gain_up_db_per_second = $24, loudness_output_gain_down_db_per_second = $25 WHERE config_id = $1")
+    Ok(sqlx::query("UPDATE config_audio SET volume = $2, loudness_enable = $3, loudness_target_lufs = $4, loudness_dead_band_lu = $5, loudness_max_gain_db = $6, loudness_max_attenuation_db = $7, loudness_gain_up_db_per_second = $8, loudness_gain_down_db_per_second = $9, loudness_silence_gate_lufs = $10, loudness_true_peak_ceiling_dbtp = $11, loudness_scope = $12, compressor_ratio = $13, compressor_threshold_dbfs = $14, pause_threshold_dbfs = $15, compressor_attack_ms = $16, compressor_hold_ms = $17, compressor_release_ms = $18, compressor_strong_release_ms = $19, compressor_knee_db = $20, pause_hold_ms = $21, pause_return_delay_ms = $22, loudness_output_max_correction_db = $23, loudness_output_gain_up_db_per_second = $24, loudness_output_gain_down_db_per_second = $25, program_layout = COALESCE($26, program_layout) WHERE config_id = $1")
         .bind(id).bind(audio.volume).bind(audio.loudness_scope != "off")
         .bind(audio.loudness_target_lufs).bind(audio.loudness_dead_band_lu)
         .bind(audio.loudness_max_gain_db).bind(audio.loudness_max_attenuation_db)
@@ -465,6 +466,7 @@ where
         .bind(audio.loudness_output_max_correction_db)
         .bind(audio.loudness_output_gain_up_db_per_second)
         .bind(audio.loudness_output_gain_down_db_per_second)
+        .bind(audio.program_layout.as_deref())
         .execute(executor).await?)
 }
 
@@ -487,7 +489,7 @@ mod tests {
     use sqlx::sqlite::SqlitePoolOptions;
 
     use super::*;
-    use crate::db::handles::db_migrate;
+    use crate::db::handles::{db_migrate, save_outputs_on, select_outputs, select_recording};
 
     async fn pool() -> SqlitePool {
         let pool = SqlitePoolOptions::new()
@@ -497,6 +499,165 @@ mod tests {
             .unwrap();
         db_migrate(&pool).await.unwrap();
         pool
+    }
+
+    #[tokio::test]
+    async fn program_layout_and_srt_audio_modes_round_trip_without_replacing_retained_tracks() {
+        use crate::utils::config::{OutputAudioMode, OutputMode, StreamType};
+
+        let pool = pool().await;
+        sqlx::raw_sql(
+            "UPDATE config_global SET logs = 'assets', playlists = 'assets', public = 'assets', storage = 'assets';
+             UPDATE channels SET public = 'assets', playlists = 'assets', storage = 'assets';",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut config = PlayoutConfig::new(&pool, 1, None).await.unwrap();
+
+        config.audio.program_layout = Some("5.1".into());
+        config.output.mode = OutputMode::Stream;
+        config.output.stream_type = StreamType::Srt;
+        config.output.audio_mode = None;
+        config.output.audio_tracks = Some(
+            [(
+                "stereo".into(),
+                ff_engine::AudioTrackSettings {
+                    language: "deu".into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        );
+        let mut transaction = pool.begin().await.unwrap();
+
+        save_outputs_on(&mut transaction, config.general.id, &mut config)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+
+        let stored = PlayoutConfig::new(&pool, 1, None).await.unwrap();
+
+        assert_eq!(stored.output.audio_track("stereo").language, "deu");
+
+        config.output.audio_mode = Some(OutputAudioMode::Surround);
+
+        let mut transaction = pool.begin().await.unwrap();
+
+        save_outputs_on(&mut transaction, config.general.id, &mut config)
+            .await
+            .unwrap();
+        update_configuration_audio(&mut *transaction, config.general.id, &config.audio)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE config_output_audio SET title = 'Surround master' WHERE output_id = $1",
+        )
+        .bind(config.output.id)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+
+        let mut restored = PlayoutConfig::new(&pool, 1, None).await.unwrap();
+
+        assert_eq!(restored.audio.program_layout.as_deref(), Some("5.1"));
+        assert_eq!(restored.output.audio_mode, Some(OutputAudioMode::Surround));
+
+        restored.output.audio_mode = Some(OutputAudioMode::StereoAndSurround);
+        restored
+            .output
+            .audio_tracks
+            .get_or_insert_with(Default::default)
+            .insert(
+                "stereo".into(),
+                ff_engine::AudioTrackSettings {
+                    language: "deu".into(),
+                    codec: Some("aac".into()),
+                    bitrate: Some(160_000),
+                    encoder_options: Some([("aac_coder".into(), "fast".into())].into()),
+                    channel_map: [("FL".into(), "FC".into())].into(),
+                    ..Default::default()
+                },
+            );
+        let mut transaction = pool.begin().await.unwrap();
+
+        save_outputs_on(&mut transaction, restored.general.id, &mut restored)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+
+        let restored = PlayoutConfig::new(&pool, 1, None).await.unwrap();
+        let tracks: Vec<(String, bool, String)> = sqlx::query_as(
+            "SELECT channel_layout, default_track, title FROM config_output_audio
+             WHERE output_id = $1 ORDER BY position",
+        )
+        .bind(restored.output.id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            restored.output.audio_mode,
+            Some(OutputAudioMode::StereoAndSurround)
+        );
+        let stereo = restored.output.audio_track("stereo");
+        assert_eq!(stereo.language, "deu");
+        assert_eq!(stereo.bitrate, Some(160_000));
+        assert_eq!(stereo.encoder_options.unwrap()["aac_coder"], "fast");
+        assert_eq!(stereo.channel_map["FL"], "FC");
+        assert_eq!(
+            tracks,
+            [
+                ("stereo".into(), true, "".into()),
+                ("5.1".into(), false, "Surround master".into()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn save_outputs_rejects_a_missing_program_audio_track() {
+        use crate::utils::config::{Output, OutputAudioMode};
+
+        let pool = pool().await;
+        let output = select_outputs(&pool, 1)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|output| output.active)
+            .map(Output::from_record)
+            .unwrap();
+        let mut config = PlayoutConfig {
+            output,
+            ..Default::default()
+        };
+
+        sqlx::query(
+            "INSERT INTO config_output_audio (output_id, position, source)
+             VALUES ($1, 0, 'external')",
+        )
+        .bind(config.output.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        config.output.audio_mode = Some(OutputAudioMode::Stereo);
+        config.output.audio_tracks = Some(
+            [(
+                "stereo".into(),
+                ff_engine::AudioTrackSettings {
+                    title: "Main audio".into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        );
+        let mut transaction = pool.begin().await.unwrap();
+        let error = save_outputs_on(&mut transaction, 1, &mut config)
+            .await
+            .unwrap_err();
+
+        assert!(error.to_string().contains("Could not update audio track"));
     }
 
     #[tokio::test]
@@ -692,14 +853,14 @@ mod tests {
         assert_eq!(config.task_path, "/opt/task");
         assert_eq!(config.output_id, 2);
 
-        let output = super::super::select_outputs(&pool, 1)
+        let output = select_outputs(&pool, 1)
             .await
             .unwrap()
             .into_iter()
             .find(|output| output.id == 2)
             .unwrap();
         assert_eq!((output.width, output.height), (1920, 1080));
-        let recording = super::super::select_recording(&pool, 1).await.unwrap();
+        let recording = select_recording(&pool, 1).await.unwrap();
         assert!(recording.enabled);
         assert_eq!(recording.source, "encode");
         assert_eq!((recording.width, recording.height), (640, 360));

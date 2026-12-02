@@ -585,6 +585,12 @@ pub(super) fn engine_output_config(
 
     Ok(
         OutputConfig::new(width, height, fps, ENGINE_AUDIO_SAMPLE_RATE)
+            .with_program_audio_layout(
+                config
+                    .audio
+                    .program_audio_layout()
+                    .map_err(ServiceError::Conflict)?,
+            )
             .with_audio_effects(audio_effects)
             .with_loudness_scope(match config.audio.loudness_scope.as_str() {
                 "all" => ff_engine::LoudnessScope::All,
@@ -606,6 +612,8 @@ pub(super) fn engine_output_config(
             .with_ffmpeg_ignore_lines(config.logging.ignore_lines.clone())
             .with_channel_id(config.general.channel_id)
             .with_stream_type(output.stream_type.engine_stream_type())
+            .with_audio_output_mode(output.program_audio_mode().engine())
+            .with_audio_track_settings(output.audio_track("stereo"), output.audio_track("5.1"))
             .with_stream_format(output.stream_format.clone())
             .with_encoding(
                 output.video_codec.clone(),
@@ -646,6 +654,7 @@ pub(super) fn recording_config(
             Ok(Some(
                 RecordingConfig::new(recording.path.clone(), recording.segment_duration)
                     .with_channel_id(Some(config.general.channel_id))
+                    .with_surround_audio(recording.surround_audio)
                     .with_retention_days(recording.retention_days)
                     .with_minimum_free_space_gb(recording.minimum_free_space_gb),
             ))
@@ -675,6 +684,7 @@ pub(super) fn recording_config(
             Ok(Some(
                 RecordingConfig::new(recording.path.clone(), recording.segment_duration)
                     .with_channel_id(Some(config.general.channel_id))
+                    .with_surround_audio(recording.surround_audio)
                     .with_video_stream_index(stream_index)
                     .with_retention_days(recording.retention_days)
                     .with_minimum_free_space_gb(recording.minimum_free_space_gb),

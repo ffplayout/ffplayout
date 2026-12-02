@@ -7,4 +7,4 @@ pub(super) use video::VideoOutputStream;
 pub(super) use workers::{EncodeFrame, EncodedPacket, EncodingWorkers};
 
 mod profile;
-pub(super) use profile::EncodingProfile;
+pub(super) use profile::{EncodingProfile, RenditionParameters};

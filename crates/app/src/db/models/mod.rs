@@ -507,6 +507,7 @@ pub struct Configuration {
     pub processing_logo_high_quality: bool,
     pub processing_graphics_cache_mib: u32,
     pub processing_volume: f64,
+    pub processing_program_audio_layout: String,
     pub processing_loudness_scope: String,
     pub processing_compressor_ratio: f64,
     pub processing_compressor_attack_ms: f64,
@@ -585,6 +586,11 @@ impl Configuration {
             processing_graphics_cache_mib: config.processing.graphics_cache_mib,
             processing_volume: config.audio.volume,
             processing_loudness_scope: config.audio.loudness_scope.clone(),
+            processing_program_audio_layout: config
+                .audio
+                .program_layout
+                .clone()
+                .unwrap_or_else(|| "stereo".into()),
             processing_compressor_ratio: config.audio.compressor_ratio,
             processing_compressor_attack_ms: config.audio.compressor_attack_ms,
             processing_compressor_hold_ms: config.audio.compressor_hold_ms,
@@ -645,6 +651,8 @@ pub struct Recording {
     pub source: String,
     pub source_output_id: Option<i32>,
     pub hls_variant: String,
+    #[serde(default)]
+    pub surround_audio: bool,
     pub path: String,
     pub segment_duration: i64,
     pub retention_days: i64,
@@ -661,6 +669,12 @@ pub struct Recording {
 #[derive(Clone, Default, Debug, Deserialize, Serialize, sqlx::FromRow)]
 pub struct Output {
     pub id: i32,
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub audio_layouts: Option<String>,
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub audio_tracks: String,
     #[sqlx(default)]
     #[serde(default)]
     pub label: String,
@@ -739,6 +753,8 @@ impl Output {
 
         Self {
             id: 0,
+            audio_layouts: None,
+            audio_tracks: String::new(),
             channel_id,
             active: false,
             label: String::new(),

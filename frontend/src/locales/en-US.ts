@@ -392,6 +392,14 @@ export default {
         finish: 'Add or clear the unfinished options.',
     },
     config: {
+        audioTrackTitle: 'Track title',
+        audioTrackLanguage: 'Track language',
+        audioChannelMap: 'Channel mapping',
+        audioChannelMapHelp:
+            'A custom map routes the selected channels and mutes the others. With all channels unassigned, the standard mix is used.',
+        audioChannelUnmapped: 'Unassigned',
+        audioChannelMapReset: 'Use standard mix',
+        audioMode: 'Audio tracks',
         stopThresholdLabel: 'Stop Threshold',
         mailSubject: 'Subject',
         mailRecipient: 'Recipient',
@@ -727,6 +735,8 @@ export default {
         timezone: 'Timezone',
     },
     audio: {
+        programLayout: 'Program audio layout',
+        programLayoutConfirm: 'If the channel is running, it restarts to apply the program audio layout.',
         title: 'Audio',
         metersLabel: 'Program output audio meters',
         volumeMeter: 'Volume meter',

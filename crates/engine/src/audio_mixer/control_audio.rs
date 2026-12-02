@@ -2,7 +2,7 @@ use anyhow::Result;
 pub use ff_audio::AudioEffectsControl;
 use ffmpeg_next::frame;
 
-use super::samples::stereo;
+use super::samples::with_program_audio;
 
 pub(crate) trait AudioEffect: Send {
     fn process(&mut self, frame: &mut frame::Audio) -> Result<()>;
@@ -16,8 +16,6 @@ impl AudioEffectChain {
     }
 
     pub(crate) fn process(&mut self, frame: &mut frame::Audio) -> Result<()> {
-        self.0.process(&mut stereo(frame)?);
-
-        Ok(())
+        with_program_audio(frame, |audio| self.0.process(audio))
     }
 }

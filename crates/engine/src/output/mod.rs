@@ -103,6 +103,11 @@ pub(crate) trait FrameOutput {
         self.encode_audio(frame)
     }
 
+    /// Like processed audio, with all PCM samples already checked for finiteness.
+    fn encode_finite_audio(&mut self, frame: &frame::Audio) -> Result<()> {
+        self.encode_processed_audio(frame)
+    }
+
     fn handles_loudness(&self) -> bool {
         false
     }
@@ -240,6 +245,11 @@ impl Output {
 
     #[cfg(feature = "desktop-base")]
     pub(crate) fn open_desktop(cfg: &OutputConfig) -> Result<Self> {
+        anyhow::ensure!(
+            cfg.program_audio_layout == crate::ProgramAudioLayout::Stereo,
+            "desktop output requires stereo program audio"
+        );
+
         Ok(Self {
             deferred_graphics: GraphicsFrame::default(),
             kind: OutputKind::Desktop(Box::new(DesktopOutput::open(cfg)?)),
@@ -349,6 +359,15 @@ impl FrameOutput for Output {
         match &mut self.kind {
             OutputKind::Encoded(output) => output.encode_processed_audio(frame),
             OutputKind::Parallel(output) => output.encode_processed_audio(frame),
+            #[cfg(feature = "desktop-base")]
+            OutputKind::Desktop(output) => output.encode_audio(frame),
+        }
+    }
+
+    fn encode_finite_audio(&mut self, frame: &frame::Audio) -> Result<()> {
+        match &mut self.kind {
+            OutputKind::Encoded(output) => output.encode_finite_audio(frame),
+            OutputKind::Parallel(output) => output.encode_finite_audio(frame),
             #[cfg(feature = "desktop-base")]
             OutputKind::Desktop(output) => output.encode_audio(frame),
         }

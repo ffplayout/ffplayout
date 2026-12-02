@@ -164,10 +164,12 @@ impl EncodingWorkers {
                                     }
                                     EncodeFrame::Audio(frame) => {
                                         for stream in &mut audio_streams {
-                                            stream.submit(&frame)?;
-                                            stream.drain(|packet, stream, time_base| {
-                                                enqueue(&packets, packet, stream, time_base)
-                                            })?;
+                                            stream.submit_and_drain(
+                                                &frame,
+                                                |packet, stream, time_base| {
+                                                    enqueue(&packets, packet, stream, time_base)
+                                                },
+                                            )?;
                                         }
                                     }
                                 }
@@ -328,15 +330,16 @@ mod tests {
         format::{Pixel, Sample, sample::Type},
     };
 
-    use super::super::{audio::open_audio_encoder, video::open_video_encoder};
     use super::*;
+    use crate::output::encoding::{audio::open_audio_encoder, video::open_video_encoder};
 
     #[test]
     fn delayed_video_encoder_does_not_block_audio_encoding() {
         ffmpeg_next::init().unwrap();
         let cfg = crate::OutputConfig::new(64, 36, 25, 48_000);
         let video = open_video_encoder(0, &cfg, false, None, (64, 36), Some(50), false).unwrap();
-        let audio = open_audio_encoder(1, &cfg, false, None).unwrap();
+        let audio =
+            open_audio_encoder(1, &cfg, false, None, crate::ProgramAudioLayout::Stereo).unwrap();
         let mut workers = EncodingWorkers::start(vec![video], vec![audio]).unwrap();
         workers.video_delay_ms.store(300, Ordering::Relaxed);
         let mut video = frame::Video::new(Pixel::YUV420P, 64, 36);

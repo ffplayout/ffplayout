@@ -19,6 +19,7 @@ pub(super) struct NativeHls {
     packager: Packager<Packet, ContainerWriter>,
     time_bases: Vec<Rational>,
     renditions: usize,
+    surround_audio: bool,
     codecs: Vec<Codecs>,
 }
 
@@ -93,11 +94,14 @@ impl NativeHls {
                 )
             };
             let variant = variants.get(index);
-            let bandwidth = variant.map_or(video_rate.max(config.video_maxrate()), |variant| {
-                variant.video_bitrate
-            }) + variant.map_or(audio_rate.max(config.audio_bitrate), |variant| {
-                variant.audio_bitrate
-            });
+            let bandwidth = variant
+                .map_or(video_rate.max(config.video_maxrate()), |variant| {
+                    variant.video_bitrate
+                })
+                .saturating_add(
+                    audio_rate
+                        .max(variant.map_or(config.audio_bitrate, |variant| variant.audio_bitrate)),
+                );
 
             let declaration =
                 (!rendition_fragmented).then(|| Codecs::new(&video_parameters, &audio_parameters));
@@ -128,19 +132,56 @@ impl NativeHls {
         }
 
         let count = renditions.len();
+        let surround_audio =
+            config.audio_output_mode == crate::AudioOutputMode::StereoAndSurround51;
+        let surround = if surround_audio {
+            let stream = template
+                .stream(count * 2)
+                .context("native HLS surround stream missing")?;
+
+            Some(Track {
+                parameters: stream.parameters().clone(),
+                time_base: stream.time_base(),
+            })
+        } else {
+            None
+        };
+        if let Some(track) = &surround {
+            crate::native_hls_uses_fmp4(
+                tracks[0][0].parameters.id().name(),
+                track.parameters.id().name(),
+                config
+                    .muxer_options
+                    .get("hls_segment_type")
+                    .map(String::as_str),
+            )
+            .map_err(anyhow::Error::msg)?;
+
+            // SAFETY: the track owns these immutable codec parameters.
+            let surround_rate = unsafe { (*track.parameters.as_ptr()).bit_rate.max(0) as u64 };
+            let stereo_rate = unsafe { (*tracks[0][1].parameters.as_ptr()).bit_rate.max(0) as u64 };
+            let difference = surround_rate.saturating_sub(stereo_rate) * 12 / 10;
+
+            for rendition in &mut renditions {
+                rendition.bandwidth = rendition.bandwidth.saturating_add(difference);
+            }
+        }
+        let audio_settings = config.audio_track_settings.clone();
         let config = Config {
             directory: parent.to_owned(),
-            shared_audio: config
-                .muxer_options
-                .get("hls_shared_audio")
-                .is_some_and(|value| value == "1"),
+            shared_audio: surround_audio
+                || config
+                    .muxer_options
+                    .get("hls_shared_audio")
+                    .is_some_and(|value| value == "1"),
+            surround_audio,
             renditions,
             subtitle: subtitle.map(|subtitle| Subtitle {
                 name: subtitle.name.clone(),
                 language: subtitle.language.clone(),
                 default: subtitle.default,
             }),
-            master_playlist: (!variants.is_empty() || subtitle.is_some())
+            master_playlist: (!variants.is_empty() || subtitle.is_some() || surround_audio)
                 .then(|| "master.m3u8".to_owned()),
             segment_seconds,
             video_fps: config.fps,
@@ -164,6 +205,8 @@ impl NativeHls {
             tracks,
             fragmented.unwrap_or_default(),
             config.shared_audio,
+            surround,
+            audio_settings,
             replacement,
         );
         let packager = if let Some((next, discontinuities)) = counters {
@@ -179,6 +222,7 @@ impl NativeHls {
                 .map(|stream| stream.time_base())
                 .collect(),
             renditions: count,
+            surround_audio,
             codecs,
         })
     }
@@ -192,8 +236,9 @@ impl NativeHls {
         let pts = packet.pts().context("native HLS requires packet PTS")?;
         let pts_us = pts.rescale(time_base, rescale::TIME_BASE);
         let duration_us = packet.duration().rescale(time_base, rescale::TIME_BASE);
+        let is_surround = self.surround_audio && stream == self.renditions * 2;
 
-        if stream >= self.renditions * 2 {
+        if stream >= self.renditions * 2 && !is_surround {
             return self.packager.write_cue(Cue {
                 start_ms: pts_us / 1000,
                 end_ms: (pts_us + duration_us) / 1000,
@@ -202,10 +247,11 @@ impl NativeHls {
             });
         }
 
-        if let Some(codecs) = self
-            .codecs
-            .get_mut(stream / 2)
-            .and_then(|codecs| codecs.observe(packet))
+        if !is_surround
+            && let Some(codecs) = self
+                .codecs
+                .get_mut(stream / 2)
+                .and_then(|codecs| codecs.observe(packet))
         {
             self.packager.set_codecs(stream / 2, codecs)?;
         }

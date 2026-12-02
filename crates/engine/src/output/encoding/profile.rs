@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use ffmpeg_next::{codec, frame};
 
-use crate::{EncodingConfig, OutputConfig};
+use crate::{AudioOutputMode, AudioTrackSettings, EncodingConfig, OutputConfig};
 
 use super::{
     EncodeFrame, EncodedPacket, EncodingWorkers,
@@ -20,13 +20,21 @@ pub(in crate::output) struct EncodingProfile {
     video_time_base: ffmpeg_next::Rational,
 }
 
+#[derive(Clone)]
+pub(in crate::output) struct RenditionParameters {
+    pub video: codec::Parameters,
+    pub audio: Vec<codec::Parameters>,
+}
+
 impl EncodingProfile {
     pub(in crate::output) fn open_shared(
         program: &OutputConfig,
         encode: &EncodingConfig,
         gop_size: u32,
-        shared_audio: Option<codec::Parameters>,
-    ) -> Result<(Self, codec::Parameters, codec::Parameters)> {
+        audio_mode: AudioOutputMode,
+        settings: &[AudioTrackSettings; 2],
+        shared_audio: Option<Vec<codec::Parameters>>,
+    ) -> Result<(Self, RenditionParameters)> {
         let global_header = true;
         let closed_gop = true;
         let mut cfg = program.clone();
@@ -37,6 +45,7 @@ impl EncodingProfile {
         cfg.audio_codec = encode.audio_codec.clone();
         cfg.audio_options = encode.audio_options.clone();
         cfg.audio_bitrate = encode.audio_bitrate;
+        cfg.audio_track_settings.clone_from(settings);
         let video = open_video_encoder(
             0,
             &cfg,
@@ -50,10 +59,20 @@ impl EncodingProfile {
         let (audio_parameters, audio_streams) = if let Some(parameters) = shared_audio {
             (parameters, Vec::new())
         } else {
-            let audio = open_audio_encoder(1, &cfg, global_header, None)?;
-            let parameters = codec::Parameters::from(&audio.encoder);
+            let mut streams = audio_mode
+                .layouts()
+                .enumerate()
+                .map(|(index, layout)| {
+                    open_audio_encoder(index + 1, &cfg, global_header, None, layout)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            super::AudioOutputStream::use_frame_size(&mut streams, cfg.sample_rate);
+            let parameters = streams
+                .iter()
+                .map(|audio| codec::Parameters::from(&audio.encoder))
+                .collect();
 
-            (parameters, vec![audio])
+            (parameters, streams)
         };
         let has_audio = !audio_streams.is_empty();
         let workers = EncodingWorkers::start(vec![video], audio_streams)?;
@@ -71,8 +90,10 @@ impl EncodingProfile {
                     .then(|| AudioFrameBuffer::new(cfg.sample_rate, workers.audio_frame_size)),
                 workers,
             },
-            video_parameters,
-            audio_parameters,
+            RenditionParameters {
+                video: video_parameters,
+                audio: audio_parameters,
+            },
         ))
     }
 
@@ -112,13 +133,14 @@ impl EncodingProfile {
     pub(in crate::output) fn audio(
         &mut self,
         frame: &frame::Audio,
+        known_finite: bool,
         mut emit: impl FnMut(EncodedPacket) -> Result<()>,
     ) -> Result<()> {
         let Some(buffer) = &mut self.audio_buffer else {
             return Ok(());
         };
 
-        for frame in buffer.push(frame)? {
+        for frame in buffer.push_with_finiteness(frame, known_finite)? {
             self.workers.submit(EncodeFrame::Audio(frame), &mut emit)?;
         }
 
@@ -148,7 +170,8 @@ mod tests {
         ffmpeg_next::init().unwrap();
 
         let program = OutputConfig::new(64, 64, 25, 48_000);
-        let audio = open_audio_encoder(1, &program, true, None).unwrap();
+        let audio =
+            open_audio_encoder(1, &program, true, None, crate::ProgramAudioLayout::Stereo).unwrap();
         let parameters = codec::Parameters::from(&audio.encoder);
         let encode = EncodingConfig {
             width: 64,
@@ -160,12 +183,19 @@ mod tests {
             audio_options: Default::default(),
             audio_bitrate: program.audio_bitrate,
         };
-        let (profile, _, returned) =
-            EncodingProfile::open_shared(&program, &encode, 25, Some(parameters)).unwrap();
+        let (profile, returned) = EncodingProfile::open_shared(
+            &program,
+            &encode,
+            25,
+            AudioOutputMode::default(),
+            &Default::default(),
+            Some(vec![parameters]),
+        )
+        .unwrap();
 
         assert!(profile.audio_buffer.is_none());
         assert_eq!(profile.workers.audio_frame_size, 0);
-        assert_eq!(returned.id(), codec::Id::AAC);
+        assert_eq!(returned.audio[0].id(), codec::Id::AAC);
         profile.finish(|_| Ok(())).unwrap();
     }
 }

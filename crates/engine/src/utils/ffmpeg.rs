@@ -1,11 +1,102 @@
+use std::{fmt::Write as _, ops::Range};
+
 use anyhow::{Context, Result};
 use ffmpeg_next::{
-    Packet,
+    ChannelLayout, Packet,
     codec::packet::{Mut as PacketMut, Ref as PacketRef},
     ffi, frame,
 };
 
 pub(crate) use ff_graphics::ffmpeg::reference_video_frame;
+
+const STEREO_SOURCE_KEY: &str = "ffplayout.stereo_source";
+
+pub(crate) fn for_stereo_source_range(audio: &frame::Audio, mut visit: impl FnMut(Range<usize>)) {
+    let metadata = audio.metadata();
+    let Some(value) = metadata.get(STEREO_SOURCE_KEY) else {
+        return;
+    };
+
+    if value == "all" {
+        visit(0..audio.samples());
+        return;
+    }
+
+    for pair in value.split(',') {
+        if let Some((start, end)) = pair.split_once(':')
+            && let (Ok(start), Ok(end)) = (start.parse::<usize>(), end.parse::<usize>())
+            && start < end
+            && start < audio.samples()
+        {
+            visit(start..end.min(audio.samples()));
+        }
+    }
+}
+
+pub(crate) fn is_entirely_stereo_source(audio: &frame::Audio) -> bool {
+    let mut end = 0;
+    for_stereo_source_range(audio, |range| {
+        if range.start <= end {
+            end = end.max(range.end);
+        }
+    });
+
+    end == audio.samples()
+}
+
+/// Private metadata follows references and clones but is never muxed.
+pub(crate) fn mark_stereo_source(audio: &mut frame::Audio) {
+    set_stereo_source(audio, "all");
+}
+
+pub(crate) fn mark_stereo_source_ranges(
+    audio: &mut frame::Audio,
+    ranges: impl IntoIterator<Item = Range<usize>>,
+) {
+    let mut value = String::new();
+
+    for range in ranges {
+        if !value.is_empty() {
+            value.push(',');
+        }
+
+        // Formatting to a String is infallible.
+        let _ = write!(value, "{}:{}", range.start, range.end);
+    }
+
+    if !value.is_empty() {
+        set_stereo_source(audio, &value);
+    }
+}
+
+fn set_stereo_source(audio: &mut frame::Audio, value: &str) {
+    let mut metadata = audio.metadata().to_owned();
+
+    metadata.set(STEREO_SOURCE_KEY, value);
+
+    // SAFETY: the exclusively borrowed frame owns the old dictionary.
+    // ffmpeg-next's setter transfers ownership without releasing it.
+    unsafe { ffi::av_dict_free(&mut (*audio.as_mut_ptr()).metadata) };
+    audio.set_metadata(metadata);
+}
+
+pub(crate) fn silent_audio(
+    sample_rate: u32,
+    layout: ChannelLayout,
+    samples: usize,
+    pts: i64,
+) -> frame::Audio {
+    let mut audio = frame::Audio::new(super::config::engine_audio_sample_format(), samples, layout);
+
+    audio.set_rate(sample_rate);
+    audio.set_pts(Some(pts));
+
+    for channel in 0..audio.planes() {
+        audio.plane_mut::<f32>(channel).fill(0.0);
+    }
+
+    audio
+}
 
 pub(crate) fn reference_audio_frame(source: &frame::Audio) -> Result<frame::Audio> {
     let mut referenced = frame::Audio::empty();
@@ -58,6 +149,14 @@ pub(crate) fn trim_audio_start(input: &frame::Audio, skip: usize) -> Result<fram
     );
     result.set_rate(input.rate());
     result.set_pts(input.pts().map(|pts| pts + skip as i64));
+    let mut stereo_ranges = Vec::new();
+
+    for_stereo_source_range(input, |range| {
+        if range.end > skip {
+            stereo_ranges.push(range.start.saturating_sub(skip)..range.end - skip);
+        }
+    });
+    mark_stereo_source_ranges(&mut result, stereo_ranges);
 
     for channel in 0..input.channels() as usize {
         result

@@ -395,6 +395,14 @@ export default {
         finish: 'Bitte offene Optionen hinzufügen oder leeren.',
     },
     config: {
+        audioTrackTitle: 'Spurtitel',
+        audioTrackLanguage: 'Spursprache',
+        audioChannelMap: 'Kanalzuordnung',
+        audioChannelMapHelp:
+            'Eine eigene Zuordnung gibt nur die ausgewählten Kanäle aus. Ohne Zuordnung gilt die Standardmischung.',
+        audioChannelUnmapped: 'Nicht zugeordnet',
+        audioChannelMapReset: 'Standardmischung verwenden',
+        audioMode: 'Audiospuren',
         stopThresholdLabel: 'Stopp-Schwellwert',
         mailSubject: 'Betreff',
         mailRecipient: 'Empfänger',
@@ -735,6 +743,8 @@ export default {
         timezone: 'Zeitzone',
     },
     audio: {
+        programLayout: 'Programmaudio-Layout',
+        programLayoutConfirm: 'Wenn der Kanal läuft, wird er neu gestartet, um das Programmaudio-Layout zu übernehmen.',
         title: 'Audio',
         metersLabel: 'Audiopegel des Programmausgangs',
         volumeMeter: 'Pegelanzeige',

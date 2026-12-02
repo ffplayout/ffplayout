@@ -2,7 +2,10 @@ use serde_json::Value;
 use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::{
-    db::models::{ConfigDump, SettingsRow},
+    db::{
+        handles::db_migrate,
+        models::{ConfigDump, SettingsRow},
+    },
     utils::errors::ProcessError,
 };
 
@@ -47,7 +50,7 @@ pub async fn restore(pool: &SqlitePool, mut dump: ConfigDump) -> Result<(), Proc
         .connect("sqlite::memory:")
         .await?;
 
-    super::super::db_migrate(&baseline).await?;
+    db_migrate(&baseline).await?;
 
     let pristine = export(&baseline).await?;
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -66,6 +69,14 @@ pub async fn restore(pool: &SqlitePool, mut dump: ConfigDump) -> Result<(), Proc
                 output.insert("forward_listener_id".into(), Value::Null);
                 output.insert("forward_mode".into(), Value::from("auto"));
             }
+        }
+    }
+
+    if let Some(recordings) = dump.tables.get_mut("config_recording") {
+        for recording in recordings {
+            recording
+                .entry("surround_audio".into())
+                .or_insert(Value::from(0));
         }
     }
 

@@ -64,10 +64,10 @@ pub async fn update_recording_on(
     };
     let video_options = serde_json::to_string(&recording.video_options)?;
     let audio_options = serde_json::to_string(&recording.audio_options)?;
-    Ok(sqlx::query("UPDATE config_recording SET enabled = $2, source = $3, source_output_id = $4, hls_variant = $5, path = $6, segment_duration = $7, retention_days = $8, minimum_free_space_gb = $9, width = $10, height = $11, video_codec = $12, video_options = $13, audio_codec = $14, audio_options = $15, audio_bitrate = $16 WHERE config_id = (SELECT id FROM config WHERE channel_id = $1)")
+    Ok(sqlx::query("UPDATE config_recording SET enabled = $2, source = $3, source_output_id = $4, hls_variant = $5, path = $6, segment_duration = $7, retention_days = $8, minimum_free_space_gb = $9, width = $10, height = $11, video_codec = $12, video_options = $13, audio_codec = $14, audio_options = $15, audio_bitrate = $16, surround_audio = $17 WHERE config_id = (SELECT id FROM config WHERE channel_id = $1)")
         .bind(channel_id).bind(recording.enable).bind(source).bind(recording.source_output_id).bind(&recording.variant).bind(&recording.path)
         .bind(i64::from(recording.segment_duration)).bind(i64::from(recording.retention_days)).bind(i64::from(recording.minimum_free_space_gb))
-        .bind(i64::from(recording.width)).bind(i64::from(recording.height)).bind(&recording.video_codec).bind(video_options).bind(&recording.audio_codec).bind(audio_options).bind(i64::from(recording.audio_bitrate))
+        .bind(i64::from(recording.width)).bind(i64::from(recording.height)).bind(&recording.video_codec).bind(video_options).bind(&recording.audio_codec).bind(audio_options).bind(i64::from(recording.audio_bitrate)).bind(recording.surround_audio)
         .execute(connection).await?)
 }
 
@@ -93,6 +93,7 @@ mod tests {
             source: EncodingSource::Encode,
             source_output_id: None,
             variant: String::new(),
+            surround_audio: false,
             path: "/srv/recordings/channel-1".to_string(),
             segment_duration: 120,
             retention_days: 14,

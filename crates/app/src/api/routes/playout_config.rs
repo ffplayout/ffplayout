@@ -86,10 +86,35 @@ pub struct PlayoutCodecOptions {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(try_from = "Value")]
 pub struct PlayoutConfigPayload {
-    #[serde(flatten)]
     config: PlayoutConfig,
     source: Option<ff_engine::SourceInputOptions>,
+    has_recording_audio_selection: bool,
+}
+
+impl TryFrom<Value> for PlayoutConfigPayload {
+    type Error = serde_json::Error;
+
+    fn try_from(mut payload: Value) -> Result<Self, Self::Error> {
+        let has_recording_audio_selection = payload
+            .get("recording")
+            .and_then(|recording| recording.get("surround_audio"))
+            .is_some();
+        let source = payload
+            .as_object_mut()
+            .and_then(|object| object.remove("source"))
+            .map(serde_json::from_value)
+            .transpose()?
+            .flatten();
+        let config = serde_json::from_value(payload)?;
+
+        Ok(Self {
+            config,
+            source,
+            has_recording_audio_selection,
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -132,7 +157,10 @@ fn recording_encoder_key(config: &PlayoutConfig, id: Option<i32>) -> Option<Stri
             "width": output.width, "height": output.height, "fps": output.fps,
             "video_codec": output.video_codec, "video_options": output.video_options,
             "audio_codec": output.audio_codec, "audio_options": output.audio_options,
-            "audio_bitrate": output.audio_bitrate, "variants": output.hls_variants,
+            "audio_bitrate": output.audio_bitrate, "audio_mode": output.program_audio_mode(),
+            "audio_tracks": (config.recording.source != crate::utils::config::EncodingSource::Encode)
+                .then_some(output.audio_tracks),
+            "variants": output.hls_variants,
             "segment_seconds": output.hls_segment_duration,
         })
         .to_string(),
@@ -230,8 +258,16 @@ fn requires_playout_restart(current: &PlayoutConfig, updated: &PlayoutConfig) ->
             .and_then(serde_json::Value::as_object_mut)
         {
             let scope = audio.get("loudness_scope").cloned();
+            let layout = audio
+                .get("program_layout")
+                .filter(|value| !value.is_null())
+                .cloned();
             audio.clear();
             audio.insert("loudness_scope".to_string(), scope.unwrap_or_default());
+            audio.insert(
+                "program_layout".to_string(),
+                layout.unwrap_or_else(|| serde_json::json!("stereo")),
+            );
         }
     }
 
@@ -401,6 +437,7 @@ pub async fn update_playout_config(
     Json(PlayoutConfigPayload {
         config: mut data,
         source,
+        has_recording_audio_selection,
     }): Json<PlayoutConfigPayload>,
 ) -> Result<Json<PlayoutConfigUpdate>, ServiceError> {
     ensure_any_authority(&details, &[&Role::GlobalAdmin, &Role::ChannelAdmin])?;
@@ -420,6 +457,19 @@ pub async fn update_playout_config(
     let storage = Path::new(&p);
     let config = manager.config.read().await.clone();
     data.source = source.unwrap_or_else(|| config.source.clone());
+    if !has_recording_audio_selection
+        && data.recording.source == config.recording.source
+        && data.recording.source_output_id == config.recording.source_output_id
+    {
+        data.recording.surround_audio = config.recording.surround_audio;
+    }
+    if data.audio.program_layout.is_none() {
+        data.audio
+            .program_layout
+            .clone_from(&config.audio.program_layout);
+    }
+    inherit_output_audio(&mut data, &config);
+
     let ingest_only = query.scope == Some(ConfigUpdateScope::Ingest);
     if ingest_only {
         let mut scoped = config.clone();
@@ -625,6 +675,7 @@ pub async fn update_playout_config(
     data.source
         .validate_defaults()
         .map_err(ServiceError::BadRequest)?;
+    validate_program_audio(&data, &data.audio)?;
     data.validate_outputs().map_err(ServiceError::BadRequest)?;
     data.recording
         .validate()
@@ -639,6 +690,13 @@ pub async fn update_playout_config(
                     "recording source must reference a configured output".into(),
                 )
             })?;
+        if data.recording.surround_audio
+            && source.program_audio_mode() == crate::utils::config::OutputAudioMode::Stereo
+        {
+            return Err(ServiceError::BadRequest(
+                "recording source has no 5.1 track".into(),
+            ));
+        }
         let expected = match data.recording.source {
             crate::utils::config::EncodingSource::Stream => OutputMode::Stream,
             crate::utils::config::EncodingSource::HlsVariant => OutputMode::HLS,
@@ -782,17 +840,24 @@ pub async fn update_playout_audio(
         guard.get(id)
     }
     .ok_or_else(|| ServiceError::BadRequest(format!("Channel {id} not found!")))?;
-    let processing = (query.restart_if_running && patch.contains_key("loudness_scope"))
-        .then(|| acquire_process_command(&manager))
-        .transpose()?;
+    let processing = (query.restart_if_running
+        && (patch.contains_key("loudness_scope") || patch.contains_key("program_layout")))
+    .then(|| acquire_process_command(&manager))
+    .transpose()?;
     let update = manager.configuration_update.lock().await;
     let mut config = manager.config.write().await;
     let update_volume = patch.contains_key("volume");
     let mut audio = merge_audio_settings(&config.audio, patch)?;
+    if audio.program_layout.is_none() {
+        audio
+            .program_layout
+            .clone_from(&config.audio.program_layout);
+    }
 
     ff_engine::AudioEffectsControl::new(audio.volume)
         .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
     validate_loudness(&audio)?;
+    validate_program_audio(&config, &audio)?;
     audio.loudness_enable = audio.loudness_scope != "off";
     handles::update_configuration_audio(&state.pool, config.general.id, &audio).await?;
 
@@ -811,7 +876,11 @@ pub async fn update_playout_audio(
         .map_or(audio.loudness_scope.as_str(), |config| {
             config.audio.loudness_scope.as_str()
         });
-    let mut requires_restart = active_scope != audio.loudness_scope;
+    let mut requires_restart = active_scope != audio.loudness_scope
+        || running.as_ref().is_some_and(|running| {
+            running.audio.program_layout.as_deref().unwrap_or("stereo")
+                != audio.program_layout.as_deref().unwrap_or("stereo")
+        });
 
     manager.live_loudness.update(
         active_scope != "off",
@@ -857,6 +926,63 @@ fn merge_audio_settings(current: &Audio, patch: Map<String, Value>) -> Result<Au
 
     serde_json::from_value(Value::Object(settings))
         .map_err(|error| ServiceError::BadRequest(format!("Invalid audio settings: {error}")))
+}
+
+fn inherit_output_audio(updated: &mut PlayoutConfig, current: &PlayoutConfig) {
+    for output in std::iter::once(&mut updated.output).chain(&mut updated.outputs) {
+        let Some(previous) = current
+            .output_source(Some(output.id))
+            .filter(|old| old.id > 0)
+        else {
+            continue;
+        };
+
+        output.audio_mode = output.audio_mode.or(previous.audio_mode);
+        if let Some(tracks) = &previous.audio_tracks {
+            let updated_tracks = output.audio_tracks.get_or_insert_with(Default::default);
+
+            for (layout, track) in tracks {
+                updated_tracks
+                    .entry(layout.clone())
+                    .or_insert_with(|| track.clone());
+            }
+        }
+    }
+}
+
+fn validate_program_audio(config: &PlayoutConfig, audio: &Audio) -> Result<(), ServiceError> {
+    use crate::utils::config::OutputAudioMode;
+
+    let layout = audio
+        .program_audio_layout()
+        .map_err(ServiceError::BadRequest)?;
+    for output in config
+        .required_program_outputs()
+        .map_err(ServiceError::BadRequest)?
+    {
+        if layout != ff_engine::ProgramAudioLayout::Surround51
+            && output.program_audio_mode() != OutputAudioMode::Stereo
+        {
+            return Err(ServiceError::BadRequest(
+                "5.1 output requires a 5.1 program layout".into(),
+            ));
+        }
+        if layout != ff_engine::ProgramAudioLayout::Stereo && output.mode == OutputMode::Desktop {
+            return Err(ServiceError::BadRequest(
+                "desktop output requires stereo program audio".into(),
+            ));
+        }
+
+        for track in output.program_audio_mode().layouts() {
+            let target = track.parse().map_err(ServiceError::BadRequest)?;
+            output
+                .audio_track(track)
+                .validate_channel_map(layout, target)
+                .map_err(ServiceError::BadRequest)?;
+        }
+    }
+
+    Ok(())
 }
 
 fn validate_loudness(processing: &Audio) -> Result<(), ServiceError> {
@@ -1000,7 +1126,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::{requires_playout_restart, running_listener_port_in_use};
-    use crate::utils::config::{LiveInput, PlayoutConfig};
+    use crate::utils::config::{LiveInput, OutputMode, PlayoutConfig};
 
     #[test]
     fn graphics_quality_and_cache_changes_do_not_restart_playout() {
@@ -1171,6 +1297,95 @@ mod tests {
             "rtmp",
             1936
         ));
+    }
+
+    #[test]
+    fn program_layout_changes_require_restart_but_omitted_stereo_is_compatible() {
+        let current = PlayoutConfig::default();
+        let mut updated = current.clone();
+        updated.audio.program_layout = Some("stereo".into());
+
+        assert!(!requires_playout_restart(&current, &updated));
+
+        updated.audio.program_layout = Some("5.1".into());
+        updated.output.enabled = true;
+        updated.output.mode = OutputMode::Stream;
+
+        assert!(requires_playout_restart(&current, &updated));
+        assert!(super::validate_program_audio(&updated, &updated.audio).is_ok());
+
+        updated.output.mode = OutputMode::Desktop;
+
+        assert!(super::validate_program_audio(&updated, &updated.audio).is_err());
+    }
+
+    #[test]
+    fn program_layout_checks_disabled_recording_and_encoding_sources() {
+        use crate::utils::config::{EncodingSource, OutputAudioMode, StreamType};
+
+        let mut config = PlayoutConfig::default();
+        config.output.id = 1;
+        config.output.enabled = true;
+        config.output.mode = OutputMode::Stream;
+        let mut source = config.output.clone();
+        source.id = 2;
+        source.stream_type = StreamType::Srt;
+        source.enabled = false;
+        source.audio_mode = Some(OutputAudioMode::StereoAndSurround);
+        config.outputs.push(source);
+
+        assert!(super::validate_program_audio(&config, &config.audio).is_ok());
+
+        config.recording.enable = true;
+        config.recording.source = EncodingSource::Stream;
+        config.recording.source_output_id = Some(2);
+
+        assert!(super::validate_program_audio(&config, &config.audio).is_err());
+
+        config.recording.enable = false;
+        config.output.encoding_source_id = Some(2);
+
+        assert!(super::validate_program_audio(&config, &config.audio).is_err());
+
+        config.audio.program_layout = Some("5.1".into());
+
+        assert!(super::validate_program_audio(&config, &config.audio).is_ok());
+    }
+
+    #[test]
+    fn omitted_audio_tracks_are_inherited_before_validating_the_program_layout() {
+        use crate::utils::config::StreamType;
+
+        let mut current = PlayoutConfig::default();
+        current.audio.program_layout = Some("5.1".into());
+        current.output.id = 1;
+        current.output.enabled = true;
+        current.output.mode = OutputMode::Stream;
+        current.output.stream_type = StreamType::Srt;
+        current.output.audio_tracks = Some(
+            [(
+                "stereo".into(),
+                ff_engine::AudioTrackSettings {
+                    channel_map: [("FL".into(), "FC".into())].into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        );
+        let mut updated = current.clone();
+        updated.audio.program_layout = Some("stereo".into());
+
+        for tracks in [None, Some(Default::default())] {
+            updated.output.audio_tracks = tracks;
+            super::inherit_output_audio(&mut updated, &current);
+
+            assert!(super::validate_program_audio(&updated, &updated.audio).is_err());
+        }
+
+        updated.output.audio_tracks = Some([("stereo".into(), Default::default())].into());
+        super::inherit_output_audio(&mut updated, &current);
+
+        assert!(super::validate_program_audio(&updated, &updated.audio).is_ok());
     }
 
     #[test]

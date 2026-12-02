@@ -5,6 +5,7 @@ import { useOutputLabels } from '@/composables/useOutputLabels'
 import { useConfig } from '@/stores/config'
 import { encodingOwner, outputVariantNames, updateVideoOption, videoChoiceDisabled } from '@/composables/outputEncoding'
 import { selectHlsPackager } from '@/composables/outputHls'
+import type { OutputAudioMode } from '@/types/playout_config'
 const props = defineProps<{ item: PlayoutConfigExt['output'] }>()
 const editedOutput = computed(() => props.item)
 const output = computed(() => props.item.mode)
@@ -13,11 +14,93 @@ const forwardsIngest = computed(() => props.item.forward_listener_id !== null)
 const showEncoder = computed(
     () => !usesEncodingSource.value && (!forwardsIngest.value || props.item.forward_mode !== 'copy'),
 )
+const supportsAudioMode = computed(
+    () =>
+        ((output.value === 'stream' && editedOutput.value.stream_type === 'srt') ||
+            (output.value === 'hls' && editedOutput.value.muxer_options.ffplayout_packager === 'native')) &&
+        !usesEncodingSource.value &&
+        !forwardsIngest.value,
+)
+watch([supportsAudioMode, output], ([supported, mode]) => {
+    if (
+        (!supported || (mode === 'hls' && editedOutput.value.audio_mode === 'surround')) &&
+        editedOutput.value.audio_mode
+    )
+        editedOutput.value.audio_mode = 'stereo'
+})
+type TrackLayout = 'stereo' | '5.1'
+type TrackSettings = NonNullable<NonNullable<PlayoutConfigExt['output']['audio_tracks']>[TrackLayout]>
+const trackLayouts = computed<TrackLayout[]>(() => {
+    switch (editedOutput.value.audio_mode) {
+        case 'surround':
+            return ['5.1']
+        case 'stereo_and_surround':
+            return ['stereo', '5.1']
+        default:
+            return ['stereo']
+    }
+})
+const emptyTrack: TrackSettings = {
+    title: '',
+    language: '',
+    codec: null,
+    bitrate: null,
+    encoder_options: null,
+    channel_map: {},
+}
+const stereoSpeakers = ['FL', 'FR']
+const surroundSpeakers = [...stereoSpeakers, 'FC', 'LFE', 'BL', 'BR']
+const programSpeakers = computed(() => {
+    switch (configStore.playout.audio.program_layout) {
+        case 'mono':
+            return ['FC']
+        case '5.1':
+            return surroundSpeakers
+        default:
+            return stereoSpeakers
+    }
+})
+function track(layout: TrackLayout): TrackSettings {
+    return editedOutput.value.audio_tracks?.[layout] ?? emptyTrack
+}
+function updateTrack(layout: TrackLayout, patch: Partial<TrackSettings>) {
+    editedOutput.value.audio_mode ??= 'stereo'
+    editedOutput.value.audio_tracks ??= {}
+    editedOutput.value.audio_tracks[layout] = { ...track(layout), ...patch }
+}
+function routeSpeaker(layout: TrackLayout, destination: string, source: string) {
+    const channel_map = { ...track(layout).channel_map }
+    if (source) channel_map[destination] = source
+    else delete channel_map[destination]
+    updateTrack(layout, { channel_map })
+}
+const trackOptionDraft = ref<Record<TrackLayout, { name: string; value: string }>>({
+    stereo: { name: '', value: '' },
+    '5.1': { name: '', value: '' },
+})
+function addTrackOption(layout: TrackLayout) {
+    const draft = trackOptionDraft.value[layout]
+    const name = draft.name.trim()
+    const value = draft.value.trim()
+    if (!name || !value) return
+    updateTrack(layout, { encoder_options: { ...track(layout).encoder_options, [name]: value } })
+    trackOptionDraft.value[layout] = { name: '', value: '' }
+}
+function removeTrackOption(layout: TrackLayout, name: string) {
+    const options = { ...track(layout).encoder_options }
+    delete options[name]
+    updateTrack(layout, { encoder_options: Object.keys(options).length ? options : null })
+}
 const allOutputs = computed(() => [configStore.playout.output, ...configStore.playout.outputs])
 const encodingSources = computed(() =>
     allOutputs.value.filter((candidate) => {
         // Borrowed encoding must be selected directly from its owning output.
-        if (candidate.id <= 0 || candidate.encoding_source_id !== null || candidate.forward_listener_id !== null)
+        if (
+            candidate.id <= 0 ||
+            candidate.encoding_source_id !== null ||
+            candidate.forward_listener_id !== null ||
+            candidate.audio_mode === 'surround'
+        )
             return false
         const owner = encodingOwner(candidate, allOutputs.value, props.item)
         if (!owner) return false
@@ -63,7 +146,9 @@ const hlsSegmentType = computed({
     },
 })
 const hlsSharedAudio = computed({
-    get: () => editedOutput.value.muxer_options.hls_shared_audio === '1',
+    get: () =>
+        editedOutput.value.audio_mode === 'stereo_and_surround' ||
+        editedOutput.value.muxer_options.hls_shared_audio === '1',
     set(enabled: boolean) {
         if (enabled) setMuxerOption('hls_shared_audio', '1')
         else removeMuxerOption('hls_shared_audio')
@@ -517,6 +602,140 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                         </option>
                     </select>
                 </label>
+                <label v-if="supportsAudioMode" class="fieldset">
+                    <span class="fieldset-legend">{{ t('config.audioMode') }}</span>
+                    <select
+                        :value="editedOutput.audio_mode ?? 'stereo'"
+                        class="select select-sm w-full"
+                        @change="editedOutput.audio_mode = eventValue($event) as OutputAudioMode"
+                    >
+                        <option value="stereo">Stereo</option>
+                        <option
+                            v-if="output === 'stream'"
+                            value="surround"
+                            :disabled="configStore.playout.audio.program_layout !== '5.1'"
+                        >
+                            5.1
+                        </option>
+                        <option
+                            value="stereo_and_surround"
+                            :disabled="configStore.playout.audio.program_layout !== '5.1'"
+                        >
+                            Stereo + 5.1
+                        </option>
+                    </select>
+                </label>
+                <fieldset v-for="layout in supportsAudioMode ? trackLayouts : []" :key="layout" class="fieldset">
+                    <legend class="fieldset-legend">{{ layout === 'stereo' ? 'Stereo' : '5.1' }}</legend>
+                    <label v-if="output === 'hls'" class="fieldset">
+                        <span class="fieldset-label">{{ t('config.audioTrackTitle') }}</span>
+                        <input
+                            :value="track(layout).title"
+                            class="input input-sm w-full"
+                            maxlength="128"
+                            @change="updateTrack(layout, { title: eventValue($event) })"
+                        />
+                    </label>
+                    <label class="fieldset">
+                        <span class="fieldset-label">{{ t('config.audioTrackLanguage') }}</span>
+                        <input
+                            :value="track(layout).language"
+                            class="input input-sm w-full"
+                            :placeholder="output === 'hls' ? 'de-DE' : 'deu'"
+                            @change="updateTrack(layout, { language: eventValue($event) })"
+                        />
+                    </label>
+                    <label class="fieldset">
+                        <span class="fieldset-label">{{ t('config.audioCodec') }}</span>
+                        <select
+                            :value="track(layout).codec ?? ''"
+                            class="select select-sm w-full"
+                            @change="updateTrack(layout, { codec: eventValue($event) || null, encoder_options: null })"
+                        >
+                            <option value="">{{ editedOutput.audio_codec }}</option>
+                            <option v-for="codec in codecOptions.audio" :key="codec.name" :value="codec.name">
+                                {{ codecLabel(codec) }}
+                            </option>
+                        </select>
+                    </label>
+                    <label class="fieldset">
+                        <span class="fieldset-label">{{ t('config.audioBitrate') }}</span>
+                        <input
+                            :value="track(layout).bitrate === null ? '' : track(layout).bitrate! / 1000"
+                            type="number"
+                            min="1"
+                            :placeholder="String(editedOutput.audio_bitrate)"
+                            class="input input-sm w-full"
+                            @change="updateTrack(layout, { bitrate: Number(eventValue($event)) * 1000 || null })"
+                        />
+                    </label>
+                    <details>
+                        <summary>{{ t('config.audioChannelMap') }}</summary>
+                        <p class="fieldset-label my-2 whitespace-normal">{{ t('config.audioChannelMapHelp') }}</p>
+                        <div class="grid grid-cols-2 gap-2">
+                            <label
+                                v-for="speaker in layout === 'stereo' ? stereoSpeakers : surroundSpeakers"
+                                :key="speaker"
+                                class="flex items-center gap-2"
+                            >
+                                <span class="w-8 shrink-0">{{ speaker }}</span>
+                                <select
+                                    :value="track(layout).channel_map?.[speaker] ?? ''"
+                                    class="select select-sm min-w-0"
+                                    @change="routeSpeaker(layout, speaker, eventValue($event))"
+                                >
+                                    <option value="">{{ t('config.audioChannelUnmapped') }}</option>
+                                    <option v-for="source in programSpeakers" :key="source" :value="source">
+                                        {{ source }}
+                                    </option>
+                                </select>
+                            </label>
+                        </div>
+                        <button
+                            v-if="Object.keys(track(layout).channel_map ?? {}).length"
+                            type="button"
+                            class="btn btn-ghost btn-sm mt-2"
+                            @click="updateTrack(layout, { channel_map: {} })"
+                        >
+                            {{ t('config.audioChannelMapReset') }}
+                        </button>
+                    </details>
+                    <details>
+                        <summary>{{ t('config.audioEncoderOptions') }}</summary>
+                        <div
+                            v-for="(value, name) in track(layout).encoder_options"
+                            :key="name"
+                            class="flex items-center gap-2"
+                        >
+                            <code>{{ name }}={{ value }}</code>
+                            <button
+                                type="button"
+                                class="btn btn-ghost btn-xs"
+                                :aria-label="String(name)"
+                                @click="removeTrackOption(layout, String(name))"
+                            >
+                                <i class="bi bi-x-lg" aria-hidden="true" />
+                            </button>
+                        </div>
+                        <div class="mt-2 flex gap-1">
+                            <input
+                                v-model="trackOptionDraft[layout].name"
+                                class="input input-sm min-w-0"
+                                :aria-label="t('config.audioOptionName')"
+                                :placeholder="t('config.audioOptionName')"
+                            />
+                            <input
+                                v-model="trackOptionDraft[layout].value"
+                                class="input input-sm min-w-0"
+                                :aria-label="t('config.audioOptionValue')"
+                                :placeholder="t('config.audioOptionValue')"
+                            />
+                            <button type="button" class="btn btn-sm" aria-label="+" @click="addTrackOption(layout)">
+                                +
+                            </button>
+                        </div>
+                    </details>
+                </fieldset>
                 <template v-for="setting in videoSettings" :key="setting.key">
                     <label v-if="settingIsVisible(setting)" class="fieldset">
                         <span class="fieldset-legend">{{ encoderSettingLabel(setting) }}</span>
@@ -807,7 +1026,10 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                     <option value="fmp4">fMP4 (H.264, HEVC, AV1)</option>
                 </select>
             </label>
-            <label v-if="hlsPackager === 'native'" class="fieldset">
+            <label
+                v-if="hlsPackager === 'native' && editedOutput.audio_mode !== 'stereo_and_surround'"
+                class="fieldset"
+            >
                 <span class="flex items-center gap-2">
                     <input v-model="hlsSharedAudio" type="checkbox" class="toggle toggle-primary toggle-sm" />
                     <span>{{ t('config.hlsSharedAudio') }}</span>

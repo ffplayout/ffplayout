@@ -406,8 +406,8 @@ type AudioEdit = {
 }
 
 const edit = ref<AudioEdit>()
-const scopeRequest = ref<Audio['loudness_scope']>()
-const applyingScope = ref(false)
+const restartRequest = ref<Partial<Pick<Audio, 'loudness_scope' | 'program_layout'>>>()
+const applyingRestart = ref(false)
 const numericFields = computed(() => [...mainFields.value, ...advancedFields.value])
 
 function syncVolume(volume: number | undefined) {
@@ -474,9 +474,10 @@ const saveStatus = computed(() => {
 
 const unloadTarget = computed(() => {
     const current = edit.value
-    if (current && (applyingScope.value || current.saving || !validDraft(current) || hasNumericChanges(current))) {
+    if (current && (applyingRestart.value || current.saving || !validDraft(current) || hasNumericChanges(current))) {
         return window
     }
+    return undefined
 })
 
 useEventListener(unloadTarget, 'beforeunload', (event) => event.preventDefault(), { passive: false })
@@ -534,13 +535,13 @@ watch(
         if (
             current &&
             current.channel === id &&
-            (applyingScope.value || current.saving || !validDraft(current) || hasNumericChanges(current))
+            (applyingRestart.value || current.saving || !validDraft(current) || hasNumericChanges(current))
         ) {
             return
         }
         if (current && current.channel !== id) {
             void flushAudio(current, true)
-            scopeRequest.value = undefined
+            restartRequest.value = undefined
         }
         edit.value =
             id !== undefined && loaded === id && audio
@@ -561,33 +562,34 @@ onBeforeUnmount(() => {
     if (edit.value) void flushAudio(edit.value, true)
 })
 
-async function confirmScope(confirmed: boolean) {
+async function confirmRestart(confirmed: boolean) {
     const current = edit.value
-    const scope = scopeRequest.value
-    if (applyingScope.value) return
+    const request = restartRequest.value
+    if (applyingRestart.value) return
     if (!confirmed) {
-        scopeRequest.value = undefined
+        restartRequest.value = undefined
         return
     }
-    if (!current || !scope || !validDraft(current)) return
+    if (!current || !request || !validDraft(current)) return
 
-    applyingScope.value = true
+    applyingRestart.value = true
     try {
         await flushAudio(current)
         if (current.failed) return
 
-        const result = await configStore.patchAudioConfig(current.channel, () => ({ loudness_scope: scope }), {
+        const result = await configStore.patchAudioConfig(current.channel, () => request, {
             restartIfRunning: true,
         })
         if (result) {
             current.draft.loudness_scope = result.audio.loudness_scope
             current.saved.loudness_scope = result.audio.loudness_scope
+            current.saved.program_layout = result.audio.program_layout
         }
-        if (edit.value === current) scopeRequest.value = undefined
+        if (edit.value === current) restartRequest.value = undefined
     } catch (error) {
         indexStore.msgAlert('error', error instanceof Error ? error.message : String(error), 3)
     } finally {
-        applyingScope.value = false
+        applyingRestart.value = false
     }
 }
 </script>
@@ -654,14 +656,31 @@ async function confirmScope(confirmed: boolean) {
                 default-text="1"
                 :tick-count="4"
             />
+            <label class="fieldset mt-5">
+                <span class="fieldset-legend">{{ t('audio.programLayout') }}</span>
+                <select
+                    class="select"
+                    :value="restartRequest?.program_layout ?? edit.saved.program_layout ?? 'stereo'"
+                    :disabled="applyingRestart"
+                    @change="
+                        restartRequest = {
+                            program_layout: ($event.target as HTMLSelectElement).value as Audio['program_layout'],
+                        }
+                    "
+                >
+                    <option value="mono">Mono</option>
+                    <option value="stereo">Stereo</option>
+                    <option value="5.1">5.1</option>
+                </select>
+            </label>
             <fieldset class="fieldset mt-5 rounded-box w-full">
                 <span class="fieldset-legend">{{ t('audio.normalizeScope') }}</span>
                 <div class="join" role="radiogroup" :aria-label="t('audio.normalizeScope')">
                     <input
                         v-for="scope in scopes"
                         :key="scope.value"
-                        :checked="scope.value === (scopeRequest ?? edit.draft.loudness_scope)"
-                        @change="scopeRequest = scope.value"
+                        :checked="scope.value === (restartRequest?.loudness_scope ?? edit.draft.loudness_scope)"
+                        @change="restartRequest = { loudness_scope: scope.value }"
                         type="radio"
                         name="loudness-scope"
                         class="join-item btn btn-sm"
@@ -742,9 +761,9 @@ async function confirmScope(confirmed: boolean) {
     </GenericModal>
     <GenericModal
         :title="t('config.restartTile')"
-        :text="t('audio.scopeConfirm')"
-        :show="scopeRequest !== undefined"
-        :confirm-disabled="applyingScope || !edit || !validDraft(edit)"
-        :modal-action="confirmScope"
+        :text="t(restartRequest?.program_layout ? 'audio.programLayoutConfirm' : 'audio.scopeConfirm')"
+        :show="restartRequest !== undefined"
+        :confirm-disabled="applyingRestart || !edit || !validDraft(edit)"
+        :modal-action="confirmRestart"
     />
 </template>

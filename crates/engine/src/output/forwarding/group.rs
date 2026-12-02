@@ -262,8 +262,11 @@ fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{OutputDestination, OutputTarget, Routes};
     use super::*;
+    use crate::output::{
+        forwarding::Routes,
+        parallel::{OutputDestination, OutputTarget},
+    };
 
     #[test]
     fn group_stops_accepting_consumers_when_the_last_one_is_gone() {
