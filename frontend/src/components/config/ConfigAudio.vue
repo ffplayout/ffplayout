@@ -407,6 +407,20 @@ type AudioEdit = {
 
 const edit = ref<AudioEdit>()
 const restartRequest = ref<Partial<Pick<Audio, 'loudness_scope' | 'program_layout'>>>()
+
+const programLayout = computed({
+    get: () =>
+        restartRequest.value?.program_layout
+        ?? edit.value?.saved.program_layout
+        ?? 'stereo',
+
+    set: (value: Audio['program_layout']) => {
+        restartRequest.value = {
+            program_layout: value,
+        }
+    },
+})
+
 const applyingRestart = ref(false)
 const numericFields = computed(() => [...mainFields.value, ...advancedFields.value])
 
@@ -565,6 +579,7 @@ onBeforeUnmount(() => {
 async function confirmRestart(confirmed: boolean) {
     const current = edit.value
     const request = restartRequest.value
+
     if (applyingRestart.value) return
     if (!confirmed) {
         restartRequest.value = undefined
@@ -580,12 +595,21 @@ async function confirmRestart(confirmed: boolean) {
         const result = await configStore.patchAudioConfig(current.channel, () => request, {
             restartIfRunning: true,
         })
+
         if (result) {
-            current.draft.loudness_scope = result.audio.loudness_scope
-            current.saved.loudness_scope = result.audio.loudness_scope
-            current.saved.program_layout = result.audio.program_layout
+            if (result.audio.loudness_scope !== undefined) {
+                current.draft.loudness_scope = result.audio.loudness_scope
+                current.saved.loudness_scope = result.audio.loudness_scope
+            }
+
+            if (result.audio.program_layout !== undefined) {
+                current.saved.program_layout = result.audio.program_layout
+            }
+
+            if (edit.value === current) {
+                restartRequest.value = undefined
+            }
         }
-        if (edit.value === current) restartRequest.value = undefined
     } catch (error) {
         indexStore.msgAlert('error', error instanceof Error ? error.message : String(error), 3)
     } finally {
@@ -605,7 +629,7 @@ async function confirmRestart(confirmed: boolean) {
                 :aria-label="t('audio.help.button')"
                 @click="showHelp = true"
             >
-                <i class="bi-question-circle flex items-center leading-none before:!align-[0]" aria-hidden="true" />
+                <i class="bi-question-circle flex items-center leading-none before:align-[0]!" aria-hidden="true" />
             </button>
         </div>
         <form v-if="edit" class="mx-auto mt-10 w-full max-w-3xl" @submit.prevent>
@@ -656,17 +680,12 @@ async function confirmRestart(confirmed: boolean) {
                 default-text="1"
                 :tick-count="4"
             />
-            <label class="fieldset mt-5">
+            <label class="fieldset mt-5 max-w-30">
                 <span class="fieldset-legend">{{ t('audio.programLayout') }}</span>
                 <select
-                    class="select"
-                    :value="restartRequest?.program_layout ?? edit.saved.program_layout ?? 'stereo'"
+                    class="select select-sm"
+                    v-model="programLayout"
                     :disabled="applyingRestart"
-                    @change="
-                        restartRequest = {
-                            program_layout: ($event.target as HTMLSelectElement).value as Audio['program_layout'],
-                        }
-                    "
                 >
                     <option value="mono">Mono</option>
                     <option value="stereo">Stereo</option>
