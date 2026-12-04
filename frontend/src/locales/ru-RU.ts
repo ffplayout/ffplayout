@@ -425,6 +425,12 @@ export default {
         outputModes: { hls: 'HLS', stream: 'Поток', desktop: 'Рабочий стол', moq: 'MoQ', device: 'Устройство' },
         deviceBackend: 'Тип устройства',
         decklinkDevice: 'Устройство DeckLink',
+        selectDecklinkDevice: 'Выбрать устройство DeckLink',
+        decklinkManualEntry: 'Ввести вручную',
+        decklinkDeviceIdentifier: 'ID или имя устройства DeckLink',
+        decklinkIncompatibleDevice: '{name} (требуется другая частота кадров)',
+        decklinkFrameRateMismatch:
+            'Некоторые обнаруженные и включённые устройства DeckLink не поддерживают эту частоту кадров. Измените устройство и частоту кадров вместе на странице выходов.',
         ndiSourceName: 'Имя источника NDI',
         outputRetry: 'Подключить снова',
         outputStates: {
@@ -442,7 +448,7 @@ export default {
         },
         outputAdd: 'Добавить выход',
         outputRemove: 'Удалить выход',
-        outputRefresh: 'Обновить состояние выхода',
+        outputRefresh: 'Обновить выходы и устройства',
         outputNewType: 'Тип нового выхода',
         mode: 'Режим',
         width: 'Ширина',

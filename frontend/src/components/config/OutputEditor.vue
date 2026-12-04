@@ -1,28 +1,54 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useOutputLabels } from '@/composables/useOutputLabels'
 import { useConfig } from '@/stores/config'
 import { encodingOwner, outputVariantNames, updateVideoOption, videoChoiceDisabled } from '@/composables/outputEncoding'
 import { selectHlsPackager } from '@/composables/outputHls'
+import { supportsProgramFrameRate } from '@/composables/programFrameRate'
 import type { OutputAudioMode } from '@/types/playout_config'
 const props = defineProps<{ item: PlayoutConfigExt['output'] }>()
 const editedOutput = computed(() => props.item)
 const output = computed(() => props.item.mode)
 const decklink = computed(() => output.value === 'device' && editedOutput.value.device_backend === 'decklink')
-const decklinkList = useId()
+const manualDecklink = ref(false)
 const programFrameRate = computed(() => configStore.playout.program?.fps ?? editedOutput.value.fps)
-const compatibleDecklinkDevices = computed(() => {
-    const rate = programFrameRate.value === 23.98 ? 23.976 : programFrameRate.value
+const decklinkDevices = computed(() =>
+    configStore.outputCodecs.decklink_devices.map(([id, name], _, devices) => ({
+        id,
+        label: devices.some(([otherId, otherName]) => otherId !== id && otherName === name) ? `${name} (${id})` : name,
+        incompatible: !supportsProgramFrameRate(
+            configStore.outputCodecs.decklink_frame_rates?.[id],
+            programFrameRate.value,
+        ),
+    })),
+)
+const detectedDecklinkId = computed(() => {
+    const identifier = editedOutput.value.device_identifier
+    const devices = configStore.outputCodecs.decklink_devices
+    if (devices.some(([id]) => id === identifier)) return identifier
 
-    return configStore.outputCodecs.decklink_devices.filter(([id]) => {
-        const supported = configStore.outputCodecs.decklink_frame_rates?.[id]
+    const matches = devices.filter(([, name]) => name === identifier)
 
-        return !supported || supported.some((fps) => Math.abs(fps - rate) < 0.0001)
-    })
+    return matches.length === 1 ? matches[0]?.[0] : undefined
 })
+const decklinkSelection = computed({
+    get: () => (manualDecklink.value ? null : (detectedDecklinkId.value ?? editedOutput.value.device_identifier)),
+    set(identifier: string | null) {
+        manualDecklink.value = identifier === null
+        if (identifier !== null) editedOutput.value.device_identifier = identifier
+    },
+})
+watch(
+    () => props.item,
+    () => {
+        manualDecklink.value = false
+    },
+)
+
 function changeDeviceBackend(event: Event) {
     const backend = (event.target as HTMLSelectElement).value
+    manualDecklink.value = false
     editedOutput.value.device_backend = backend
     editedOutput.value.device_identifier = ''
     if (backend === 'decklink') {
@@ -561,24 +587,40 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                     </option>
                 </select>
             </label>
-            <label class="fieldset">
-                <span class="fieldset-legend">{{
-                    t(decklink ? 'config.decklinkDevice' : 'config.ndiSourceName')
-                }}</span>
-                <input
-                    v-model.trim="editedOutput.device_identifier"
-                    :list="decklink ? decklinkList : undefined"
-                    type="text"
-                    class="input input-sm w-full"
-                    :required="editedOutput.enabled"
-                />
-                <datalist v-if="decklink" :id="decklinkList">
-                    <option v-for="[id, name] in compatibleDecklinkDevices" :key="id" :value="id">
-                        {{ name }}
-                    </option>
-                </datalist>
+            <div class="fieldset">
+                <label v-if="decklink && decklinkDevices.length" class="fieldset">
+                    <span class="fieldset-legend">{{ t('config.decklinkDevice') }}</span>
+                    <select
+                        v-model="decklinkSelection"
+                        class="select select-sm w-full"
+                        :required="editedOutput.enabled && !manualDecklink"
+                    >
+                        <option value="" disabled>{{ t('config.selectDecklinkDevice') }}</option>
+                        <option
+                            v-if="!detectedDecklinkId && editedOutput.device_identifier"
+                            :value="editedOutput.device_identifier"
+                        >
+                            {{ editedOutput.device_identifier }}
+                        </option>
+                        <option v-for="{ id, label, incompatible } in decklinkDevices" :key="id" :value="id">
+                            {{ incompatible ? t('config.decklinkIncompatibleDevice', { name: label }) : label }}
+                        </option>
+                        <option :value="null">{{ t('config.decklinkManualEntry') }}</option>
+                    </select>
+                </label>
+                <label v-if="!decklink || !decklinkDevices.length || manualDecklink" class="fieldset">
+                    <span class="fieldset-legend">{{
+                        t(decklink ? 'config.decklinkDeviceIdentifier' : 'config.ndiSourceName')
+                    }}</span>
+                    <input
+                        v-model.trim="editedOutput.device_identifier"
+                        type="text"
+                        class="input input-sm w-full"
+                        :required="editedOutput.enabled"
+                    />
+                </label>
                 <span v-if="decklink" class="label">1080p{{ programFrameRate }} · UYVY · PCM 48 kHz</span>
-            </label>
+            </div>
         </div>
         <fieldset v-if="output !== 'desktop' && output !== 'device' && !forwardsIngest" class="fieldset">
             <label class="fieldset">
@@ -834,7 +876,10 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             </div>
         </fieldset>
 
-        <div v-if="output !== 'desktop'" class="collapse collapse-plus bg-base-100/40 border-2 border-base-100 my-4">
+        <div
+            v-if="output === 'hls' || output === 'stream' || output === 'moq'"
+            class="collapse collapse-plus bg-base-100/40 border-2 border-base-100 my-4"
+        >
             <input
                 type="checkbox"
                 :checked="

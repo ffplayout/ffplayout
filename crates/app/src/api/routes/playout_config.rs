@@ -1202,7 +1202,6 @@ pub async fn get_playout_codecs(
         .collect();
     let decklink_devices = decklink_devices
         .into_iter()
-        .filter(|device| !device.frame_rates.is_empty())
         .map(|device| (device.id, device.name))
         .collect();
 

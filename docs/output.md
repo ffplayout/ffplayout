@@ -276,11 +276,16 @@ on macOS.
 
 In **Settings → Outputs**, add a device output and select **DeckLink SDI**.
 Choose a discovered device. ffplayout stores its persistent ID when the driver
-provides one. The device display name also works when it is unique.
+provides one. The dropdown marks devices that require a different program rate.
+You can change the device and program frame rate together on the Outputs page.
+Refresh outputs and devices to rediscover hardware without reloading the page.
+Use manual entry to specify an offline device by ID or unique display name.
 The output scales to **1920×1080** and sends progressive UYVY at the channel
 program's frame rate with embedded **16-bit stereo PCM at 48 kHz**. Supported
 rates are 23.976, 24, 25, 29.97, 30, 50, 59.94 and 60 fps, subject to the selected
-device's capabilities. The device suggestions are filtered by the program rate.
+device's capabilities.
+The program frame rate selector disables rates unsupported by any detected,
+enabled DeckLink output. Previously saved custom rates remain visible.
 Saving a configuration checks the rate against the capabilities of detected
 devices. If a device is offline, its capabilities are checked when it opens.
 Mono is duplicated to stereo and 5.1 is downmixed. Video and audio use the same

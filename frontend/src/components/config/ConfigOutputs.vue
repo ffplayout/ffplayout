@@ -9,6 +9,7 @@ import { authFetch } from '@/composables/authFetch'
 import { selectHlsPackager } from '@/composables/outputHls'
 import { useOutputLabels } from '@/composables/useOutputLabels'
 import OutputEditor from './OutputEditor.vue'
+import ProgramFrameRateSelect from './ProgramFrameRateSelect.vue'
 import GenericModal from '@/components/utils/GenericModal.vue'
 const configStore = useConfig()
 const authStore = useAuth()
@@ -30,6 +31,20 @@ watchPostEffect(() => {
 const deviceAvailable = computed(
     () => configStore.outputCodecs.ndi_available || configStore.outputCodecs.decklink_available,
 )
+const hasDecklink = computed(() =>
+    instances.value.some((item) => item.mode === 'device' && item.device_backend === 'decklink'),
+)
+const refreshingOutputs = ref(false)
+
+async function refreshOutputs() {
+    refreshingOutputs.value = true
+    try {
+        await Promise.all([configStore.getPlayoutOutputs(), configStore.getPlayoutCodecs()])
+    } finally {
+        refreshingOutputs.value = false
+    }
+}
+
 const newMode = ref<'hls' | 'stream' | 'desktop' | 'moq' | 'device'>('stream')
 const keys = new WeakMap<object, number>()
 let nextKey = 0
@@ -155,13 +170,17 @@ onUnmounted(() => {
     <div class="w-full max-w-4xl pb-10">
         <div class="flex flex-wrap items-center gap-3 pt-3">
             <h2 class="text-3xl grow">{{ t('config.outputs') }}</h2>
-            <button class="btn btn-sm" type="button" @click="configStore.getPlayoutOutputs()">
+            <button class="btn btn-sm" type="button" :disabled="refreshingOutputs" @click="refreshOutputs">
                 {{ t('config.outputRefresh') }}
             </button>
         </div>
         <p class="my-5">{{ t('config.outputHelp') }}</p>
         <p class="text-sm mb-5">{{ t('config.outputSharingHelp') }}</p>
         <form @submit.prevent="onSubmitPlayout">
+            <fieldset v-if="hasDecklink" class="fieldset mb-4 max-w-xs">
+                <legend class="fieldset-legend">{{ t('config.programFormat') }}</legend>
+                <ProgramFrameRateSelect />
+            </fieldset>
             <div class="space-y-4">
                 <section
                     v-for="item in instances"

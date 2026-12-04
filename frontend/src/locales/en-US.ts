@@ -419,6 +419,12 @@ export default {
         outputModes: { hls: 'HLS', stream: 'Stream', desktop: 'Desktop', moq: 'MoQ', device: 'Device' },
         deviceBackend: 'Device type',
         decklinkDevice: 'DeckLink device',
+        selectDecklinkDevice: 'Select a DeckLink device',
+        decklinkManualEntry: 'Enter manually',
+        decklinkDeviceIdentifier: 'DeckLink ID or device name',
+        decklinkIncompatibleDevice: '{name} (requires a different frame rate)',
+        decklinkFrameRateMismatch:
+            'Some detected, enabled DeckLink devices do not support this frame rate. Change the device and frame rate together on the Outputs page.',
         ndiSourceName: 'NDI source name',
         outputRetry: 'Reconnect',
         outputStates: {
@@ -436,7 +442,7 @@ export default {
         },
         outputAdd: 'Add output',
         outputRemove: 'Remove output',
-        outputRefresh: 'Refresh output status',
+        outputRefresh: 'Refresh outputs and devices',
         outputNewType: 'New output type',
         mode: 'Mode',
         width: 'Width',

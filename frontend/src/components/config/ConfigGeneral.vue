@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import SourceOptionsEditor from '@/components/config/SourceOptionsEditor.vue'
 import GenericModal from '@/components/utils/GenericModal.vue'
 import FileBrowserModal from '@/components/utils/FileBrowserModal.vue'
 import { browseChannelPaths, type SelectionMode } from '@/composables/fileBrowser'
+import ProgramFrameRateSelect from '@/components/config/ProgramFrameRateSelect.vue'
 
 import { authFetch } from '@/composables/authFetch'
 import { useAuth } from '@/stores/auth'
@@ -20,8 +21,6 @@ const indexStore = useIndex()
 const logLevels = ['INFO', 'WARNING', 'ERROR']
 const notificationLevels = ['INFO', 'WARNING', 'ERROR', 'FATAL']
 const processingMode = ['folder', 'playlist']
-const frameRateList = useId()
-const programFrameRates = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60]
 const sourceOptionsValid = ref(true)
 
 type PathField = 'vtt_dummy' | 'filler' | 'task'
@@ -285,21 +284,7 @@ async function onSubmitPlayout() {
                             class="input input-sm w-full"
                         />
                     </label>
-                    <label class="fieldset">
-                        <span class="fieldset-legend">{{ t('config.frameRate') }}</span>
-                        <input
-                            v-model.number="configStore.playout.program.fps"
-                            :list="frameRateList"
-                            type="number"
-                            min="1"
-                            step="any"
-                            required
-                            class="input input-sm w-full"
-                        />
-                        <datalist :id="frameRateList">
-                            <option v-for="rate in programFrameRates" :key="rate" :value="rate" />
-                        </datalist>
-                    </label>
+                    <ProgramFrameRateSelect />
                     <p class="sm:col-span-3 text-sm">{{ t('config.programFormatHelp') }}</p>
                 </fieldset>
                 <fieldset class="fieldset">

@@ -425,6 +425,12 @@ export default {
         outputModes: { hls: 'HLS', stream: 'Stream', desktop: 'Desktop', moq: 'MoQ', device: 'Gerät' },
         deviceBackend: 'Gerätetyp',
         decklinkDevice: 'DeckLink-Gerät',
+        selectDecklinkDevice: 'DeckLink-Gerät auswählen',
+        decklinkManualEntry: 'Manuell eingeben',
+        decklinkDeviceIdentifier: 'DeckLink-ID oder Gerätename',
+        decklinkIncompatibleDevice: '{name} (andere Bildrate erforderlich)',
+        decklinkFrameRateMismatch:
+            'Die gewählte Bildrate wird nicht von allen erkannten, aktiven DeckLink-Geräten unterstützt. Karte und Bildrate kannst du unter Outputs gemeinsam ändern.',
         ndiSourceName: 'NDI-Quellname',
         outputRetry: 'Erneut verbinden',
         outputStates: {
@@ -442,7 +448,7 @@ export default {
         },
         outputAdd: 'Ausgabe hinzufügen',
         outputRemove: 'Ausgabe entfernen',
-        outputRefresh: 'Ausgabestatus aktualisieren',
+        outputRefresh: 'Ausgaben und Geräte aktualisieren',
         outputNewType: 'Typ der neuen Ausgabe',
         mode: 'Modus',
         width: 'Breite',

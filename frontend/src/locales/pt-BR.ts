@@ -426,6 +426,12 @@ export default {
         outputModes: { hls: 'HLS', stream: 'Transmissão', desktop: 'Área de trabalho', moq: 'MoQ', device: 'Dispositivo' },
         deviceBackend: 'Tipo de dispositivo',
         decklinkDevice: 'Dispositivo DeckLink',
+        selectDecklinkDevice: 'Selecionar um dispositivo DeckLink',
+        decklinkManualEntry: 'Inserir manualmente',
+        decklinkDeviceIdentifier: 'ID ou nome do dispositivo DeckLink',
+        decklinkIncompatibleDevice: '{name} (requer outra taxa de quadros)',
+        decklinkFrameRateMismatch:
+            'Alguns dispositivos DeckLink detectados e ativos não aceitam esta taxa de quadros. Altere o dispositivo e a taxa juntos na página de saídas.',
         ndiSourceName: 'Nome da fonte NDI',
         outputRetry: 'Reconectar',
         outputStates: {
@@ -443,7 +449,7 @@ export default {
         },
         outputAdd: 'Adicionar saída',
         outputRemove: 'Remover saída',
-        outputRefresh: 'Atualizar status da saída',
+        outputRefresh: 'Atualizar saídas e dispositivos',
         outputNewType: 'Tipo da nova saída',
         mode: 'Modo',
         width: 'Largura',

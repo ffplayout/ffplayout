@@ -224,14 +224,17 @@ export const useConfig = defineStore('config', {
             const indexStore = useIndex()
             const id = this.channels[this.i]?.id
 
+            if (id === undefined) return
+
             await authFetch<PlayoutCodecOptions>(`/api/playout/codecs/${id}`, {
                 method: 'GET',
                 headers: authStore.authHeader,
             })
                 .then((data: PlayoutCodecOptions) => {
-                    this.outputCodecs = data
+                    if (this.channels[this.i]?.id === id) this.outputCodecs = data
                 })
                 .catch(() => {
+                    if (this.channels[this.i]?.id !== id) return
                     indexStore.msgAlert('error', i18n.t('config.noPlayoutConfig'), 3)
                 })
         },
