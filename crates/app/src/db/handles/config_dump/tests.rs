@@ -472,7 +472,7 @@ async fn validates_program_dimensions_and_frame_rate_before_import() {
         (1920, 1080, 0.0),
         (1920, 1080, -25.0),
         (1920, 1080, 0.5),
-        (1920, 1080, f64::from(u32::MAX) + 1.0),
+        (1920, 1080, f64::from(i32::MAX) + 1.0),
     ] {
         let program = ProgramFormat { width, height, fps };
         let target = pool().await;
@@ -504,7 +504,7 @@ async fn validates_program_dimensions_and_frame_rate_before_import() {
     for (width, height, fps) in [
         (1, 1, 1.0),
         (1920, 1080, 29.97),
-        (1920, 1080, f64::from(u32::MAX)),
+        (1920, 1080, f64::from(i32::MAX)),
     ] {
         let program = ProgramFormat { width, height, fps };
         let target = pool().await;
