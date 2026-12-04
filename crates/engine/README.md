@@ -29,6 +29,13 @@ clock. Encoders place HLS keyframes on the shared program-time grid. The engine
 can process mono, stereo and 5.1 program audio and produce the layouts selected
 for each output.
 
+RTMP and SRT listeners can switch automatically or be selected manually. NDI
+and DeckLink capture sources use the same manual controls. The engine converts
+capture frames to the program dimensions while preserving aspect ratio, and
+keeps audio and video on a shared timeline. After a sustained loss of video, a
+recovered source becomes available for a new manual takeover.
+See the [live ingest guide](../../docs/live_ingest.md).
+
 Native FFmpeg development libraries are required. Default features enable the
 GPU desktop backend. `desktop-cpu` provides a CPU alternative; if both are
 enabled, the GPU backend takes precedence. Use `--no-default-features` for

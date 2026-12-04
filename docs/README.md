@@ -15,7 +15,7 @@ Learn more about playing the content of a folder.
 
 ### **[Live Ingest](/docs/live_ingest.md)**
 
-Using live ingest to inject a live stream.
+Configure RTMP, SRT, NDI and DeckLink sources and switch them on air from the Player.
 
 ### **[Output Modes](/docs/output.md)**
 

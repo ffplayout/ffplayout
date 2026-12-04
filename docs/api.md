@@ -190,12 +190,13 @@ selection does not disable or disconnect the listener. See
 
 Each enabled listener in `ingest_inputs` includes `listener_phase`. Values are
 `opening` (opening the listener or waiting for an input in FFmpeg's blocking
-open call), `connecting` (input accepted), `retrying` (waiting to retry after an
-open failure), and `stopped`. Use `ready` to identify a listener with playable
-video and `ingest` with `ingest_listener_id` to identify the on-air input.
-`last_error` is null or one of `unavailable`, `address_in_use`, `open_failed`, `read_failed`,
-and `startup_timeout`. It persists across retries and clears when the listener accepts
-a new input or the channel stops. Error codes contain no source URL or credentials.
+open call), `connecting` (publisher accepted or capture device opened),
+`retrying` (waiting to retry), and `stopped`. Use `ready` to identify a listener
+with playable video and `ingest` with `ingest_listener_id` to identify the on-air
+input. `last_error` is null or one of `unavailable`, `address_in_use`,
+`open_failed`, `read_failed`, and `startup_timeout`. A device backend missing
+from the current build reports `stopped` with `unavailable`. Error codes contain
+no source URL or credentials.
 
 ```bash
 curl -X POST http://127.0.0.1:8787/api/control/1/process \

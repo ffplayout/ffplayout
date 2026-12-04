@@ -38,8 +38,8 @@ idle timeouts and the ingest log level update live. Priority changes affect the 
 source selection and never pre-empt the source already on air.
 
 Enabling or adding an input starts its listener; disabling or removing it stops that
-listener. URL, port, protocol, protocol options and demuxer options reopen only the
-changed listener. If that listener was on air, playback returns to the playlist at
+listener. Changing its source identifier, backend, protocol options or demuxer
+options reopens only that listener. If that listener was on air, playback returns to the playlist at
 the current scheduled time. Other listeners and outputs continue running. The
 publisher may need to reconnect after a transport change. An unchanged connected
 standby input keeps its connection. With no enabled listeners, the relay sleeps
@@ -122,16 +122,10 @@ when the database migration runs. The API stores positive integer milliseconds
 as `idle_timeout_ms`.
 
 After saving with the normal configuration **Save** button, the new timeout takes
-effect immediately without restarting playout or reopening its connection.
-Both the listener watchdog and the return to playlist
-playback read the same atomic value. The watchdog checks approximately every
-100 ms; playlist fallback checks after each iteration with a 10 ms sleep,
-subject to frame-processing time. Reducing the timeout can end a connection on
-the next check if its current media gap already exceeds the new limit.
-
-The initial wait for decodable frames remains ten seconds. Longer idle timeouts
-tolerate longer delivery pauses but also delay recovery when a connected
-publisher stops sending. Changes to URL or protocol reopen only that listener; they do not restart playout.
+effect immediately. Lowering it can end the current live session at the next
+check. RTMP and SRT use a watchdog that checks approximately every 100 ms and
+allows ten seconds for the initial decoded frames. NDI and DeckLink measure
+the idle interval from the latest usable video frame once a signal is ready.
 
 #### Delayed tracks and resource limits
 

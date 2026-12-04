@@ -40,7 +40,7 @@ Check the [releases](https://github.com/ffplayout/ffplayout/releases/latest) for
   - add silence if audio duration is too short
   - hold the last frame if video duration is too short
 - [output](docs/output.md) to HLS, RTMP, SRT, UDP, MoQ, desktop, NDI and DeckLink SDI
-- RTMP/SRT [live ingest](/docs/live_ingest.md) with optional [direct forwarding](docs/output.md#forwarding-a-live-ingest) (**experimental** for forwarding)
+- [Live ingest](docs/live_ingest.md) from RTMP, SRT, NDI and DeckLink SDI. NDI and DeckLink are selected manually in the Player. RTMP and SRT also support [direct forwarding](docs/output.md#forwarding-a-live-ingest) (**experimental**).
 - image source (will loop until out duration is reached)
 - import playlist from text or m3u file, with CLI or frontend
 - generate playlist based on [template](/docs/playlist_gen.md)

@@ -39,7 +39,7 @@ npm run dev
 Open `http://127.0.0.1:5757`. On a new installation, complete the first-time
 setup with the token printed by the backend to create the global settings and
 initial global admin. To test device settings, enable the `ndi-output` and
-`decklink-output` Cargo features as needed. [Output settings](../docs/output.md)
+`decklink-output` Cargo features as needed. See [live ingest](../docs/live_ingest.md#ndi-and-decklink-input) and [output settings](../docs/output.md).
 
 ## Build and Checks
 

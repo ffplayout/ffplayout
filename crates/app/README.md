@@ -15,9 +15,10 @@ The main source areas are:
 - `utils/`: application configuration, playlist/file handling and CLI arguments.
 
 The application validates the shared program format and destination settings.
-It discovers DeckLink device capabilities and checks the selected SDI mode
-when saving settings for a detected card. The configuration import uses the
-same program format validation.
+It discovers NDI sources and DeckLink capture devices for manual ingest, and
+checks the selected output mode when saving settings for a detected DeckLink
+card. Configuration import uses the same program format validation.
+See the [live ingest guide](../../docs/live_ingest.md#ndi-and-decklink-input).
 
 Default features enable the GPU desktop output, embedded frontend, NDI and
 DeckLink where supported. Official Linux glibc packages also use mimalloc.

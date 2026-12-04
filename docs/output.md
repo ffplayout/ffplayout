@@ -255,10 +255,11 @@ in the Linux glibc, macOS and Windows release builds. The fully static Alpine
 build uses its own feature set. For a custom build without NDI, use
 `--no-default-features` and select the other features you need.
 
-Install the NDI 6 runtime on the playout host when you use an NDI output.
-ffplayout loads it when the output starts. Set `NDI_RUNTIME_DIR_V6` to an
-absolute directory if the runtime is installed in a custom location. Linux
-requires a glibc build with dynamic library loading.
+Install the NDI 6 runtime on the playout host to use NDI. ffplayout loads it
+when discovering sources or opening an input or output. Set
+`NDI_RUNTIME_DIR_V6` to an absolute directory if the runtime is installed in a
+custom location. Linux requires a glibc build with dynamic library loading.
+See [NDI input](live_ingest.md#ndi-and-decklink-input) for manual takeover.
 
 ## DeckLink SDI
 
@@ -268,11 +269,11 @@ Windows MSVC. Custom builds with `--no-default-features` can enable it with
 
 Source builds use the included SDK interface files and a C++ compiler. Windows
 also uses `midl.exe` from the Windows SDK. Official Windows builds link the
-Visual C++ runtime statically. For physical SDI output, install
-Blackmagic Desktop Video on the playout host. ffplayout tries to load the driver
-when opening a DeckLink output or discovering devices in the output settings.
-Other outputs work without the driver, including without `DeckLinkAPI.framework`
-on macOS.
+Visual C++ runtime statically. Install Blackmagic Desktop Video on the playout
+host for physical SDI input or output. ffplayout tries to load the driver when
+discovering devices or opening a DeckLink input or output. Other outputs work
+without the driver. See [DeckLink input](live_ingest.md#ndi-and-decklink-input)
+for manual takeover.
 
 In **Settings → Outputs**, add a device output and select **DeckLink SDI**.
 Choose a discovered device. ffplayout stores its persistent ID when the driver
