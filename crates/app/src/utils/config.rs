@@ -2793,18 +2793,29 @@ mod output_tests {
     }
 
     #[test]
-    fn output_metadata_roundtrips_and_is_rejected_for_desktop() {
+    fn output_metadata_roundtrips_and_is_rejected_for_raw_outputs() {
         let mut output = output(OutputMode::Stream);
         output
             .metadata_options
             .insert("copyright".into(), "© Example".into());
         assert!(output.validate().is_ok());
+
         let decoded: Output =
             serde_json::from_value(serde_json::to_value(&output).unwrap()).unwrap();
+
         assert_eq!(decoded.metadata_options, output.metadata_options);
 
-        output.mode = OutputMode::Desktop;
-        assert!(output.validate().unwrap_err().contains("desktop"));
+        output.device_backend = "ndi".into();
+        output.device_identifier = "Test NDI".into();
+
+        for mode in [OutputMode::Desktop, OutputMode::Device] {
+            output.mode = mode;
+
+            assert_eq!(
+                output.validate().unwrap_err(),
+                "container metadata is unavailable for raw outputs"
+            );
+        }
     }
 
     #[test]
