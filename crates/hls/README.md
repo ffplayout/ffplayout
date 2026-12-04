@@ -12,7 +12,7 @@ close and publish each segment before returning, and refuse to overwrite
 existing files. The engine supplies the MPEG-TS and fMP4 adapters and exclusive output
 locks. Calling the crate directly requires equivalent exclusive ownership.
 
-The initial implementation:
+The packager:
 
 - Finds common video keyframes across renditions, then waits for matching audio.
 - Derives the compressed packet budget per destination from segment duration,
@@ -33,13 +33,14 @@ The initial implementation:
   playlists, with nearest-integer rounding tolerance (6.48 s fits a 6 s target;
   6.5 s does not). No additional buffering stage is required.
   An overlong interval fails before writing media or consuming buffered packets.
-  The caller must supply a shared keyframe grid at least every two seconds.
+  The caller supplies aligned keyframes on the program-time grid. For fractional
+  frame rates, the engine forces the first frame at or after each grid point.
   New tracks join the next sequence without requiring historical segments.
 - Emits cues in every segment they overlap and maps milliseconds to the common
   90 kHz clock modulo 2^33. Empty subtitle segments are also written.
 - Publishes per-rendition CODECS declarations supplied by the caller, including
   initialization discovered before the first segment is published. The engine
-  derives H.264/AAC declarations from actual headers and omits uncertain values.
+  derives codec declarations from stream headers and omits uncertain values.
   On resume, changed or unknown declarations stay omitted until historical media
   leaves the live window; retained segments are not cleared.
 - Keeps at least three target durations in a rolling live window before evicting
@@ -58,11 +59,13 @@ The initial implementation:
 - Leaves playlists live when finishing. The engine owns stale-playlist policy.
 
 The engine supports local MPEG-TS with H.264/AAC and local fMP4 with H.264,
-HEVC, or AV1 and AAC, with up to 16 renditions. LL-HLS, encryption, advertising
-markers and remote upload are follow-ups. Unsupported options are rejected.
+HEVC, or AV1 and AAC, with up to 16 renditions. Both containers can publish
+shared AAC playlists, including a separate stereo and 5.1 track for all video
+renditions. LL-HLS, encryption, advertising markers and remote upload remain
+follow-ups.
 New HLS outputs default to Native. Existing outputs without an explicit
 packager selection continue to use FFmpeg.
 
 Run `cargo test -p ff-hls` for container-independent tests. Engine integration
-tests prefixed with `native_hls` exercise real encoders, PES timestamps, variants,
-subtitles, resume and encoder sharing.
+tests prefixed with `native_hls` and `native_fmp4` exercise real encoders,
+container timestamps, variants, subtitles, resume and encoder sharing.

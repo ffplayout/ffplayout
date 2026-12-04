@@ -21,7 +21,8 @@ where supported by the processing path. GPU and browser rendering are future
 backend possibilities, not implemented renderers in this crate.
 
 The engine owns playback integration and supplies timestamps, frames and
-controls. Scene and timing APIs remain separate from FFmpeg frame handles so
+controls. Text motion and fades use the configured program rate, including
+fractional rates. Scene and timing APIs remain separate from FFmpeg frame handles so
 resource preparation and execution can evolve independently.
 
 Run core tests with `cargo test -p ff-graphics` and backend tests with

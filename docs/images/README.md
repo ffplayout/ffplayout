@@ -72,6 +72,9 @@ Screenshots of the ffplayout web interface in dark mode, all 1920 pixels wide. M
 
 ![Output configuration](config-outputs.png)
 
+See [Output Modes](../output.md) for the current DeckLink device and program
+frame rate controls.
+
 ### User
 
 ![User settings](config-user.png)

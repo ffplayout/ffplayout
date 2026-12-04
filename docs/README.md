@@ -19,7 +19,8 @@ Using live ingest to inject a live stream.
 
 ### **[Output Modes](/docs/output.md)**
 
-The different output modes.
+Configure simultaneous outputs, shared program frame rates, HLS packaging,
+stereo and 5.1 tracks, recording, NDI and DeckLink SDI.
 
 ### **[Closed Captions](/docs/closed_captions.md)**
 

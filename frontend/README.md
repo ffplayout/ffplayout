@@ -6,7 +6,7 @@ and npm scripts are kept in the repository root.
 
 ## Requirements
 
-- A current Node.js LTS release with npm.
+- Node.js 24 and npm, matching the validation workflow.
 - A running ffplayout backend for local development. By default, the Vite
   development server proxies API requests to `http://127.0.0.1:8787`.
 
@@ -26,7 +26,7 @@ Use `npm install` only when intentionally updating dependencies and
 Start the backend in one terminal:
 
 ```bash
-cargo run -- -l 127.0.0.1:8787
+cargo run -p ffplayout --no-default-features -- -l 127.0.0.1:8787
 ```
 
 Start the Vite development server from the repository root in a second
@@ -37,7 +37,9 @@ npm run dev
 ```
 
 Open `http://127.0.0.1:5757`. On a new installation, complete the first-time
-setup to create the global settings and initial global admin.
+setup with the token printed by the backend to create the global settings and
+initial global admin. To test device settings, enable the `ndi-output` and
+`decklink-output` Cargo features as needed. [Output settings](../docs/output.md)
 
 ## Build and Checks
 
@@ -47,10 +49,11 @@ Create the production bundle in `frontend/dist`:
 npm run build
 ```
 
-Run the TypeScript check:
+Run the TypeScript check and frontend tests:
 
 ```bash
 npm run type-check
+npm test
 ```
 
 Run the linter. The current lint command applies automatic fixes:

@@ -17,16 +17,24 @@ The main source areas are:
   [ff-audio](../audio/README.md).
 - `graphics/`: program, clip and manual graphics adapters for
   [ff-graphics](../graphics/README.md).
-- `output/`: encoders, output sharing, desktop display, recording and the
-  MPEG-TS writer used by [ff-hls](../hls/README.md).
+- `output/`: encoders, output sharing, desktop display, recording, device
+  adapters and the MPEG-TS and fMP4 writers used by [ff-hls](../hls/README.md).
 - `loudness_preview/`: desktop loudness preview and device playback.
 - `utils/`: engine configuration, FFmpeg capabilities and media helpers.
+
+The program uses a rational video time base shared by all regular outputs.
+Create integer-rate configurations with `OutputConfig::new` and rational-rate
+configurations with `OutputConfig::with_frame_rate`. Audio stays on its sample
+clock. Encoders place HLS keyframes on the shared program-time grid. The engine
+can process mono, stereo and 5.1 program audio and produce the layouts selected
+for each output.
 
 Native FFmpeg development libraries are required. Default features enable the
 GPU desktop backend. `desktop-cpu` provides a CPU alternative; if both are
 enabled, the GPU backend takes precedence. Use `--no-default-features` for
 server-only builds. Optional `ffmpeg-filter` and `ffmpeg-device` features enable
-the corresponding FFmpeg integrations.
+the corresponding FFmpeg integrations. The `ndi-output` and `decklink-output`
+features enable the corresponding [device backends](../devices/README.md).
 
 Run server-side tests with `cargo test -p ff-engine --no-default-features --lib`.
 The real-time tests can be isolated from other test load with

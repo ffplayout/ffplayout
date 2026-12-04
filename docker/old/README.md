@@ -1,6 +1,7 @@
-# Run ffplayout in container
+# Archived container examples
 
-The image is built with a default user/pass `admin/admin`.
+These examples describe an older deployment. Use the current [installation](../../docs/install.md)
+and [release build instructions](../../docs/developer.md) for a new deployment.
 
 You can take a look at the [Dockerfile](Dockerfile)
 

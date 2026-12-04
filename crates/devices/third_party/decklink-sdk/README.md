@@ -1,5 +1,7 @@
 # Blackmagic DeckLink SDK interface files
 
+See the [device crate README](../../README.md) for build and runtime setup.
+
 These interface files come from the Blackmagic DeckLink SDK 16.6
 ([Blackmagic Design](https://www.blackmagicdesign.com/desktopvideo_sdk)).
 The macOS and Linux headers came from the vendored SDK in Virtual DeckLink.

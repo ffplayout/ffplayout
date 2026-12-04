@@ -39,7 +39,7 @@ Check the [releases](https://github.com/ffplayout/ffplayout/releases/latest) for
   - fit target resolution
   - add silence if audio duration is too short
   - hold the last frame if video duration is too short
-- [output](/docs/output.md): **stream**, **desktop**, **HLS**, and **MoQ**
+- [output](docs/output.md) to HLS, RTMP, SRT, UDP, MoQ, desktop, NDI and DeckLink SDI
 - RTMP/SRT [live ingest](/docs/live_ingest.md) with optional [direct forwarding](docs/output.md#forwarding-a-live-ingest) (**experimental** for forwarding)
 - image source (will loop until out duration is reached)
 - import playlist from text or m3u file, with CLI or frontend
@@ -48,18 +48,22 @@ Check the [releases](https://github.com/ffplayout/ffplayout/releases/latest) for
 - During playlist import, all video clips are validated and, if desired, checked to ensure that the audio track is not completely muted.
 - run multiple channels
 - WebVTT [subtitles](/docs/closed_captions.md) in HLS mode
-- multiple simultaneous [outputs](/docs/output.md) per channel, with individual resolutions and a shared program frame rate
+- multiple simultaneous [outputs](docs/output.md) per channel with individual resolutions and a shared program frame rate, including exact 23.976, 29.97 and 59.94 fps
+- mono, stereo or 5.1 program audio with [configurable output tracks](docs/output.md#hls) and independent recording
+- native HLS with MPEG-TS or fMP4, shared audio and optional 5.1 tracks. New HLS outputs default to Native and can switch to FFmpeg.
+- per-channel [input options and clip overrides](docs/api.md#playlist-source-options) for playlist sources
 - explicit encoding sharing between compatible outputs, including selection of an HLS rendition as the encoding source
 - built-in [program preview over MoQ](/docs/moq.md) on the **Player** page. The private preview starts on demand and stays available for three minutes after the last viewer leaves. An optional public preview publishes continuously and is disabled by default.
 - independent output reconnection: automatic retries every 15 seconds for up to three minutes, followed by a manual retry option; successful media delivery resets the retry window
 
-Configure output instances in **Settings → Outputs**. HLS, Stream and MoQ outputs support live configuration and activation changes. Program format, desktop and recording changes require a channel restart. When an output reconnects, other outputs continue running.
+Configure output instances in **Settings → Outputs**. HLS, Stream, MoQ, NDI and DeckLink outputs support live destination and activation changes when the program format stays compatible. Program format, desktop and recording changes require a channel restart. When an output reconnects, other outputs continue running.
 
 ### Requirements
 
 - RAM and CPU usage depends on video resolution; at least 4 dedicated threads and 2GB RAM for 720p are recommended
 - **FFmpeg** v7.0+ development libraries are required with either HLS packager; the maximum supported version follows `ffmpeg-next` and is currently FFmpeg 9.1. With the FFmpeg packager, builds with `libavformat` before v61.9.100 can use WebVTT subtitles, but may not support custom HLS subtitle display names. The native packager supports custom subtitle display names independently of the `libavformat` version.
 - **Live HLS subtitles:** The FFmpeg packager currently does not write `EXT-X-PROGRAM-DATE-TIME` to WebVTT subtitle playlists, which can cause subtitles to disappear during longer playback in hls.js and Video.js 10 using hls.js. The native packager with `hls_flags=program_date_time` writes matching timestamps to video and subtitle playlists. See [subtitles](docs/closed_captions.md) for details.
+- Official Linux glibc builds use mimalloc. NDI requires the NDI 6 runtime, and physical DeckLink SDI requires Blackmagic Desktop Video. See [installation](docs/install.md) and [output settings](docs/output.md).
 - The macOS and Windows releases do not include FFmpeg shared libraries. Follow the [macOS](docs/install.md#macos) or [Windows](docs/install.md#windows) installation instructions to install them separately.
 
 ### Install
@@ -73,7 +77,7 @@ for complete JSON configuration exports using `--dump-config` and `--import-conf
 
 1. Install a package from the [latest release](https://github.com/ffplayout/ffplayout/releases/latest).
 2. Start the ffplayout service as described in the [installation guide](docs/install.md).
-3. Open `http://<server-address>:8787` and complete the first-time setup. It creates the global settings and the first global admin.
+3. Open `http://<server-address>:8787` and enter the setup token from the service startup log. Complete setup to create the global settings and the first global admin.
 
 HLS is the default output mode. For production delivery, serve the generated HLS files through nginx, another web server, or a CDN; ffplayout's built-in HTTP route is intended for previewing.
 

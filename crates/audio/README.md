@@ -17,10 +17,10 @@ are contiguous future source samples, not additional samples to consume. The
 caller buffers matching audio/video latency and decides when to begin a new
 segment while retaining processor history.
 
-The engine contains thin adapters for normalized writable FFmpeg audio frames.
-Its public control/metrics types remain available through `ff-engine`. Codec I/O,
-A/V buffering, timestamps, source transitions and preview/device output stay in
-that crate. Source paths and playout configuration are not part of this API.
+The engine adapts normalized, writable FFmpeg audio frames to this library.
+It handles mono, stereo and 5.1 program audio, channel mapping and sample-rate
+conversion. Public audio controls and metrics are also exported by `ff-engine`,
+which owns codec I/O, A/V buffering and timestamps.
 
 ```rust
 use ff_audio::{AudioEffect, AudioEffectsControl, buffer::StereoBlock, volume::GainEffect};
