@@ -27,6 +27,9 @@ watchPostEffect(() => {
         document.getElementById(`output-${id}`)?.scrollIntoView({ block: 'nearest' })
     }
 })
+const deviceAvailable = computed(
+    () => configStore.outputCodecs.ndi_available || configStore.outputCodecs.decklink_available,
+)
 const newMode = ref<'hls' | 'stream' | 'desktop' | 'moq' | 'device'>('stream')
 const keys = new WeakMap<object, number>()
 let nextKey = 0
@@ -41,10 +44,11 @@ function addOutput() {
     if (
         instances.value.length >= 8 ||
         (newMode.value === 'desktop' && !configStore.outputCodecs.desktop_available) ||
-        (newMode.value === 'device' && !configStore.outputCodecs.ndi_available)
+        (newMode.value === 'device' && !deviceAvailable.value)
     )
         return
     const item = JSON.parse(JSON.stringify(configStore.playout.output)) as PlayoutConfigExt['output']
+    const decklink = newMode.value === 'device' && !configStore.outputCodecs.ndi_available
     Object.assign(item, {
         id: 0,
         label: '',
@@ -57,10 +61,11 @@ function addOutput() {
         encoding_variant: '',
         public_moq: false,
         mode: newMode.value,
-        device_backend: newMode.value === 'device' ? 'ndi' : '',
+        device_backend: newMode.value === 'device' ? (decklink ? 'decklink' : 'ndi') : '',
         device_identifier: '',
         device_options: {},
         ...(newMode.value === 'device' ? { audio_mode: 'stereo', audio_tracks: null } : {}),
+        ...(decklink ? { inherit_resolution: false, width: 1920, height: 1080 } : {}),
         protocol_options: {},
         muxer_options: newMode.value === 'hls' ? selectHlsPackager({}, 'native') : {},
         metadata_options: {},
@@ -166,7 +171,13 @@ onUnmounted(() => {
                     class="border border-base-300 rounded-box bg-base-100/40 p-4"
                 >
                     <div class="flex flex-wrap items-center gap-3 mb-3">
-                        <strong>{{ outputModeLabel(item.mode) }}</strong>
+                        <strong>{{
+                            item.mode === 'device'
+                                ? item.device_backend === 'decklink'
+                                    ? 'DeckLink SDI'
+                                    : 'NDI'
+                                : outputModeLabel(item.mode)
+                        }}</strong>
                         <input
                             v-model.trim="item.label"
                             :placeholder="t('config.outputName')"
@@ -238,7 +249,7 @@ onUnmounted(() => {
                     >
                         {{ t('config.outputModes.desktop') }}
                     </option>
-                    <option v-if="configStore.outputCodecs.ndi_available" value="device">
+                    <option v-if="deviceAvailable" value="device">
                         {{ t('config.outputModes.device') }}
                     </option>
                     <option value="moq" :disabled="instances.some((item) => item.mode === 'moq')">

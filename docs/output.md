@@ -260,6 +260,43 @@ ffplayout loads it when the output starts. Set `NDI_RUNTIME_DIR_V6` to an
 absolute directory if the runtime is installed in a custom location. Linux
 requires a glibc build with dynamic library loading.
 
+## DeckLink SDI
+
+DeckLink is included in standard ffplayout builds on macOS, glibc Linux and
+Windows MSVC. Custom builds with `--no-default-features` can enable it with
+`--features decklink-output`. The fully static musl build omits DeckLink.
+
+Source builds use the included SDK interface files and a C++ compiler. Windows
+also uses `midl.exe` from the Windows SDK. Official Windows builds link the
+Visual C++ runtime statically. For physical SDI output, install
+Blackmagic Desktop Video on the playout host. ffplayout tries to load the driver
+when opening a DeckLink output or discovering devices in the output settings.
+Other outputs work without the driver, including without `DeckLinkAPI.framework`
+on macOS.
+
+In **Settings → Outputs**, add a device output and select **DeckLink SDI**.
+Choose a discovered device. ffplayout stores its persistent ID when the driver
+provides one. The device display name also works when it is unique.
+The channel program must run at **25 fps**. The output scales to **1920×1080**
+and sends progressive UYVY with embedded **16-bit stereo PCM at 48 kHz**.
+Mono is duplicated to stereo and 5.1 is downmixed. Video and audio use the same
+program timestamps, scheduled on the card's clock after a short preroll.
+The SDI signal runs at exactly 25 fps. To compensate for drift between the
+program and the card's clock, ffplayout can repeat or skip an image and adjust
+the audio sample count on the same timeline.
+
+On macOS and Linux, set `FFPLAYOUT_DECKLINK_LIBRARY` to an absolute path to
+override the DeckLink runtime. This also lets you test with `virtual-decklink`
+without installing its replacement framework. The following macOS example
+runs the playout worker test with a built copy in the adjacent repository.
+
+```sh
+FFPLAYOUT_DECKLINK_LIBRARY="$PWD/../virtual-decklink/build/libDeckLinkAPI.dylib" \
+FFPLAYOUT_DECKLINK_TEST_DEVICE='Virtual DeckLink' \
+  cargo test -p ff-engine --no-default-features --features decklink-output \
+  --lib decklink_worker_runs_with_program_clock -- --ignored
+```
+
 ## HLS
 
 In this mode, ffplayout writes an HLS playlist and media segments into the configured public directory. HLS is commonly used for browser playback and works well with web servers or CDNs.

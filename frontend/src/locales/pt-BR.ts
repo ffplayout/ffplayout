@@ -423,7 +423,9 @@ export default {
         streamTarget: 'Destino da saída',
         streamFormat: 'Formato de saída do FFmpeg',
         streamType: 'Tipo de transmissão',
-        outputModes: { hls: 'HLS', stream: 'Transmissão', desktop: 'Área de trabalho', moq: 'MoQ', device: 'NDI' },
+        outputModes: { hls: 'HLS', stream: 'Transmissão', desktop: 'Área de trabalho', moq: 'MoQ', device: 'Dispositivo' },
+        deviceBackend: 'Tipo de dispositivo',
+        decklinkDevice: 'Dispositivo DeckLink',
         ndiSourceName: 'Nome da fonte NDI',
         outputRetry: 'Reconectar',
         outputStates: {

@@ -44,6 +44,7 @@ pub use control_live::{
     LiveIngestControl, LiveInputStatus, LiveListenerFailure, LiveListenerHealth, LiveListenerPhase,
 };
 pub use control_playback::{LiveSession, NavigationBlocked, PlaybackControl, PlaylistNavigation};
+pub use ff_devices::decklink_devices;
 pub use ff_hls::SHARED_AUDIO_NAME as HLS_SHARED_AUDIO_NAME;
 pub use ff_hls::SURROUND_AUDIO_NAME as HLS_SURROUND_AUDIO_NAME;
 pub use graphics::clip::{ClipGraphics, ClipGraphicsPreparation};

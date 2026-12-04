@@ -184,7 +184,7 @@ RUN git clone --depth 1 --branch "$FFMPEG_VERSION" https://github.com/FFmpeg/FFm
 
 FROM builder AS static-builder
 
-ARG CARGO_FEATURES=embed_frontend,mimalloc,ndi-output
+ARG CARGO_FEATURES=embed_frontend,mimalloc,ndi-output,decklink-output
 ARG FFMPEG_VAAPI=0
 
 ENV DEBIAN_FRONTEND=noninteractive \

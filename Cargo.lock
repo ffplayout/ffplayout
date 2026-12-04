@@ -1981,6 +1981,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ff-devices"
+version = "2.11.0-alpha.2"
+dependencies = [
+ "anyhow",
+ "cc",
+ "ffmpeg-next",
+ "grafton-ndi",
+]
+
+[[package]]
 name = "ff-engine"
 version = "2.11.0-alpha.2"
 dependencies = [
@@ -1992,11 +2002,11 @@ dependencies = [
  "cpal",
  "env_logger 0.11.12",
  "ff-audio",
+ "ff-devices",
  "ff-graphics",
  "ff-hls",
  "ffmpeg-next",
  "glob",
- "grafton-ndi",
  "jiff 1.1.0",
  "libc",
  "log",

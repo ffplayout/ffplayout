@@ -6,22 +6,20 @@ use std::{
 
 use anyhow::{Result, ensure};
 
-use crate::utils::pipeline_queue::PipelineControl;
-
 static ACTIVE_NAMES: LazyLock<(Mutex<HashSet<String>>, Condvar)> =
     LazyLock::new(|| (Mutex::new(HashSet::new()), Condvar::new()));
 
 pub(super) struct NdiName(String);
 
 impl NdiName {
-    pub(super) fn acquire(name: &str, control: &PipelineControl) -> Result<Self> {
+    pub(super) fn acquire(name: &str, check: impl Fn() -> Result<()>) -> Result<Self> {
         let key = name.trim().to_ascii_lowercase();
         let deadline = Instant::now() + Duration::from_secs(2);
         let (names, released) = &*ACTIVE_NAMES;
         let mut names = names.lock().unwrap_or_else(PoisonError::into_inner);
 
         loop {
-            control.check()?;
+            check()?;
 
             if !names.contains(&key) {
                 names.insert(key.clone());
@@ -63,13 +61,13 @@ mod tests {
 
     #[test]
     fn replacement_waits_until_the_old_sender_releases_its_name() {
-        let held = NdiName::acquire("Studio reservation", &PipelineControl::default()).unwrap();
+        let held = NdiName::acquire("Studio reservation", || Ok(())).unwrap();
         let (started, waiting) = mpsc::channel();
         let (acquired, result) = mpsc::channel();
         let replacement = thread::spawn(move || {
             started.send(()).unwrap();
 
-            let lease = NdiName::acquire("STUDIO RESERVATION", &PipelineControl::default());
+            let lease = NdiName::acquire("STUDIO RESERVATION", || Ok(()));
 
             acquired.send(lease.is_ok()).unwrap();
         });

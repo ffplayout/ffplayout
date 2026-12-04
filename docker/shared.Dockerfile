@@ -1,7 +1,7 @@
 FROM rust:slim-trixie AS build
 WORKDIR /src
 
-ARG CARGO_FEATURES=embed_frontend,mimalloc,ndi-output
+ARG CARGO_FEATURES=embed_frontend,mimalloc,ndi-output,decklink-output
 ARG FFMPEG_AVDEVICE=0
 ARG FFMPEG_AVFILTER=0
 ARG FFMPEG_VAAPI=0
@@ -28,6 +28,7 @@ RUN apt-get update && \
     if [ "$FFMPEG_AVDEVICE" = 1 ]; then apt-get install -y --no-install-recommends libavdevice-dev; fi && \
     if [ "$FFMPEG_AVFILTER" = 1 ]; then apt-get install -y --no-install-recommends libavfilter-dev; fi && \
     if [ "$FFMPEG_VAAPI" = 1 ]; then apt-get install -y --no-install-recommends libva-dev libdrm-dev; fi && \
+    case ",$CARGO_FEATURES," in *,decklink-output,* | *,ffplayout/decklink-output,*) apt-get install -y --no-install-recommends g++ ;; esac && \
     case ",$CARGO_FEATURES," in *desktop*) apt-get install -y --no-install-recommends libasound2-dev ;; esac && \
     curl -fsSL https://deb.nodesource.com/setup_24.x | bash - && \
     apt-get --assume-yes install --no-install-recommends nodejs && \

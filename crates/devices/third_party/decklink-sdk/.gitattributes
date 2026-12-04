@@ -1,0 +1,2 @@
+*.h -text -whitespace
+*.idl -text -whitespace

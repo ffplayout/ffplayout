@@ -411,7 +411,9 @@ export default {
         typeHere: '在此输入',
         enableVtt: '启用 VTT',
         enable: '启用',
-        outputModes: { hls: 'HLS', stream: '推流', desktop: '桌面', moq: 'MoQ', device: 'NDI' },
+        outputModes: { hls: 'HLS', stream: '推流', desktop: '桌面', moq: 'MoQ', device: '设备' },
+        deviceBackend: '设备类型',
+        decklinkDevice: 'DeckLink 设备',
         ndiSourceName: 'NDI 源名称',
         outputRetry: '重新连接',
         outputStates: {

@@ -2,7 +2,7 @@ use std::{fmt::Write as _, ops::Range};
 
 use anyhow::{Context, Result};
 use ffmpeg_next::{
-    ChannelLayout, Packet,
+    ChannelLayout, DictionaryRef, Packet,
     codec::packet::{Mut as PacketMut, Ref as PacketRef},
     ffi, frame,
 };
@@ -11,26 +11,29 @@ pub(crate) use ff_graphics::ffmpeg::reference_video_frame;
 
 const STEREO_SOURCE_KEY: &str = "ffplayout.stereo_source";
 
-pub(crate) fn for_stereo_source_range(audio: &frame::Audio, mut visit: impl FnMut(Range<usize>)) {
-    let metadata = audio.metadata();
-    let Some(value) = metadata.get(STEREO_SOURCE_KEY) else {
-        return;
-    };
+pub(crate) fn stereo_source_ranges<'a>(
+    metadata: &'a DictionaryRef<'a>,
+    samples: usize,
+) -> impl Iterator<Item = Range<usize>> + Clone + 'a {
+    let value = metadata.get(STEREO_SOURCE_KEY);
+    let entire = (value == Some("all")).then_some(0..samples);
+    let ranges = value
+        .filter(|value| *value != "all")
+        .into_iter()
+        .flat_map(|value| value.split(','))
+        .filter_map(move |pair| {
+            let (start, end) = pair.split_once(':')?;
+            let start: usize = start.parse().ok()?;
+            let end: usize = end.parse().ok()?;
 
-    if value == "all" {
-        visit(0..audio.samples());
-        return;
-    }
+            (start < end && start < samples).then_some(start..end.min(samples))
+        });
 
-    for pair in value.split(',') {
-        if let Some((start, end)) = pair.split_once(':')
-            && let (Ok(start), Ok(end)) = (start.parse::<usize>(), end.parse::<usize>())
-            && start < end
-            && start < audio.samples()
-        {
-            visit(start..end.min(audio.samples()));
-        }
-    }
+    entire.into_iter().chain(ranges)
+}
+
+pub(crate) fn for_stereo_source_range(audio: &frame::Audio, visit: impl FnMut(Range<usize>)) {
+    stereo_source_ranges(&audio.metadata(), audio.samples()).for_each(visit);
 }
 
 pub(crate) fn is_entirely_stereo_source(audio: &frame::Audio) -> bool {

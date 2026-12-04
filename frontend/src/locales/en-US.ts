@@ -416,7 +416,9 @@ export default {
         typeHere: 'Type here',
         enableVtt: 'Enable VTT',
         enable: 'Enable',
-        outputModes: { hls: 'HLS', stream: 'Stream', desktop: 'Desktop', moq: 'MoQ', device: 'NDI' },
+        outputModes: { hls: 'HLS', stream: 'Stream', desktop: 'Desktop', moq: 'MoQ', device: 'Device' },
+        deviceBackend: 'Device type',
+        decklinkDevice: 'DeckLink device',
         ndiSourceName: 'NDI source name',
         outputRetry: 'Reconnect',
         outputStates: {

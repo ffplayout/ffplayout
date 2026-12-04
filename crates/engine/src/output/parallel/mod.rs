@@ -6,6 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub use ff_devices::DeviceBackend;
+
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use ffmpeg_next::{Packet, frame, rescale};
@@ -411,11 +413,6 @@ pub trait PacketSink: Send {
     fn finish(&mut self) -> Result<()>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeviceBackend {
-    Ndi,
-}
-
 #[derive(Debug, Clone)]
 pub enum OutputTarget {
     Device {
@@ -469,7 +466,7 @@ impl OutputDestination {
 pub(super) enum Message {
     Video(Arc<ProgramVideo>),
     Audio {
-        frame: frame::Audio,
+        frame: QueuedAudio,
         known_finite: bool,
     },
     Rate(f64),
@@ -477,6 +474,20 @@ pub(super) enum Message {
     Subtitles(String, i64, i64, Option<i64>),
     ClearSubtitles,
     AdvanceSubtitles(i64),
+}
+
+pub(super) enum QueuedAudio {
+    Single(frame::Audio),
+    Shared(Arc<frame::Audio>),
+}
+
+impl QueuedAudio {
+    pub(super) fn frame(&self) -> &frame::Audio {
+        match self {
+            Self::Single(frame) => frame,
+            Self::Shared(frame) => frame,
+        }
+    }
 }
 
 const GROUP_RESTART_INTERVAL: Duration = Duration::from_secs(5);
@@ -741,7 +752,7 @@ impl OutputContext {
     }
 }
 
-/// Keep independent recording alive if the NDI sender fails or its queue stalls.
+/// Keep independent recording alive if a device fails or its queue stalls.
 fn worker_groups(
     destinations: &[OutputDestination],
 ) -> Result<Vec<(Vec<OutputDestination>, bool)>> {
@@ -1216,16 +1227,34 @@ impl ParallelOutput {
         let mut workers = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
         self.reconcile(&mut workers)?;
         Self::wait_for_encoding_capacity(&workers, bytes, timestamp);
-        for worker in workers.iter().filter(|worker| !worker.control.cancelled()) {
+        let mut active = workers.iter().filter(|worker| !worker.control.cancelled());
+        let Some(last) = active.next_back() else {
+            return Ok(());
+        };
+        let frame = reference_audio_frame(frame)?;
+        let send = |worker: &DestinationWorker, frame| {
             worker.send(
                 Message::Audio {
-                    frame: reference_audio_frame(frame)?,
+                    frame,
                     known_finite,
                 },
                 bytes,
                 timestamp,
             );
-        }
+        };
+        let frame = if let Some(first) = active.next() {
+            let frame = Arc::new(frame);
+
+            for worker in std::iter::once(first).chain(active) {
+                send(worker, QueuedAudio::Shared(frame.clone()));
+            }
+
+            QueuedAudio::Shared(frame)
+        } else {
+            QueuedAudio::Single(frame)
+        };
+
+        send(last, frame);
 
         Ok(())
     }
@@ -3320,7 +3349,7 @@ mod tests {
                         .sum();
                     worker.send(
                         Message::Audio {
-                            frame: audio,
+                            frame: QueuedAudio::Single(audio),
                             known_finite: false,
                         },
                         bytes,

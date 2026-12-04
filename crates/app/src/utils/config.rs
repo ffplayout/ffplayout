@@ -1548,6 +1548,7 @@ impl Output {
     pub(crate) fn device_backend(&self) -> Result<ff_engine::DeviceBackend, String> {
         match self.device_backend.as_str() {
             "ndi" => Ok(ff_engine::DeviceBackend::Ndi),
+            "decklink" => Ok(ff_engine::DeviceBackend::DeckLink),
             backend => Err(format!("unknown device output backend {backend:?}")),
         }
     }
@@ -1556,20 +1557,31 @@ impl Output {
         self.validate_audio_tracks()?;
 
         if self.mode == OutputMode::Device {
-            self.device_backend()?;
-
+            let backend = self.device_backend()?;
             let name = self.device_identifier.trim();
 
             if name.is_empty() || name.contains('\0') {
-                return Err("NDI source name must be nonempty and contain no NUL".into());
+                return Err("device identifier must be nonempty and contain no NUL".into());
             }
 
-            if self.width == 0 || !self.width.is_multiple_of(2) || self.height == 0 {
-                return Err("NDI requires a positive size and even width".into());
+            match backend {
+                ff_engine::DeviceBackend::Ndi => {
+                    if self.width == 0 || !self.width.is_multiple_of(2) || self.height == 0 {
+                        return Err("NDI requires a positive size and even width".into());
+                    }
+                }
+                ff_engine::DeviceBackend::DeckLink => {
+                    if (self.width, self.height, self.fps) != (1920, 1080, 25.0) {
+                        return Err("DeckLink requires 1920x1080 at 25 fps".into());
+                    }
+                    if self.program_audio_mode() != OutputAudioMode::Stereo {
+                        return Err("DeckLink requires a stereo output".into());
+                    }
+                }
             }
 
             if !self.device_options.is_empty() {
-                return Err("NDI does not expose additional device options".into());
+                return Err("this device backend does not expose additional options".into());
             }
 
             if self.encoding_source_id.is_some() {
@@ -2790,6 +2802,28 @@ mod output_tests {
             source.audio_tracks.unwrap()["stereo"].codec.as_deref(),
             Some("mp2")
         );
+    }
+
+    #[test]
+    fn decklink_requires_the_supported_sdi_format() {
+        let mut output = output(OutputMode::Device);
+        output.device_backend = "decklink".into();
+        output.device_identifier = "id:123".into();
+
+        assert!(output.validate().unwrap_err().contains("1920x1080"));
+
+        output.width = 1920;
+        output.height = 1080;
+
+        assert_eq!(
+            output.device_backend().unwrap(),
+            ff_engine::DeviceBackend::DeckLink
+        );
+        assert!(output.validate().is_ok());
+
+        output.fps = 29.97;
+
+        assert!(output.validate().unwrap_err().contains("25 fps"));
     }
 
     #[test]

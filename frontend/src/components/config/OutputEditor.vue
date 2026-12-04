@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useOutputLabels } from '@/composables/useOutputLabels'
 import { useConfig } from '@/stores/config'
@@ -9,6 +9,18 @@ import type { OutputAudioMode } from '@/types/playout_config'
 const props = defineProps<{ item: PlayoutConfigExt['output'] }>()
 const editedOutput = computed(() => props.item)
 const output = computed(() => props.item.mode)
+const decklink = computed(() => output.value === 'device' && editedOutput.value.device_backend === 'decklink')
+const decklinkList = useId()
+function changeDeviceBackend(event: Event) {
+    const backend = (event.target as HTMLSelectElement).value
+    editedOutput.value.device_backend = backend
+    editedOutput.value.device_identifier = ''
+    if (backend === 'decklink') {
+        editedOutput.value.inherit_resolution = false
+        editedOutput.value.width = 1920
+        editedOutput.value.height = 1080
+    }
+}
 const usesEncodingSource = computed(() => props.item.encoding_source_id !== null)
 const forwardsIngest = computed(() => props.item.forward_listener_id !== null)
 const showEncoder = computed(
@@ -525,15 +537,39 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             </label>
         </fieldset>
 
-        <label v-if="output === 'device'" class="fieldset">
-            <span class="fieldset-legend">{{ t('config.ndiSourceName') }}</span>
-            <input
-                v-model.trim="editedOutput.device_identifier"
-                type="text"
-                class="input input-sm w-full"
-                :required="editedOutput.enabled"
-            />
-        </label>
+        <div v-if="output === 'device'" class="grid gap-3 sm:grid-cols-2">
+            <label class="fieldset">
+                <span class="fieldset-legend">{{ t('config.deviceBackend') }}</span>
+                <select
+                    :value="editedOutput.device_backend"
+                    class="select select-sm w-full"
+                    @change="changeDeviceBackend"
+                >
+                    <option v-if="configStore.outputCodecs.ndi_available || !decklink" value="ndi">NDI</option>
+                    <option v-if="configStore.outputCodecs.decklink_available || decklink" value="decklink">
+                        DeckLink SDI
+                    </option>
+                </select>
+            </label>
+            <label class="fieldset">
+                <span class="fieldset-legend">{{
+                    t(decklink ? 'config.decklinkDevice' : 'config.ndiSourceName')
+                }}</span>
+                <input
+                    v-model.trim="editedOutput.device_identifier"
+                    :list="decklink ? decklinkList : undefined"
+                    type="text"
+                    class="input input-sm w-full"
+                    :required="editedOutput.enabled"
+                />
+                <datalist v-if="decklink" :id="decklinkList">
+                    <option v-for="[id, name] in configStore.outputCodecs.decklink_devices" :key="id" :value="id">
+                        {{ name }}
+                    </option>
+                </datalist>
+                <span v-if="decklink" class="label">1080p25 · UYVY · PCM 48 kHz</span>
+            </label>
+        </div>
         <fieldset v-if="output !== 'desktop' && output !== 'device' && !forwardsIngest" class="fieldset">
             <label class="fieldset">
                 <span class="fieldset-legend">{{ t('config.encodingSource') }}</span>
@@ -563,7 +599,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             </label>
             <p class="text-sm">{{ t('config.encodingSourceHelp') }}</p>
         </fieldset>
-        <fieldset v-if="showEncoder" class="fieldset">
+        <fieldset v-if="showEncoder && !decklink" class="fieldset">
             <legend class="fieldset-legend">{{ t('config.outputFormat') }}</legend>
             <label class="fieldset-label text-base-content">
                 <input v-model="editedOutput.inherit_resolution" type="checkbox" class="checkbox checkbox-sm" />

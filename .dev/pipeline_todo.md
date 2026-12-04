@@ -242,8 +242,8 @@ independent output workers. Desktop stays a window-based output.
 - [x] Add a `device` output mode with backend-specific validation and an output worker.
 - [x] Gate device backends behind explicit Cargo features and report unavailable
   backends through output status.
-- [ ] Add hardware discovery with DeckLink in point 8. Store a stable hardware
-  identifier once the user selects a device.
+- [x] Discover compatible DeckLink outputs and offer their hardware identifiers
+  in the output editor.
 
 ### 7a. NDI output backend
 
@@ -263,19 +263,20 @@ To check reception, run
 
 **Depends on:** packages 5 and 7.
 
-- [ ] Choose and document the integration path: FFmpeg `libavdevice` with
-  DeckLink support, or the Blackmagic Desktop Video SDK.
-- [ ] Add build detection and feature gating for the required SDK/libraries.
-- [ ] Implement device discovery, video mode selection, connection selection,
-  pixel format, embedded-audio channel count, and audio-pair mapping.
-- [ ] Define format negotiation and errors for unsupported FPS, resolution,
-  pixel format, or audio layout.
-- [ ] Add hardware-independent unit tests plus opt-in hardware integration
-  tests that are skipped unless a DeckLink device is explicitly configured.
+- [x] Keep NDI and DeckLink in `ff-devices` while the engine owns the output
+  worker. Use the Blackmagic Desktop Video SDK through a C++ bridge behind
+  `decklink-output`, with SDK headers on macOS and Linux and MIDL on Windows.
+  Load the driver at runtime.
+- [x] Discover outputs supporting 1080p25 UYVY over SDI. Schedule video and
+  48 kHz stereo PCM on the same timeline and reject unsupported settings.
+- [x] Add an opt-in playback and reopen test for virtual or physical devices.
+- [ ] Qualify the physical SDI output with a BNC loopback, including A/V sync
+  over a long run and recovery after signal or device loss.
+- [ ] Extend mode selection to 10-bit video and other frame rates. Add a
+  rational program clock for fractional rates, embedded multichannel audio,
+  and audio-pair mapping.
 
-**Acceptance criteria:** a selected DeckLink device receives video and the
-configured embedded audio layout with stable clocking; unsupported hardware or
-formats fail before playout starts.
+See [DeckLink SDI](../docs/output.md#decklink-sdi) for setup and the emulator test.
 
 ## 9. NDI live-input backend
 

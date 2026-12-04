@@ -27,6 +27,8 @@ export const useConfig = defineStore('config', {
         outputCodecs: {
             desktop_available: false,
             ndi_available: false,
+            decklink_available: false,
+            decklink_devices: [],
             moq: { video: [], audio: [] },
             hls: { video: [], audio: [] },
             rtmp: { video: [], audio: [] },

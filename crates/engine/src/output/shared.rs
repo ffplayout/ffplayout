@@ -684,6 +684,9 @@ pub(super) fn run(
                 if is_device {
                     device =
                         super::device::Device::update(device, &destinations[0], program, control)?;
+                    if let Some(device) = &device {
+                        device.set_playout_rate(context.rate.unwrap_or(1.0))?;
+                    }
                 } else {
                     update_sinks(
                         &mut sinks.borrow_mut(),
@@ -757,7 +760,7 @@ pub(super) fn run(
                 };
                 let video = prepared.as_ref().unwrap_or(&frame.source);
                 if let Some(device) = &mut device {
-                    device.video(video)?;
+                    device.video(video, control)?;
                 }
                 for (index, profile) in profiles.iter_mut().enumerate() {
                     let _stage =
@@ -769,6 +772,7 @@ pub(super) fn run(
                 frame,
                 known_finite,
             } => {
+                let frame = frame.frame();
                 let _stage = progress.map(|progress| {
                     progress.frame(
                         false,
@@ -779,23 +783,26 @@ pub(super) fn run(
                     progress.enter("audio_recording", None)
                 });
                 if let Some(output) = &mut recording
-                    && let Err(error) = output.encode_audio(&frame)
+                    && let Err(error) = output.encode_audio(frame)
                 {
                     log::error!(channel = channel; "Recording disabled: {error:#}");
                     recording_retry.failed(Instant::now());
                     recording = None;
                 }
                 if let Some(device) = &mut device {
-                    device.audio(&frame)?;
+                    device.audio(frame, control)?;
                 }
                 for (index, profile) in profiles.iter_mut().enumerate() {
                     let _stage =
                         progress.map(|progress| progress.enter("audio_submit", Some(index)));
-                    profile.audio(&frame, known_finite, |packet| emit(index, packet))?;
+                    profile.audio(frame, known_finite, |packet| emit(index, packet))?;
                 }
             }
             Message::Rate(rate) => {
                 context.rate = Some(rate);
+                if let Some(device) = &device {
+                    device.set_playout_rate(rate)?;
+                }
                 for (sink, _) in sinks.borrow().iter() {
                     sink.send(Delivery::Control(Message::Rate(rate)), 0, None);
                 }

@@ -1,19 +1,18 @@
-use anyhow::Result;
-use ffmpeg_next::frame;
+use anyhow::{Result, ensure};
+use ff_devices::{DeviceBackend, ProgramFormat};
+use ffmpeg_next::{ChannelLayout, frame};
 
-#[cfg(feature = "ndi-output")]
-mod ndi;
-#[cfg(feature = "ndi-output")]
-mod ndi_name;
+#[cfg(all(test, any(feature = "ndi-output", feature = "decklink-output")))]
+mod tests;
 
-use crate::{OutputConfig, utils::pipeline_queue::PipelineControl};
+use crate::{
+    AudioOutputMode, OutputConfig, ProgramAudioLayout,
+    utils::{ffmpeg::stereo_source_ranges, pipeline_queue::PipelineControl},
+};
 
-use super::parallel::{DeviceBackend, OutputDestination, OutputTarget};
+use super::parallel::{OutputDestination, OutputTarget};
 
-pub(super) struct Device {
-    #[cfg(feature = "ndi-output")]
-    ndi: ndi::NdiOutput,
-}
+pub(super) struct Device(ff_devices::Device);
 
 impl Device {
     pub(super) fn open(
@@ -35,13 +34,13 @@ impl Device {
             return Ok(None);
         }
 
-        let device = match backend {
-            DeviceBackend::Ndi => Self::open_ndi(identifier, destination, program, control)?,
-        };
+        let (size, format) = device_format(*backend, destination, program)?;
+        let device =
+            ff_devices::Device::open(*backend, identifier, size, format, || control.check())?;
 
         program.output_status.set(destination.id, "running", None);
 
-        Ok(Some(device))
+        Ok(Some(Self(device)))
     }
 
     pub(super) fn update(
@@ -50,63 +49,67 @@ impl Device {
         program: &OutputConfig,
         control: &PipelineControl,
     ) -> Result<Option<Self>> {
-        #[cfg(feature = "ndi-output")]
         if let Some(device) = current.as_mut()
             && let OutputTarget::Device {
-                backend: DeviceBackend::Ndi,
+                backend,
                 identifier,
             } = &destination.target
             && destination.config.delivery_enabled
-            && device.ndi.identifier() == identifier
         {
-            device
-                .ndi
-                .resize((destination.config.width, destination.config.height))?;
+            let (size, format) = device_format(*backend, destination, program)?;
 
-            return Ok(current);
+            if device.0.reconfigure(*backend, identifier, size, format)? {
+                return Ok(current);
+            }
         }
 
-        // Release the advertised source before creating a replacement.
-        current.take();
+        // Release the current device before opening its replacement.
+        drop(current);
 
         Self::open(destination, program, control)
     }
 
-    #[cfg(feature = "ndi-output")]
-    fn open_ndi(
-        identifier: &str,
-        destination: &OutputDestination,
-        program: &OutputConfig,
-        control: &PipelineControl,
-    ) -> Result<Self> {
-        Ok(Self {
-            ndi: ndi::NdiOutput::open(identifier, &destination.config, program, control)?,
-        })
+    pub(super) fn set_playout_rate(&self, rate: f64) -> Result<()> {
+        self.0.set_playout_rate(rate)
     }
 
-    #[cfg(not(feature = "ndi-output"))]
-    fn open_ndi(
-        _: &str,
-        _: &OutputDestination,
-        _: &OutputConfig,
-        _: &PipelineControl,
-    ) -> Result<Self> {
-        anyhow::bail!("NDI output requires a build with the ndi-output feature")
+    pub(super) fn video(&mut self, frame: &frame::Video, control: &PipelineControl) -> Result<()> {
+        self.0.video(frame, || control.check())
     }
 
-    pub(super) fn video(&mut self, _frame: &frame::Video) -> Result<()> {
-        #[cfg(feature = "ndi-output")]
-        return self.ndi.video(_frame);
+    pub(super) fn audio(&mut self, frame: &frame::Audio, control: &PipelineControl) -> Result<()> {
+        let metadata = frame.metadata();
+        let stereo_ranges = (frame.channel_layout() == ChannelLayout::_5POINT1_BACK)
+            .then(|| stereo_source_ranges(&metadata, frame.samples()))
+            .into_iter()
+            .flatten();
 
-        #[cfg(not(feature = "ndi-output"))]
-        unreachable!()
+        self.0.audio(frame, stereo_ranges, || control.check())
+    }
+}
+
+fn device_format(
+    backend: DeviceBackend,
+    destination: &OutputDestination,
+    program: &OutputConfig,
+) -> Result<((u32, u32), ProgramFormat)> {
+    let output = &destination.config;
+
+    if backend == DeviceBackend::DeckLink && backend.is_available() {
+        ensure!(
+            output.audio_output_mode == AudioOutputMode::Single(ProgramAudioLayout::Stereo),
+            "DeckLink requires a stereo output"
+        );
     }
 
-    pub(super) fn audio(&mut self, _frame: &frame::Audio) -> Result<()> {
-        #[cfg(feature = "ndi-output")]
-        return self.ndi.audio(_frame);
-
-        #[cfg(not(feature = "ndi-output"))]
-        unreachable!()
-    }
+    Ok((
+        (output.width, output.height),
+        ProgramFormat {
+            fps: program.fps,
+            sample_rate: program.sample_rate,
+            video_time_base: program.video_time_base,
+            audio_time_base: program.audio_time_base,
+            audio_layout: program.program_audio_layout.ffmpeg(),
+        },
+    ))
 }

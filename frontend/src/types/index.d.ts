@@ -89,6 +89,8 @@ declare global {
     interface PlayoutCodecOptions {
         desktop_available: boolean
         ndi_available: boolean
+        decklink_available: boolean
+        decklink_devices: [id: string, name: string][]
         moq: OutputCodecOptions
         hls: OutputCodecOptions
         hls_native?: OutputCodecOptions

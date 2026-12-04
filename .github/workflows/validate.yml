@@ -122,13 +122,26 @@ jobs:
           # Check desktop features with the Linux release allocator.
           cargo clippy --all-targets --features mimalloc -- --deny warnings
           cargo fmt --all -- --check
-          cargo build --no-default-features --features embed_frontend,mimalloc,ndi-output
+          cargo build --no-default-features --features embed_frontend,mimalloc,ndi-output,decklink-output
+          cargo test -p ff-devices --features decklink-output,ndi-output --lib
 
       - name: Rust build on macOS
         if: runner.os == 'macOS'
-        run: cargo build --no-default-features --features embed_frontend,ndi-output
+        run: cargo build --no-default-features --features embed_frontend,ndi-output,decklink-output
 
       - name: Rust build on Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: cargo build --no-default-features --features embed_frontend,ndi-output
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --target x86_64-pc-windows-msvc --no-default-features --features embed_frontend,ndi-output,decklink-output
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products '*' -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (!$dumpbin) { throw 'MSVC dumpbin was not found' }
+          $imports = & $dumpbin /dependents target\x86_64-pc-windows-msvc\debug\ffplayout.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Could not inspect ffplayout.exe imports' }
+          $runtimeImports = $imports -match '^\s*(msvcp|vcruntime|concrt)\d[^\s]*\.dll\s*$'
+          if ($runtimeImports) {
+              throw "ffplayout.exe imports a Visual C++ runtime DLL: $($runtimeImports -join ', ')"
+          }

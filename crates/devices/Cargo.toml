@@ -1,0 +1,24 @@
+[package]
+name = "ff-devices"
+description = "NDI and DeckLink output backends for ffplayout"
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+ndi-output = ["dep:grafton-ndi", "ffmpeg-next/software-resampling", "ffmpeg-next/software-scaling"]
+decklink-output = ["dep:cc", "ffmpeg-next/software-resampling", "ffmpeg-next/software-scaling"]
+
+[dependencies]
+anyhow = "1"
+ffmpeg-next = { version = "9", default-features = false, features = ["format"] }
+grafton-ndi = { version = "=3.0.0", default-features = false, optional = true }
+
+[build-dependencies]
+cc = { version = "1", optional = true }

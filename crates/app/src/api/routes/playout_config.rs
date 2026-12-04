@@ -76,6 +76,8 @@ pub struct OutputCodecOptions {
 pub struct PlayoutCodecOptions {
     pub desktop_available: bool,
     pub ndi_available: bool,
+    pub decklink_available: bool,
+    pub decklink_devices: Vec<(String, String)>,
     pub moq: OutputCodecOptions,
     pub hls: OutputCodecOptions,
     pub hls_native: OutputCodecOptions,
@@ -679,14 +681,24 @@ pub async fn update_playout_config(
             "desktop output is unavailable in this build".into(),
         ));
     }
-    if !cfg!(feature = "ndi-output")
-        && data
-            .active_outputs()
-            .any(|output| output.mode == OutputMode::Device)
+    for output in data
+        .active_outputs()
+        .filter(|output| output.mode == OutputMode::Device)
     {
-        return Err(ServiceError::BadRequest(
-            "NDI output requires a build with the ndi-output feature".into(),
-        ));
+        let backend = output.device_backend().map_err(ServiceError::BadRequest)?;
+
+        if !backend.is_available() {
+            let message = match backend {
+                ff_engine::DeviceBackend::Ndi => {
+                    "NDI output requires a build with the ndi-output feature"
+                }
+                ff_engine::DeviceBackend::DeckLink => {
+                    "DeckLink output is unavailable in this build"
+                }
+            };
+
+            return Err(ServiceError::BadRequest(message.into()));
+        }
     }
     data.source
         .validate_defaults()
@@ -1124,9 +1136,22 @@ pub async fn get_playout_codecs(
     )?;
     user.ensure_channel_or_admin(id)?;
 
+    let decklink_available = ff_engine::DeviceBackend::DeckLink.is_available();
+    let decklink_devices = if decklink_available {
+        tokio::task::spawn_blocking(ff_engine::decklink_devices)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     Ok(Json(PlayoutCodecOptions {
         desktop_available: cfg!(any(feature = "desktop", feature = "desktop-cpu")),
         ndi_available: cfg!(feature = "ndi-output"),
+        decklink_available,
+        decklink_devices,
         moq: moq_output_codec_options(),
         hls: output_codec_options(ff_engine::FfmpegOutputTarget::Hls),
         hls_native: output_codec_options(ff_engine::FfmpegOutputTarget::HlsNative),
