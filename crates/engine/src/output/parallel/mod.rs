@@ -1503,6 +1503,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "desktop-base")]
     #[test]
     fn desktop_shares_encoder_pixels_while_hls_keeps_its_largest_composition() {
         use crate::{LogoConfig, graphics::logo_adapter::blend_logo};
