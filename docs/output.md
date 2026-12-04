@@ -242,6 +242,24 @@ The desktop window has these controls:
 - `E`, `R`, `T`: previous clip, reset the playlist state, next clip.
 - `H`: show or hide the desktop keyboard shortcuts.
 
+## NDI
+
+Add an **NDI** output in **Settings → Outputs** and enter the source name
+receivers should discover. The sender publishes progressive UYVY video and
+stereo PCM with timecodes from the program clock. Enabled NDI outputs must use
+distinct source names across all channels. Resolution changes reuse the sender.
+An independent recording continues if the NDI sender fails.
+
+The `ndi-output` Cargo feature is enabled by default in ffplayout and included
+in the Linux glibc, macOS and Windows release builds. The fully static Alpine
+build uses its own feature set. For a custom build without NDI, use
+`--no-default-features` and select the other features you need.
+
+Install the NDI 6 runtime on the playout host when you use an NDI output.
+ffplayout loads it when the output starts. Set `NDI_RUNTIME_DIR_V6` to an
+absolute directory if the runtime is installed in a custom location. Linux
+requires a glibc build with dynamic library loading.
+
 ## HLS
 
 In this mode, ffplayout writes an HLS playlist and media segments into the configured public directory. HLS is commonly used for browser playback and works well with web servers or CDNs.

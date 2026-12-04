@@ -42,6 +42,7 @@ pub enum OutputMode {
     HLS,
     Stream,
     Moq,
+    Device,
 }
 
 impl OutputMode {
@@ -50,6 +51,7 @@ impl OutputMode {
             "desktop" => Self::Desktop,
             "stream" => Self::Stream,
             "moq" => Self::Moq,
+            "device" => Self::Device,
             _ => Self::HLS,
         }
     }
@@ -64,7 +66,8 @@ impl FromStr for OutputMode {
             "hls" => Ok(Self::HLS),
             "stream" => Ok(Self::Stream),
             "moq" => Ok(Self::Moq),
-            _ => Err("Use 'desktop', 'hls' or 'stream'".to_string()),
+            "device" => Ok(Self::Device),
+            _ => Err("Use 'desktop', 'hls', 'stream', 'moq' or 'device'".to_string()),
         }
     }
 }
@@ -76,6 +79,7 @@ impl fmt::Display for OutputMode {
             OutputMode::HLS => write!(f, "hls"),
             OutputMode::Stream => write!(f, "stream"),
             OutputMode::Moq => write!(f, "moq"),
+            OutputMode::Device => write!(f, "device"),
         }
     }
 }
@@ -1064,6 +1068,12 @@ pub struct Output {
     #[serde(default)]
     pub stream_url: String,
     #[serde(default)]
+    pub device_backend: String,
+    #[serde(default)]
+    pub device_identifier: String,
+    #[serde(default)]
+    pub device_options: BTreeMap<String, String>,
+    #[serde(default)]
     pub stream_type: StreamType,
     #[serde(default)]
     pub stream_format: String,
@@ -1311,6 +1321,9 @@ impl Output {
             audio_mode,
             audio_tracks: serde_json::from_str(&output.audio_tracks).ok(),
             stream_url: output.stream_url,
+            device_backend: output.device_backend,
+            device_identifier: output.device_identifier,
+            device_options: serde_json::from_str(&output.device_options).unwrap_or_default(),
             stream_type: output
                 .stream_type
                 .as_deref()
@@ -1527,8 +1540,42 @@ impl Output {
         Ok(())
     }
 
+    pub(crate) fn ndi_source_name(&self) -> Option<&str> {
+        (self.enabled && self.mode == OutputMode::Device && self.device_backend == "ndi")
+            .then(|| self.device_identifier.trim())
+    }
+
+    pub(crate) fn device_backend(&self) -> Result<ff_engine::DeviceBackend, String> {
+        match self.device_backend.as_str() {
+            "ndi" => Ok(ff_engine::DeviceBackend::Ndi),
+            backend => Err(format!("unknown device output backend {backend:?}")),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.validate_audio_tracks()?;
+
+        if self.mode == OutputMode::Device {
+            self.device_backend()?;
+
+            let name = self.device_identifier.trim();
+
+            if name.is_empty() || name.contains('\0') {
+                return Err("NDI source name must be nonempty and contain no NUL".into());
+            }
+
+            if self.width == 0 || !self.width.is_multiple_of(2) || self.height == 0 {
+                return Err("NDI requires a positive size and even width".into());
+            }
+
+            if !self.device_options.is_empty() {
+                return Err("NDI does not expose additional device options".into());
+            }
+
+            if self.encoding_source_id.is_some() {
+                return Err("device outputs require raw program media".into());
+            }
+        }
 
         if self.mode == OutputMode::Moq {
             let capabilities = ff_engine::ffmpeg_capabilities();
@@ -1571,8 +1618,10 @@ impl Output {
             );
         }
         ff_engine::validate_output_metadata(&self.metadata_options)?;
-        if self.mode == OutputMode::Desktop && !self.metadata_options.is_empty() {
-            return Err("container metadata is unavailable for desktop output".to_string());
+        if matches!(self.mode, OutputMode::Desktop | OutputMode::Device)
+            && !self.metadata_options.is_empty()
+        {
+            return Err("container metadata is unavailable for raw outputs".to_string());
         }
 
         if matches!(self.mode, OutputMode::HLS | OutputMode::Stream) {
@@ -1590,7 +1639,7 @@ impl Output {
                     .stream_type
                     .ffmpeg_target()
                     .unwrap_or(ff_engine::FfmpegOutputTarget::Rtmp),
-                OutputMode::Desktop | OutputMode::Moq => {
+                OutputMode::Desktop | OutputMode::Moq | OutputMode::Device => {
                     unreachable!("nonstandard output is handled separately")
                 }
             };
@@ -1613,7 +1662,7 @@ impl Output {
                     StreamType::Srt | StreamType::Udp => "mpegts",
                     StreamType::Custom => custom_format,
                 },
-                OutputMode::Desktop | OutputMode::Moq => {
+                OutputMode::Desktop | OutputMode::Moq | OutputMode::Device => {
                     unreachable!("nonstandard output is handled separately")
                 }
             };
@@ -1875,8 +1924,10 @@ impl PlayoutConfig {
             if source.program_audio_mode() == OutputAudioMode::Surround {
                 return Err("borrowed encodings require a stereo primary audio track".into());
             }
-            if source.mode == OutputMode::Desktop || current.mode == OutputMode::Desktop {
-                return Err("desktop output cannot provide or reuse encoded packets".into());
+            if matches!(source.mode, OutputMode::Desktop | OutputMode::Device)
+                || matches!(current.mode, OutputMode::Desktop | OutputMode::Device)
+            {
+                return Err("raw outputs cannot provide or reuse encoded packets".into());
             }
             if source.mode == OutputMode::HLS {
                 let names = if source.encoding_source_id.is_some() {
@@ -1961,6 +2012,7 @@ impl PlayoutConfig {
         let mut desktops = 0;
         let mut moq = 0;
         let required = self.required_program_outputs()?;
+        let mut device_names = HashSet::new();
 
         for output in std::iter::once(&self.output).chain(self.outputs.iter()) {
             if output.label.chars().count() > 128 {
@@ -2016,6 +2068,12 @@ impl PlayoutConfig {
                 continue;
             }
             self.effective_output(output)?.validate()?;
+
+            if let Some(name) = output.ndi_source_name()
+                && !device_names.insert(name.to_ascii_lowercase())
+            {
+                return Err("device output names must be unique within a channel".into());
+            }
 
             if output.mode == OutputMode::HLS {
                 hls_outputs += 1;
@@ -2299,6 +2357,9 @@ mod output_tests {
             mode,
             discard: false,
             stream_url: "rtmp://localhost/live/test".to_string(),
+            device_backend: String::new(),
+            device_identifier: String::new(),
+            device_options: BTreeMap::new(),
             stream_type: StreamType::Rtmp,
             stream_format: String::new(),
             hls_playlist_name: "stream".to_string(),

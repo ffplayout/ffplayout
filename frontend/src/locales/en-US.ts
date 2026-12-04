@@ -416,7 +416,8 @@ export default {
         typeHere: 'Type here',
         enableVtt: 'Enable VTT',
         enable: 'Enable',
-        outputModes: { hls: 'HLS', stream: 'Stream', desktop: 'Desktop', moq: 'MoQ' },
+        outputModes: { hls: 'HLS', stream: 'Stream', desktop: 'Desktop', moq: 'MoQ', device: 'NDI' },
+        ndiSourceName: 'NDI source name',
         outputRetry: 'Reconnect',
         outputStates: {
             waiting_input: 'Waiting for live input',

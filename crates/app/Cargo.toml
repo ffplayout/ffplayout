@@ -12,7 +12,7 @@ edition.workspace = true
 workspace = true
 
 [features]
-default = ["desktop", "embed_frontend"]
+default = ["desktop", "embed_frontend", "ndi-output"]
 desktop-base = []
 desktop = ["desktop-base", "ff-engine/desktop"]
 desktop-cpu = ["desktop-base", "ff-engine/desktop-cpu"]
@@ -20,6 +20,7 @@ embed_frontend = ["dep:build-print", "dep:include_dir"]
 dev-metrics = ["dep:console-subscriber", "dep:tracing-subscriber", "tokio/tracing"]
 processing-bench = ["ff-engine/processing-bench"]
 ffmpeg-filter = ["ff-engine/ffmpeg-filter"]
+ndi-output = ["ff-engine/ndi-output"]
 ffmpeg-device = ["ff-engine/ffmpeg-device"]
 jemalloc = ["dep:tikv-jemallocator"]
 mimalloc = ["dep:rustfs-mimalloc"]

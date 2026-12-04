@@ -422,7 +422,8 @@ export default {
         streamTarget: 'Назначение вывода',
         streamFormat: 'Формат вывода FFmpeg',
         streamType: 'Тип потока',
-        outputModes: { hls: 'HLS', stream: 'Поток', desktop: 'Рабочий стол', moq: 'MoQ' },
+        outputModes: { hls: 'HLS', stream: 'Поток', desktop: 'Рабочий стол', moq: 'MoQ', device: 'NDI' },
+        ndiSourceName: 'Имя источника NDI',
         outputRetry: 'Подключить снова',
         outputStates: {
             waiting_input: 'Ожидание прямого эфира',

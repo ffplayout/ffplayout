@@ -260,6 +260,20 @@ fn validate_structured_settings(dump: &ConfigDump) -> Result<(), ProcessError> {
         )?;
     }
 
+    let mut ndi_names = BTreeSet::new();
+    for row in &dump.tables["config_output"] {
+        if row["active"].as_i64() == Some(1)
+            && row["name"].as_str() == Some("device")
+            && row["device_backend"].as_str() == Some("ndi")
+        {
+            let name = row["device_identifier"].as_str().unwrap().trim();
+
+            if !ndi_names.insert(name.to_ascii_lowercase()) {
+                return Err(invalid(format!("Duplicate NDI source name {name:?}")));
+            }
+        }
+    }
+
     for row in &dump.tables["config_output_audio"] {
         parse_field::<BTreeMap<String, String>>(
             "config_output_audio",

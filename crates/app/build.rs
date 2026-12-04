@@ -109,6 +109,12 @@ fn main() {
     #[cfg(all(not(debug_assertions), feature = "embed_frontend"))]
     prepare_frontend();
 
+    if cfg!(feature = "ndi-output")
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+    {
+        println!("cargo:rustc-link-arg-bin=ffplayout=-Wl,-rpath,/usr/local/lib");
+    }
+
     println!("cargo:rerun-if-env-changed=FFPLAYOUT_VAAPI_SHARED");
     if matches!(std::env::var("FFPLAYOUT_VAAPI_SHARED").as_deref(), Ok("1")) {
         println!("cargo:rustc-link-lib=dylib=va-drm");

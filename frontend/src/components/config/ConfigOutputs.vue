@@ -27,7 +27,7 @@ watchPostEffect(() => {
         document.getElementById(`output-${id}`)?.scrollIntoView({ block: 'nearest' })
     }
 })
-const newMode = ref<'hls' | 'stream' | 'desktop' | 'moq'>('stream')
+const newMode = ref<'hls' | 'stream' | 'desktop' | 'moq' | 'device'>('stream')
 const keys = new WeakMap<object, number>()
 let nextKey = 0
 function instanceKey(item: object) {
@@ -38,7 +38,11 @@ function runtime(output: PlayoutConfigExt['output']) {
     return configStore.outputs.find((item) => item.id === output.id && item.name === output.mode)
 }
 function addOutput() {
-    if (instances.value.length >= 8 || (newMode.value === 'desktop' && !configStore.outputCodecs.desktop_available))
+    if (
+        instances.value.length >= 8 ||
+        (newMode.value === 'desktop' && !configStore.outputCodecs.desktop_available) ||
+        (newMode.value === 'device' && !configStore.outputCodecs.ndi_available)
+    )
         return
     const item = JSON.parse(JSON.stringify(configStore.playout.output)) as PlayoutConfigExt['output']
     Object.assign(item, {
@@ -53,6 +57,10 @@ function addOutput() {
         encoding_variant: '',
         public_moq: false,
         mode: newMode.value,
+        device_backend: newMode.value === 'device' ? 'ndi' : '',
+        device_identifier: '',
+        device_options: {},
+        ...(newMode.value === 'device' ? { audio_mode: 'stereo', audio_tracks: null } : {}),
         protocol_options: {},
         muxer_options: newMode.value === 'hls' ? selectHlsPackager({}, 'native') : {},
         metadata_options: {},
@@ -229,6 +237,9 @@ onUnmounted(() => {
                         :disabled="instances.some((item) => item.mode === 'desktop')"
                     >
                         {{ t('config.outputModes.desktop') }}
+                    </option>
+                    <option v-if="configStore.outputCodecs.ndi_available" value="device">
+                        {{ t('config.outputModes.device') }}
                     </option>
                     <option value="moq" :disabled="instances.some((item) => item.mode === 'moq')">
                         {{ t('config.outputModes.moq') }}

@@ -112,9 +112,10 @@ class BuildTargetTests(unittest.TestCase):
         self.assertTrue((self.root / 'ffplayout_1.2.3-1+deb13.static_amd64.deb').is_file())
 
     def test_interactive_debian_allocator_selection(self):
-        for choice, expected in (('', 'embed_frontend,mimalloc'), ('1', 'embed_frontend'),
-                                 ('2', 'embed_frontend,jemalloc'),
-                                 ('3', 'embed_frontend,mimalloc')):
+        for choice, expected in (('', 'embed_frontend,ndi-output,mimalloc'),
+                                 ('1', 'embed_frontend,ndi-output'),
+                                 ('2', 'embed_frontend,ndi-output,jemalloc'),
+                                 ('3', 'embed_frontend,ndi-output,mimalloc')):
             with self.subTest(choice=choice):
                 (self.root / 'calls.jsonl').unlink(missing_ok=True)
                 result = self.run_build('debian-static', '', choices=f'{choice}\n2\n')

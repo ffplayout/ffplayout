@@ -99,6 +99,7 @@ const encodingSources = computed(() =>
             candidate.id <= 0 ||
             candidate.encoding_source_id !== null ||
             candidate.forward_listener_id !== null ||
+            candidate.mode === 'device' ||
             candidate.audio_mode === 'surround'
         )
             return false
@@ -524,7 +525,16 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             </label>
         </fieldset>
 
-        <fieldset v-if="output !== 'desktop' && !forwardsIngest" class="fieldset">
+        <label v-if="output === 'device'" class="fieldset">
+            <span class="fieldset-legend">{{ t('config.ndiSourceName') }}</span>
+            <input
+                v-model.trim="editedOutput.device_identifier"
+                type="text"
+                class="input input-sm w-full"
+                :required="editedOutput.enabled"
+            />
+        </label>
+        <fieldset v-if="output !== 'desktop' && output !== 'device' && !forwardsIngest" class="fieldset">
             <label class="fieldset">
                 <span class="fieldset-legend">{{ t('config.encodingSource') }}</span>
                 <select

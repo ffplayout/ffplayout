@@ -88,6 +88,7 @@ declare global {
 
     interface PlayoutCodecOptions {
         desktop_available: boolean
+        ndi_available: boolean
         moq: OutputCodecOptions
         hls: OutputCodecOptions
         hls_native?: OutputCodecOptions

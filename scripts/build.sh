@@ -78,31 +78,31 @@ select_cargo_features() {
     echo "Select Cargo features:"
     PS3="Selection [1-6]: "
     select selection in \
-        "desktop,embed_frontend (default)" \
-        "embed_frontend" \
-        "desktop,embed_frontend,ffmpeg-filter" \
-        "desktop,embed_frontend,ffmpeg-device" \
-        "desktop,embed_frontend,ffmpeg-filter,ffmpeg-device" \
+        "desktop,embed_frontend,ndi-output (default)" \
+        "embed_frontend,ndi-output" \
+        "desktop,embed_frontend,ndi-output,ffmpeg-filter" \
+        "desktop,embed_frontend,ndi-output,ffmpeg-device" \
+        "desktop,embed_frontend,ndi-output,ffmpeg-filter,ffmpeg-device" \
         "Custom"; do
         case $REPLY in
             1)
-                CARGO_FEATURES="desktop,embed_frontend"
+                CARGO_FEATURES="desktop,embed_frontend,ndi-output"
                 break
                 ;;
             2)
-                CARGO_FEATURES="embed_frontend"
+                CARGO_FEATURES="embed_frontend,ndi-output"
                 break
                 ;;
             3)
-                CARGO_FEATURES="desktop,embed_frontend,ffmpeg-filter"
+                CARGO_FEATURES="desktop,embed_frontend,ndi-output,ffmpeg-filter"
                 break
                 ;;
             4)
-                CARGO_FEATURES="desktop,embed_frontend,ffmpeg-device"
+                CARGO_FEATURES="desktop,embed_frontend,ndi-output,ffmpeg-device"
                 break
                 ;;
             5)
-                CARGO_FEATURES="desktop,embed_frontend,ffmpeg-filter,ffmpeg-device"
+                CARGO_FEATURES="desktop,embed_frontend,ndi-output,ffmpeg-filter,ffmpeg-device"
                 break
                 ;;
             6)

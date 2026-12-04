@@ -35,6 +35,12 @@ pub(super) fn groups(destinations: &[OutputDestination]) -> Result<Vec<Vec<Outpu
     let mut ids = BTreeSet::new();
     for destination in destinations {
         ensure!(ids.insert(destination.id), "duplicate output ID");
+        if matches!(destination.target, OutputTarget::Device { .. }) {
+            ensure!(
+                destination.config.encoding_source.is_none(),
+                "device outputs require raw program media"
+            );
+        }
         if destination.config.encoding_source.is_none() {
             if destination.config.audio_output_mode != AudioOutputMode::default() {
                 let (_, format) = super::parallel::destination_mux(destination)?;
@@ -66,6 +72,10 @@ pub(super) fn groups(destinations: &[OutputDestination]) -> Result<Vec<Vec<Outpu
                     && group[0].config.audio_output_mode.layouts().next()
                         == Some(crate::ProgramAudioLayout::Stereo),
                 "borrowed encodings require a stereo primary audio track"
+            );
+            ensure!(
+                !matches!(group[0].target, OutputTarget::Device { .. }),
+                "device outputs do not provide encoded packets"
             );
             let count = match &group[0].target {
                 OutputTarget::Hls { variants, .. } => variants.len().max(1),
@@ -433,6 +443,7 @@ pub(super) fn run(
     queue: &PipelineQueue<Message>,
     control: &PipelineControl,
     progress: Option<&EncodingProgress>,
+    recording_only: bool,
 ) -> Result<()> {
     control.check()?;
     let root = &destinations[0];
@@ -451,7 +462,15 @@ pub(super) fn run(
     let mut audio_owners = Vec::new();
     let mut audio_bitrates = Vec::new();
 
-    for index in 0..variants.len().max(1) {
+    let is_device = matches!(root.target, OutputTarget::Device { .. });
+    let mut device = if recording_only {
+        None
+    } else {
+        super::device::Device::open(root, program, control)?
+    };
+    let rendition_count = if is_device { 0 } else { variants.len().max(1) };
+
+    for index in 0..rendition_count {
         let variant = variants.get(index);
         let mut video_options = config.video_options.clone();
         if let Some(variant) = variant {
@@ -552,13 +571,15 @@ pub(super) fn run(
     let sinks = RefCell::new(Vec::new());
     let mut retired = BTreeMap::new();
     let mut context = DeliveryContext::default();
-    update_sinks(
-        &mut sinks.borrow_mut(),
-        &mut retired,
-        destinations,
-        &parameters,
-        &context,
-    )?;
+    if !is_device {
+        update_sinks(
+            &mut sinks.borrow_mut(),
+            &mut retired,
+            destinations,
+            &parameters,
+            &context,
+        )?;
+    }
     let recorded_audio_renditions: BTreeSet<_> =
         copies.iter().map(|copy| copy.audio_rendition).collect();
     let mut deliver =
@@ -660,13 +681,18 @@ pub(super) fn run(
         retired.retain(|_, worker| !worker.is_finished());
         match message {
             Message::Destinations(destinations) => {
-                update_sinks(
-                    &mut sinks.borrow_mut(),
-                    &mut retired,
-                    destinations,
-                    &parameters,
-                    &context,
-                )?;
+                if is_device {
+                    device =
+                        super::device::Device::update(device, &destinations[0], program, control)?;
+                } else {
+                    update_sinks(
+                        &mut sinks.borrow_mut(),
+                        &mut retired,
+                        destinations,
+                        &parameters,
+                        &context,
+                    )?;
+                }
             }
             Message::Video(frame) => {
                 let _stage = progress.map(|progress| {
@@ -703,15 +729,23 @@ pub(super) fn run(
                     }
                 }
 
-                if let Some(output) = &mut recording
-                    && let Err(error) = frame
+                if let Some(output) = &mut recording {
+                    if let Err(error) = frame
                         .frame(program.width, program.height)
                         .and_then(|frame| output.encode_video(&frame))
-                {
-                    log::error!(channel = channel; "Recording disabled: {error:#}");
-                    recording_retry.failed(Instant::now());
-                    recording = None;
+                    {
+                        log::error!(channel = channel; "Recording disabled: {error:#}");
+                        recording_retry.failed(Instant::now());
+                        recording = None;
+                    }
+                } else if recording_only {
+                    frame.retire_graphics(program.width, program.height);
                 }
+
+                if recording_only {
+                    continue;
+                }
+
                 // All renditions scale the same composited image. Compositing
                 // separately at each rendition would enlarge the logo relative
                 // to the picture whenever the player selects a smaller one.
@@ -722,6 +756,9 @@ pub(super) fn run(
                     None
                 };
                 let video = prepared.as_ref().unwrap_or(&frame.source);
+                if let Some(device) = &mut device {
+                    device.video(video)?;
+                }
                 for (index, profile) in profiles.iter_mut().enumerate() {
                     let _stage =
                         progress.map(|progress| progress.enter("video_submit", Some(index)));
@@ -747,6 +784,9 @@ pub(super) fn run(
                     log::error!(channel = channel; "Recording disabled: {error:#}");
                     recording_retry.failed(Instant::now());
                     recording = None;
+                }
+                if let Some(device) = &mut device {
+                    device.audio(&frame)?;
                 }
                 for (index, profile) in profiles.iter_mut().enumerate() {
                     let _stage =

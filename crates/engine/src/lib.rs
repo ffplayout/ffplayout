@@ -58,8 +58,8 @@ use input::live::{LiveEnded, LiveOverrideOutput};
 pub use output::desktop::thread::run_on_main_thread as run_desktop_on_main_thread;
 pub use output::forwarding::ForwardMode;
 pub use output::parallel::{
-    EncodedFrame, EncodedStream, OutputDestination, OutputEndpoint, OutputState, OutputStatus,
-    OutputTarget, OwnedEncodedFrame, PacketSink,
+    DeviceBackend, EncodedFrame, EncodedStream, OutputDestination, OutputEndpoint, OutputState,
+    OutputStatus, OutputTarget, OwnedEncodedFrame, PacketSink,
 };
 pub use output::resolved_variant_playlist_path;
 use output::{FrameOutput, Output, PlaybackStopped};

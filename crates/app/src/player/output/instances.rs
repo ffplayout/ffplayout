@@ -207,6 +207,10 @@ pub(super) fn configure_destinations(
                 settings.stream_format.clear();
                 ff_engine::OutputTarget::Stream { url: String::new() }
             }
+            OutputMode::Device => ff_engine::OutputTarget::Device {
+                backend: output.device_backend().map_err(ServiceError::Conflict)?,
+                identifier: output.device_identifier.trim().into(),
+            },
             OutputMode::Desktop => unreachable!(),
         };
         destinations.push(ff_engine::OutputDestination {

@@ -718,6 +718,15 @@ pub struct Output {
     pub name: String,
     pub hls_variants: String,
     pub stream_url: String,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub device_backend: String,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub device_identifier: String,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub device_options: String,
     pub stream_type: Option<String>,
     pub stream_format: Option<String>,
     pub hls_playlist_name: Option<String>,
@@ -772,6 +781,9 @@ impl Output {
             name: mode.to_string(),
             hls_variants: String::new(),
             stream_url,
+            device_backend: String::new(),
+            device_identifier: String::new(),
+            device_options: "{}".into(),
             stream_type: (mode == OutputMode::Stream).then(|| "rtmp".to_string()),
             stream_format: None,
             hls_playlist_name,

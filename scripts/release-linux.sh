@@ -3,7 +3,7 @@
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
-export CARGO_FEATURES="${CARGO_FEATURES:-embed_frontend,mimalloc}"
+export CARGO_FEATURES="${CARGO_FEATURES:-embed_frontend,mimalloc,ndi-output}"
 apt-get update
 apt-get install -y --no-install-recommends \
     binutils build-essential clang curl ca-certificates dpkg-dev gnupg \

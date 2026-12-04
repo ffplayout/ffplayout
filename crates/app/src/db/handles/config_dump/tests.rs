@@ -355,6 +355,25 @@ async fn rejects_invalid_structured_settings_and_encoding_cycles() {
 }
 
 #[tokio::test]
+async fn rejects_settings_with_duplicate_ndi_source_names() {
+    let source = populated().await;
+    let target = pool().await;
+    let mut dump = export(&source).await.unwrap();
+    let outputs = dump.tables.get_mut("config_output").unwrap();
+
+    for (row, name) in outputs.iter_mut().zip(["Studio", " studio "]) {
+        row.insert("active".into(), Value::from(1));
+        row.insert("name".into(), Value::from("device"));
+        row.insert("device_backend".into(), Value::from("ndi"));
+        row.insert("device_identifier".into(), Value::from(name));
+    }
+
+    let error = restore(&target, dump).await.unwrap_err();
+
+    assert!(error.to_string().contains("Duplicate NDI source name"));
+}
+
+#[tokio::test]
 async fn restores_settings_exported_before_ingest_forwarding_and_graphics_schedules() {
     let source = populated().await;
     let target = pool().await;

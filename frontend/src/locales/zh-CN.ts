@@ -411,7 +411,8 @@ export default {
         typeHere: '在此输入',
         enableVtt: '启用 VTT',
         enable: '启用',
-        outputModes: { hls: 'HLS', stream: '推流', desktop: '桌面', moq: 'MoQ' },
+        outputModes: { hls: 'HLS', stream: '推流', desktop: '桌面', moq: 'MoQ', device: 'NDI' },
+        ndiSourceName: 'NDI 源名称',
         outputRetry: '重新连接',
         outputStates: {
             waiting_input: '等待直播输入',

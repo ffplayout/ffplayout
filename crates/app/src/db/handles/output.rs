@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use sqlx::{
     Executor, Row, Sqlite, SqliteConnection,
     sqlite::{SqlitePool, SqliteQueryResult},
@@ -189,6 +191,33 @@ pub async fn save_outputs_on(
         .bind(config_id)
         .execute(&mut *connection)
         .await?;
+    // The update above acquires the SQLite write lock before checking other channels.
+    let names: Vec<_> = config
+        .active_outputs()
+        .filter_map(|output| output.ndi_source_name())
+        .collect();
+    if !names.is_empty() {
+        let identifiers = sqlx::query_scalar::<_, String>(
+            "SELECT device_identifier FROM config_output
+             WHERE config_id != $1 AND active = 1 AND name = 'device' AND device_backend = 'ndi'",
+        )
+        .bind(config_id)
+        .fetch_all(&mut *connection)
+        .await?;
+        let mut occupied: HashSet<_> = identifiers
+            .iter()
+            .map(|name| name.trim().to_ascii_lowercase())
+            .collect();
+
+        for name in names {
+            if !occupied.insert(name.to_ascii_lowercase()) {
+                return Err(ProcessError::Input(format!(
+                    "NDI source name {name:?} is already in use"
+                )));
+            }
+        }
+    }
+
     let channel_id: i32 = sqlx::query_scalar("SELECT channel_id FROM config WHERE id = $1")
         .bind(config_id)
         .fetch_one(&mut *connection)
@@ -218,6 +247,9 @@ pub async fn save_outputs_on(
             name: output.mode.to_string(),
             hls_variants: output.hls_variants.join(";"),
             stream_url: output.stream_url.clone(),
+            device_backend: output.device_backend.clone(),
+            device_identifier: output.device_identifier.trim().into(),
+            device_options: serde_json::to_string(&output.device_options)?,
             stream_type: Some(
                 serde_json::to_value(output.stream_type)?
                     .as_str()
@@ -278,7 +310,7 @@ pub async fn save_outputs_on(
             }
         }
         sqlx::query(
-            "UPDATE config_output SET active = $4, name = $3, configured = 1, label = $5, inherit_resolution = $6, share_encoding = $7, encoding_source_id = $8, encoding_variant = $9, public_moq = $10, forward_listener_id = $11, forward_mode = $12 WHERE id = $1 AND config_id = $2",
+            "UPDATE config_output SET active = $4, name = $3, configured = 1, label = $5, inherit_resolution = $6, share_encoding = $7, encoding_source_id = $8, encoding_variant = $9, public_moq = $10, forward_listener_id = $11, forward_mode = $12, device_backend = $13, device_identifier = $14, device_options = $15 WHERE id = $1 AND config_id = $2",
         )
         .bind(output.id)
         .bind(config_id)
@@ -292,6 +324,9 @@ pub async fn save_outputs_on(
         .bind(output.public_moq)
         .bind(output.forward_listener_id)
         .bind(&record.forward_mode)
+        .bind(&record.device_backend)
+        .bind(&record.device_identifier)
+        .bind(&record.device_options)
         .execute(&mut *connection)
         .await?;
 
@@ -481,6 +516,133 @@ mod tests {
         db::handles::{db_migrate, select_configuration},
         utils::config::OutputMode,
     };
+
+    #[tokio::test]
+    async fn ndi_output_round_trips_as_a_device() {
+        use crate::utils::config::{Output as ConfigOutput, PlayoutConfig};
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+
+        db_migrate(&pool).await.unwrap();
+
+        let primary = select_outputs(&pool, 1)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|output| output.active)
+            .unwrap();
+        let mut config = PlayoutConfig {
+            output: ConfigOutput::from_record(primary),
+            outputs: vec![ConfigOutput {
+                mode: OutputMode::Device,
+                device_backend: "ndi".into(),
+                device_identifier: "Studio".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut transaction = pool.begin().await.unwrap();
+
+        save_outputs_on(&mut transaction, 1, &mut config)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+
+        let record = select_outputs(&pool, 1)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|output| output.id == config.outputs[0].id)
+            .unwrap();
+        let output = ConfigOutput::from_record(record);
+
+        assert_eq!(output.mode, OutputMode::Device);
+        assert_eq!(output.device_backend, "ndi");
+        assert_eq!(output.device_identifier, "Studio");
+        assert!(output.device_options.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejects_duplicate_ndi_names_across_channels() {
+        use crate::{
+            db::{handles::create_channel_records, models::Channel},
+            utils::config::{Output as ConfigOutput, PlayoutConfig},
+        };
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+
+        db_migrate(&pool).await.unwrap();
+
+        let other_channel = create_channel_records(
+            &pool,
+            Channel {
+                name: "Second channel".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let mut first = PlayoutConfig {
+            output: ConfigOutput {
+                mode: OutputMode::Device,
+                device_backend: "ndi".into(),
+                device_identifier: "Studio".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut transaction = pool.begin().await.unwrap();
+
+        save_outputs_on(&mut transaction, 1, &mut first)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+
+        let mut second = PlayoutConfig {
+            output: ConfigOutput {
+                id: 0,
+                device_identifier: " studio ".into(),
+                ..first.output
+            },
+            ..Default::default()
+        };
+        let config_id: i32 = sqlx::query_scalar("SELECT id FROM config WHERE channel_id = ?")
+            .bind(other_channel.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let mut transaction = pool.begin().await.unwrap();
+        let error = save_outputs_on(&mut transaction, config_id, &mut second)
+            .await
+            .unwrap_err();
+
+        transaction.rollback().await.unwrap();
+
+        assert!(error.to_string().contains("already in use"));
+        assert!(
+            select_outputs(&pool, other_channel.id)
+                .await
+                .unwrap()
+                .iter()
+                .any(|output| output.active && output.name == "hls")
+        );
+
+        second.output.enabled = false;
+        let mut transaction = pool.begin().await.unwrap();
+
+        save_outputs_on(&mut transaction, config_id, &mut second)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+    }
 
     #[tokio::test]
     async fn forwarding_output_keeps_its_listener_and_mode_when_disabled() {

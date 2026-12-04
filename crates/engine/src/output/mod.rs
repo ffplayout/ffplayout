@@ -9,6 +9,7 @@ mod composition;
 mod delivery;
 #[cfg(feature = "desktop-base")]
 pub(crate) mod desktop;
+mod device;
 mod diagnostics;
 mod encoded;
 mod encoding;

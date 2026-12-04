@@ -26,6 +26,7 @@ export const useConfig = defineStore('config', {
         outputs: [] as PlayoutOutput[],
         outputCodecs: {
             desktop_available: false,
+            ndi_available: false,
             moq: { video: [], audio: [] },
             hls: { video: [], audio: [] },
             rtmp: { video: [], audio: [] },

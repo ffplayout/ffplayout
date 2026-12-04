@@ -75,6 +75,7 @@ pub struct OutputCodecOptions {
 #[derive(Debug, Serialize)]
 pub struct PlayoutCodecOptions {
     pub desktop_available: bool,
+    pub ndi_available: bool,
     pub moq: OutputCodecOptions,
     pub hls: OutputCodecOptions,
     pub hls_native: OutputCodecOptions,
@@ -149,6 +150,12 @@ pub struct ConfigUpdateQuery {
 
 fn recording_encoder_key(config: &PlayoutConfig, id: Option<i32>) -> Option<String> {
     let output = config.output_source(id)?;
+    if output.mode == OutputMode::Device
+        && config.recording.source == crate::utils::config::EncodingSource::Encode
+    {
+        return Some(format!("device recording {}", output.id));
+    }
+
     let output = config.effective_output(output).ok()?;
 
     Some(
@@ -672,6 +679,15 @@ pub async fn update_playout_config(
             "desktop output is unavailable in this build".into(),
         ));
     }
+    if !cfg!(feature = "ndi-output")
+        && data
+            .active_outputs()
+            .any(|output| output.mode == OutputMode::Device)
+    {
+        return Err(ServiceError::BadRequest(
+            "NDI output requires a build with the ndi-output feature".into(),
+        ));
+    }
     data.source
         .validate_defaults()
         .map_err(ServiceError::BadRequest)?;
@@ -1110,6 +1126,7 @@ pub async fn get_playout_codecs(
 
     Ok(Json(PlayoutCodecOptions {
         desktop_available: cfg!(any(feature = "desktop", feature = "desktop-cpu")),
+        ndi_available: cfg!(feature = "ndi-output"),
         moq: moq_output_codec_options(),
         hls: output_codec_options(ff_engine::FfmpegOutputTarget::Hls),
         hls_native: output_codec_options(ff_engine::FfmpegOutputTarget::HlsNative),
@@ -1127,6 +1144,23 @@ mod tests {
 
     use super::{requires_playout_restart, running_listener_port_in_use};
     use crate::utils::config::{LiveInput, OutputMode, PlayoutConfig};
+
+    #[test]
+    fn ndi_resolution_changes_are_live_with_an_independent_recording() {
+        let mut current = PlayoutConfig::default();
+        current.program = Some(crate::utils::config::ProgramFormat {
+            width: current.output.width,
+            height: current.output.height,
+            fps: current.output.fps,
+        });
+        current.output.mode = OutputMode::Device;
+        current.recording.enable = true;
+        current.recording.source = crate::utils::config::EncodingSource::Encode;
+        let mut updated = current.clone();
+        updated.output.width *= 2;
+
+        assert!(!requires_playout_restart(&current, &updated));
+    }
 
     #[test]
     fn graphics_quality_and_cache_changes_do_not_restart_playout() {

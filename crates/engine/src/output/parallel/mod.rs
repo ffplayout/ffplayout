@@ -411,8 +411,17 @@ pub trait PacketSink: Send {
     fn finish(&mut self) -> Result<()>;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceBackend {
+    Ndi,
+}
+
 #[derive(Debug, Clone)]
 pub enum OutputTarget {
+    Device {
+        backend: DeviceBackend,
+        identifier: String,
+    },
     Stream {
         url: String,
     },
@@ -518,6 +527,7 @@ struct GroupFailures {
 struct DestinationWorker {
     /// Configuration to start this group again after a failure.
     destinations: Vec<OutputDestination>,
+    recording_only: bool,
     started: Instant,
     encoding_revision: String,
     gop: u32,
@@ -537,6 +547,7 @@ impl DestinationWorker {
     fn start_group(
         mut destinations: Vec<OutputDestination>,
         program: &OutputConfig,
+        recording_only: bool,
     ) -> Result<Self> {
         for destination in &mut destinations {
             ensure!(
@@ -561,11 +572,17 @@ impl DestinationWorker {
         let gop = super::shared::gop_size(&destinations)?;
         let ids = destinations
             .iter()
+            .filter(|_| !recording_only)
             .map(|destination| destination.id)
             .collect::<Vec<_>>();
         let worker_ids = ids.clone();
         let root = &destinations[0];
-        let mut video_resolutions = vec![root.composition_resolution()];
+        let is_device = matches!(root.target, OutputTarget::Device { .. });
+        let mut video_resolutions = if recording_only {
+            Vec::new()
+        } else {
+            vec![root.composition_resolution()]
+        };
         if destinations.iter().any(|destination| {
             destination
                 .config
@@ -581,12 +598,17 @@ impl DestinationWorker {
         let queue = PipelineQueue::new(ENCODING_QUEUE_LIMITS, control.clone());
         let worker_queue = queue.clone();
         let worker_control = control.clone();
-        let id = ids[0];
+        let id = root.id;
         let channel = program.channel_id.unwrap_or_default();
+        if is_device && !recording_only {
+            program.output_status = program.output_status.scoped(id);
+            program.output_status.reconnectable(id, false);
+        }
+
         let status = program.output_status.clone();
-        for destination in &destinations {
+        for (destination, id) in destinations.iter().zip(&ids) {
             status.set(
-                destination.id,
+                *id,
                 if destination.config.delivery_enabled {
                     "starting"
                 } else {
@@ -610,6 +632,7 @@ impl DestinationWorker {
                         &worker_queue,
                         &worker_control,
                         worker_progress.as_deref(),
+                        recording_only,
                     )
                 }))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("output worker panicked")));
@@ -629,6 +652,7 @@ impl DestinationWorker {
 
         Ok(Self {
             destinations: restartable,
+            recording_only,
             started: Instant::now(),
             encoding_revision,
             gop,
@@ -717,13 +741,46 @@ impl OutputContext {
     }
 }
 
+/// Keep independent recording alive if the NDI sender fails or its queue stalls.
+fn worker_groups(
+    destinations: &[OutputDestination],
+) -> Result<Vec<(Vec<OutputDestination>, bool)>> {
+    let mut workers = Vec::new();
+
+    for mut group in super::shared::groups(destinations)? {
+        let root = &mut group[0];
+
+        if matches!(root.target, OutputTarget::Device { .. })
+            && root
+                .config
+                .recording
+                .as_ref()
+                .is_some_and(|recording| recording.encode.is_some())
+        {
+            let recording = root.config.recording.take();
+            let mut recorder = root.clone();
+
+            recorder.config.recording = recording;
+            workers.push((vec![recorder], true));
+
+            if !root.config.delivery_enabled {
+                continue;
+            }
+        }
+
+        workers.push((group, false));
+    }
+
+    Ok(workers)
+}
+
 pub(crate) struct ParallelOutput {
     workers: Mutex<Vec<DestinationWorker>>,
     config: OutputConfig,
     context: Mutex<OutputContext>,
     retired: Mutex<Vec<JoinHandle<()>>>,
     restart: GroupRestart,
-    failures: Mutex<BTreeMap<i32, GroupFailures>>,
+    failures: Mutex<BTreeMap<(i32, bool), GroupFailures>>,
     clock: SharedPlayoutClock,
     video_time_base: ffmpeg_next::Rational,
     audio_time_base: ffmpeg_next::Rational,
@@ -749,9 +806,11 @@ impl ParallelOutput {
             .cloned()
             .partition(|destination| destination.config.forward_listener.is_some());
         let forwards = Routes::prepare(forwards)?;
-        let workers = super::shared::groups(&destinations)?
+        let workers = worker_groups(&destinations)?
             .into_iter()
-            .map(|destinations| DestinationWorker::start_group(destinations, config))
+            .map(|(destinations, recording_only)| {
+                DestinationWorker::start_group(destinations, config, recording_only)
+            })
             .collect::<Result<Vec<_>>>()?;
 
         {
@@ -816,29 +875,52 @@ impl ParallelOutput {
             .filter(|destination| destination.config.delivery_enabled)
             .map(|destination| destination.id)
             .collect();
-        let groups = super::shared::groups(&destinations)?;
+        let groups = worker_groups(&destinations)?;
         let mut previous = std::mem::take(workers);
-        for group in groups {
+        for (group, recording_only) in groups {
             let root = &group[0];
             let gop = super::shared::gop_size(&group)?;
+            let is_device = matches!(root.target, OutputTarget::Device { .. });
             let reusable = previous.iter().position(|worker| {
-                worker.id == root.id
-                    && worker.encoding_revision == root.config.encoding_revision
-                    && worker.destinations.first().is_none_or(|old| {
-                        old.config.audio_output_mode == root.config.audio_output_mode
-                    })
+                if worker.id != root.id
+                    || worker.recording_only != recording_only
+                    || worker.control.cancelled()
+                {
+                    return false;
+                }
+
+                let Some(old) = worker.destinations.first() else {
+                    return false;
+                };
+                if recording_only {
+                    return old.config.recording == root.config.recording;
+                }
+
+                let was_device = matches!(old.target, OutputTarget::Device { .. });
+                if is_device || was_device {
+                    return is_device && was_device;
+                }
+
+                worker.encoding_revision == root.config.encoding_revision
+                    && old.config.audio_output_mode == root.config.audio_output_mode
                     && gop.is_multiple_of(worker.gop.max(1))
-                    && !worker.control.cancelled()
             });
             if let Some(index) = reusable {
                 let mut worker = previous.remove(index);
-                worker.ids = group.iter().map(|destination| destination.id).collect();
-                worker.subtitles = group.iter().any(OutputDestination::writes_subtitles);
-                worker.destinations.clone_from(&group);
-                worker.send(Message::Destinations(group), 0, None);
+
+                if !recording_only {
+                    worker.ids = group.iter().map(|destination| destination.id).collect();
+                    worker.subtitles = group.iter().any(OutputDestination::writes_subtitles);
+                    if is_device {
+                        worker.video_resolutions[0] = root.composition_resolution();
+                    }
+                    worker.destinations.clone_from(&group);
+                    worker.send(Message::Destinations(group), 0, None);
+                }
+
                 workers.push(worker);
             } else {
-                let worker = DestinationWorker::start_group(group, &self.config)?;
+                let worker = DestinationWorker::start_group(group, &self.config, recording_only)?;
                 self.context
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -896,7 +978,7 @@ impl ParallelOutput {
 
             let id = worker.id;
             let channel = worker.channel;
-            let entry = failures.entry(id).or_default();
+            let entry = failures.entry((id, worker.recording_only)).or_default();
             let Some(restart_at) = entry.restart_at else {
                 // First observation of this failure.
                 if now.saturating_duration_since(worker.started) >= self.restart.stable_after {
@@ -918,7 +1000,11 @@ impl ParallelOutput {
                 continue;
             }
 
-            match DestinationWorker::start_group(worker.destinations.clone(), &self.config) {
+            match DestinationWorker::start_group(
+                worker.destinations.clone(),
+                &self.config,
+                worker.recording_only,
+            ) {
                 Ok(replacement) => {
                     self.context
                         .lock()
@@ -1130,7 +1216,7 @@ impl ParallelOutput {
         let mut workers = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
         self.reconcile(&mut workers)?;
         Self::wait_for_encoding_capacity(&workers, bytes, timestamp);
-        for worker in workers.iter() {
+        for worker in workers.iter().filter(|worker| !worker.control.cancelled()) {
             worker.send(
                 Message::Audio {
                     frame: reference_audio_frame(frame)?,
@@ -1297,6 +1383,7 @@ fn validate_program_audio(
 
 pub(super) fn destination_mux(destination: &OutputDestination) -> Result<(String, EncodedFormat)> {
     let format = match &destination.target {
+        OutputTarget::Device { .. } => anyhow::bail!("device outputs do not use a muxer"),
         OutputTarget::Stream { .. } => EncodedFormat::Stream {
             muxer: destination
                 .config
@@ -1318,6 +1405,7 @@ pub(super) fn destination_mux(destination: &OutputDestination) -> Result<(String
         },
     };
     let path = match &destination.target {
+        OutputTarget::Device { .. } => unreachable!(),
         OutputTarget::Stream { url } => url.clone(),
         OutputTarget::Hls { playlist, .. } => playlist.clone(),
     };
@@ -1345,6 +1433,76 @@ mod tests {
     }
 
     #[cfg(feature = "desktop-base")]
+    #[test]
+    fn failed_ndi_sender_does_not_stop_dedicated_recording() {
+        ffmpeg_next::init().unwrap();
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut program = OutputConfig::new(160, 90, 25, 48_000);
+        let mut destination = program.clone();
+
+        destination.recording = Some(
+            crate::RecordingConfig::new(directory.path().to_string_lossy(), 60).with_encode(
+                crate::EncodingConfig {
+                    width: program.width,
+                    height: program.height,
+                    video_codec: program.video_codec.clone(),
+                    video_options: program.video_options.clone(),
+                    audio_codec: program.audio_codec.clone(),
+                    audio_options: program.audio_options.clone(),
+                    audio_bitrate: program.audio_bitrate,
+                },
+            ),
+        );
+        program.destinations.push(OutputDestination {
+            id: 1,
+            config: destination,
+            target: OutputTarget::Device {
+                backend: DeviceBackend::Ndi,
+                // Fail before trying to load the SDK or open network sockets.
+                identifier: String::new(),
+            },
+        });
+
+        let output = ParallelOutput::start(&program, false).unwrap();
+        let mut video = frame::Video::new(Pixel::YUV420P, 160, 90);
+        let mut audio = frame::Audio::new(Sample::F32(Type::Planar), 1920, ChannelLayout::STEREO);
+
+        audio.set_rate(48_000);
+        for plane in 0..video.planes() {
+            video.data_mut(plane).fill(128);
+        }
+
+        for channel in 0..2 {
+            audio.plane_mut::<f32>(channel).fill(0.1);
+        }
+
+        for index in 0..25 {
+            video.set_pts(Some(index));
+            audio.set_pts(Some(index * 1920));
+
+            output.encode_video(&video).unwrap();
+            output.encode_audio(&audio).unwrap();
+        }
+
+        output.finish().unwrap();
+
+        assert_eq!(program.output_status.snapshot()[&1].phase, "failed");
+
+        let path = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|extension| extension == "mkv"))
+            .expect("recorded Matroska segment");
+        let mut recording = ffmpeg_next::format::input(&path).unwrap();
+
+        assert!(
+            recording
+                .packets()
+                .any(|(stream, _)| stream.parameters().medium() == ffmpeg_next::media::Type::Video)
+        );
+    }
+
     #[test]
     fn desktop_shares_encoder_pixels_while_hls_keeps_its_largest_composition() {
         use crate::{LogoConfig, graphics::logo_adapter::blend_logo};
@@ -1390,6 +1548,7 @@ mod tests {
             let control = Arc::new(PipelineControl::default());
             output.workers.lock().unwrap().push(DestinationWorker {
                 destinations: Vec::new(),
+                recording_only: false,
                 started: Instant::now(),
                 encoding_revision: String::new(),
                 gop: 50,
@@ -1474,6 +1633,7 @@ mod tests {
             let control = Arc::new(PipelineControl::default());
             output.workers.lock().unwrap().push(DestinationWorker {
                 destinations: Vec::new(),
+                recording_only: false,
                 started: Instant::now(),
                 encoding_revision: String::new(),
                 gop: 50,
@@ -1888,7 +2048,9 @@ mod tests {
             // The failure was observed; the group is still down.
             assert!(output.workers.lock().unwrap()[0].control.cancelled());
 
-            let restart_at = output.failures.lock().unwrap()[&1].restart_at.unwrap();
+            let restart_at = output.failures.lock().unwrap()[&(1, false)]
+                .restart_at
+                .unwrap();
             let deadline = restart_at + Duration::from_secs(3);
 
             assert!(restart_at >= earliest);
@@ -3112,6 +3274,7 @@ mod tests {
             let control = Arc::new(PipelineControl::default());
             let worker = DestinationWorker {
                 destinations: Vec::new(),
+                recording_only: false,
                 started: Instant::now(),
                 encoding_revision: String::new(),
                 gop: 50,
@@ -3208,6 +3371,7 @@ mod tests {
         let control = Arc::new(PipelineControl::default());
         let worker = DestinationWorker {
             destinations: Vec::new(),
+            recording_only: false,
             started: Instant::now(),
             encoding_revision: String::new(),
             gop: 50,
@@ -3242,6 +3406,7 @@ mod tests {
             let control = Arc::new(PipelineControl::default());
             DestinationWorker {
                 destinations: Vec::new(),
+                recording_only: false,
                 started: Instant::now(),
                 encoding_revision: String::new(),
                 gop: 50,
@@ -3286,6 +3451,7 @@ mod tests {
             let control = Arc::new(PipelineControl::default());
             let worker = DestinationWorker {
                 destinations: Vec::new(),
+                recording_only: false,
                 started: Instant::now(),
                 encoding_revision: String::new(),
                 gop: 50,
@@ -3347,6 +3513,7 @@ mod tests {
         );
         let blocked = DestinationWorker {
             destinations: Vec::new(),
+            recording_only: false,
             started: Instant::now(),
             encoding_revision: String::new(),
             gop: 50,
@@ -3375,6 +3542,7 @@ mod tests {
         let healthy_control = Arc::new(PipelineControl::default());
         let healthy = DestinationWorker {
             destinations: Vec::new(),
+            recording_only: false,
             started: Instant::now(),
             encoding_revision: String::new(),
             gop: 50,

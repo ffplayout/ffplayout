@@ -422,7 +422,8 @@ export default {
         streamTarget: 'Ausgabeziel',
         streamFormat: 'FFmpeg-Ausgabeformat',
         streamType: 'Stream-Typ',
-        outputModes: { hls: 'HLS', stream: 'Stream', desktop: 'Desktop', moq: 'MoQ' },
+        outputModes: { hls: 'HLS', stream: 'Stream', desktop: 'Desktop', moq: 'MoQ', device: 'NDI' },
+        ndiSourceName: 'NDI-Quellname',
         outputRetry: 'Erneut verbinden',
         outputStates: {
             waiting_input: 'Warte auf Live-Signal',

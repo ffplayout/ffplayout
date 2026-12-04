@@ -122,13 +122,13 @@ jobs:
           # Check desktop features with the Linux release allocator.
           cargo clippy --all-targets --features mimalloc -- --deny warnings
           cargo fmt --all -- --check
-          cargo build --no-default-features --features embed_frontend,mimalloc
+          cargo build --no-default-features --features embed_frontend,mimalloc,ndi-output
 
       - name: Rust build on macOS
         if: runner.os == 'macOS'
-        run: cargo build --no-default-features --features embed_frontend
+        run: cargo build --no-default-features --features embed_frontend,ndi-output
 
       - name: Rust build on Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: cargo build --no-default-features --features embed_frontend
+        run: cargo build --no-default-features --features embed_frontend,ndi-output

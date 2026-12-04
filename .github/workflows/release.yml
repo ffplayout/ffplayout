@@ -23,7 +23,7 @@ jobs:
           - os: ubuntu-26.04
             platform: x86_64-unknown-linux-gnu
             variant: server
-            features: embed_frontend,mimalloc
+            features: embed_frontend,mimalloc,ndi-output
             deb_arch: amd64
             rpm_arch: x86_64
             distribution: deb13
@@ -32,7 +32,7 @@ jobs:
           - os: ubuntu-26.04
             platform: x86_64-unknown-linux-gnu
             variant: server
-            features: embed_frontend,mimalloc
+            features: embed_frontend,mimalloc,ndi-output
             deb_arch: amd64
             distribution: ubuntu26.04
             build_image: ubuntu:26.04
@@ -40,11 +40,11 @@ jobs:
           - os: ubuntu-26.04
             platform: x86_64-unknown-linux-gnu
             variant: desktop
-            features: embed_frontend,mimalloc,desktop
+            features: embed_frontend,mimalloc,desktop,ndi-output
           - os: ubuntu-26.04-arm
             platform: aarch64-unknown-linux-gnu
             variant: server
-            features: embed_frontend,mimalloc
+            features: embed_frontend,mimalloc,ndi-output
             deb_arch: arm64
             rpm_arch: aarch64
             distribution: deb13
@@ -53,7 +53,7 @@ jobs:
           - os: ubuntu-26.04-arm
             platform: aarch64-unknown-linux-gnu
             variant: server
-            features: embed_frontend,mimalloc
+            features: embed_frontend,mimalloc,ndi-output
             deb_arch: arm64
             distribution: ubuntu26.04
             build_image: ubuntu:26.04
@@ -61,15 +61,15 @@ jobs:
           - os: ubuntu-26.04-arm
             platform: aarch64-unknown-linux-gnu
             variant: desktop
-            features: embed_frontend,mimalloc,desktop
+            features: embed_frontend,mimalloc,desktop,ndi-output
           - os: macos-15
             platform: aarch64-apple-darwin
             variant: desktop
-            features: embed_frontend,desktop
+            features: embed_frontend,desktop,ndi-output
           - os: windows-latest
             platform: x86_64-pc-windows-msvc
             variant: desktop
-            features: embed_frontend,desktop
+            features: embed_frontend,desktop,ndi-output
     runs-on: ${{ matrix.os }}
     outputs:
       artifact_count: ${{ strategy.job-total }}

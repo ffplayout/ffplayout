@@ -508,8 +508,8 @@ async fn open_playout(
                 .map_err(engine_error)
         }
         OutputMode::Desktop => open_desktop_playout(output_config, fallback_duration).await,
-        OutputMode::Moq => Err(ServiceError::Conflict(
-            "MoQ requires the parallel output path".into(),
+        OutputMode::Moq | OutputMode::Device => Err(ServiceError::Conflict(
+            "MoQ and device outputs require the parallel output path".into(),
         )),
     }
 }

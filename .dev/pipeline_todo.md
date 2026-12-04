@@ -231,26 +231,33 @@ recording encoders use stereo.
 interleaved, labelled, and selectable by a consuming player; duplicate track
 positions remain impossible at database and API level.
 
-## 7. Hardware device output foundation
+## 7. Device output foundation
 
 **Stored fields:** `config_output.device_backend`,
 `device_identifier`, `device_options`
 
-Introduce a hardware output abstraction without conflating it with the current
-window-based `desktop` output.
+Device outputs receive raw program frames, follow the program clock, and run in
+independent output workers. Desktop stays a window-based output.
 
-- [ ] Add a `device` output mode and a backend interface selected by
-  `device_backend`.
-- [ ] Keep device discovery separate from persistent configuration; store a
-  stable identifier only after a user selects a discovered device.
-- [ ] Validate backend-specific `device_options` and expose only options
-  supported by the selected device.
-- [ ] Gate device backends behind explicit Cargo features and report a clear
-  configuration error when a configured backend is unavailable in the build.
+- [x] Add a `device` output mode with backend-specific validation and an output worker.
+- [x] Gate device backends behind explicit Cargo features and report unavailable
+  backends through output status.
+- [ ] Add hardware discovery with DeckLink in point 8. Store a stable hardware
+  identifier once the user selects a device.
 
-**Acceptance criteria:** an unavailable device backend fails clearly and does
-not affect HLS, stream, or desktop outputs; device configuration round-trips
-without exposing unsupported settings.
+### 7a. NDI output backend
+
+- [x] Publish an NDI network source under a configured name using the NDI 6
+  runtime and the `ndi-output` Cargo feature, enabled by default in ffplayout.
+- [x] Send progressive UYVY video and stereo PCM with timecodes derived from
+  program PTS. The sender advertises the configured name for receiver discovery.
+- [x] Verify local reception alongside HLS with the opt-in
+  `virtual_ndi_receives_program_audio_and_video` test.
+- [ ] Qualify receiver playback on another host over a production network.
+
+See [NDI output](../docs/output.md#ndi) for the runtime and build settings.
+To check reception, run
+`virtual-ndi probe --source "Your source name" --duration 15`.
 
 ## 8. DeckLink output backend
 

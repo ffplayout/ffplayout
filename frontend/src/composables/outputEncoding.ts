@@ -27,7 +27,12 @@ export function encodingOwner(candidate: Output, outputs: Output[], destination?
     const visited = new Set<Output>()
     let current: Output | undefined = candidate
     while (current) {
-        if (current === destination || visited.has(current) || current.mode === 'desktop') {
+        if (
+            current === destination ||
+            visited.has(current) ||
+            current.mode === 'desktop' ||
+            current.mode === 'device'
+        ) {
             return undefined
         }
         visited.add(current)

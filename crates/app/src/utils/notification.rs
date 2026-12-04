@@ -20,7 +20,7 @@ static NOTIFICATION_CLIENT: LazyLock<reqwest::Client> =
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn build_notification_client(timeout: Duration) -> reqwest::Client {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     reqwest::Client::builder()
         .timeout(timeout)
         .build()
