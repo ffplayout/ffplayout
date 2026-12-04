@@ -80,6 +80,7 @@ pub fn routes() -> Router<AppState> {
                     post(retry_playout_output),
                 )
                 .route("/playout/codecs/{id}", get(get_playout_codecs))
+                .route("/playout/inputs/{id}/{backend}", get(get_capture_inputs))
                 .route("/text/fonts", get(get_font_families))
                 .route("/presets/{id}", get(get_presets))
                 .route(

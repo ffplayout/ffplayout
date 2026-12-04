@@ -1,3 +1,4 @@
+mod capture;
 mod delay;
 pub(crate) mod diagnostics;
 pub mod live;

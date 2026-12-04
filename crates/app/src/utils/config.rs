@@ -2045,6 +2045,11 @@ impl PlayoutConfig {
                         "remove the forwarding destination before removing its live input".into(),
                     );
                 }
+                if self.ingest.listeners.iter().any(|input| {
+                    input.id == listener && matches!(input.backend.as_str(), "ndi" | "decklink")
+                }) {
+                    return Err("device capture is available through program outputs only".into());
+                }
                 if output.mode != OutputMode::Stream
                     || output.stream_type == StreamType::Custom
                     || output.encoding_source_id.is_some()

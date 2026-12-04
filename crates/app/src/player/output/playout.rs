@@ -131,7 +131,13 @@ pub async fn player(manager: ChannelManager) -> Result<(), ServiceError> {
                 .listeners
                 .iter()
                 .chain(&saved.ingest.listeners)
-                .map(|input| (input.id, input.auto_takeover)),
+                .map(|input| {
+                    (
+                        input.id,
+                        input.auto_takeover
+                            && !matches!(input.backend.as_str(), "ndi" | "decklink"),
+                    )
+                }),
         );
     }
     if config.output.mode == OutputMode::Desktop {

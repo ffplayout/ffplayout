@@ -3,9 +3,36 @@ import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useIndex } from '@/stores/index'
 import { useConfig } from '@/stores/config'
+import { useAuth } from '@/stores/auth'
+import { authFetch } from '@/composables/authFetch'
 const { t } = useI18n()
 const configStore = useConfig()
 const indexStore = useIndex()
+const authStore = useAuth()
+const captureSources = ref<Record<string, [string, string][]>>({})
+const discovering = ref(false)
+
+function deviceBackend(backend: string) {
+    return backend === 'ndi' || backend === 'decklink'
+}
+
+async function discoverInputs(backend: string) {
+    const id = configStore.channels[configStore.i]?.id
+    if (id === undefined) return
+
+    discovering.value = true
+    try {
+        const sources = await authFetch<[string, string][]>(
+            `/api/playout/inputs/${id}/${backend}`,
+            { method: 'GET', headers: authStore.authHeader },
+        )
+        if (configStore.channels[configStore.i]?.id === id) captureSources.value[backend] = sources
+    } catch (error) {
+        indexStore.msgAlert('error', error instanceof Error ? error.message : String(error), 3)
+    } finally {
+        discovering.value = false
+    }
+}
 function forwardingOutputs(id: number) {
     return [configStore.playout.output, ...configStore.playout.outputs].filter(
         (output) => output.forward_listener_id === id,
@@ -49,7 +76,9 @@ function changeLiveBackend(index: number) {
     const listener = configStore.playout.ingest.listeners[index]
     if (!listener) return
 
-    listener.identifier = listener.backend === 'srt' ? 'srt://127.0.0.1:9000' : 'rtmp://127.0.0.1:1936/live/stream'
+    const device = deviceBackend(listener.backend)
+    listener.identifier = device ? '' : listener.backend === 'srt' ? 'srt://127.0.0.1:9000' : 'rtmp://127.0.0.1:1936/live/stream'
+    if (device) listener.auto_takeover = false
     listener.options = {}
     listener.demuxer_options = {}
 }
@@ -188,11 +217,11 @@ async function onSubmitPlayout() {
                             {{ output.label || t('config.outputs') + ' #' + output.id }}
                         </RouterLink>
                     </div>
-                    <label class="flex items-center gap-3 mb-3">
+                    <label v-if="!deviceBackend(listener.backend)" class="flex items-center gap-3 mb-3">
                         <input v-model="listener.auto_takeover" type="checkbox" class="toggle toggle-primary" />
                         <span>{{ t('config.ingestAutoTakeover') }}</span>
                     </label>
-                    <p class="text-sm mb-4 text-base-content/70">{{ t('config.ingestAutoTakeoverHelp') }}</p>
+                    <p v-if="!deviceBackend(listener.backend)" class="text-sm mb-4 text-base-content/70">{{ t('config.ingestAutoTakeoverHelp') }}</p>
                     <div class="grid gap-3 md:grid-cols-2">
                         <label class="fieldset">
                             <span class="fieldset-legend">{{ t('config.liveListenerName') }}</span>
@@ -207,9 +236,40 @@ async function onSubmitPlayout() {
                             >
                                 <option value="rtmp">RTMP</option>
                                 <option value="srt">SRT</option>
+                                <option v-if="configStore.outputCodecs.ndi_available || listener.backend === 'ndi'" value="ndi">NDI</option>
+                                <option v-if="configStore.outputCodecs.decklink_available || listener.backend === 'decklink'" value="decklink">DeckLink</option>
                             </select>
                         </label>
-                        <label class="fieldset">
+                        <div v-if="deviceBackend(listener.backend)" class="fieldset">
+                            <label class="fieldset-legend" :for="`capture-source-${index}`">{{ t('config.captureSource') }}</label>
+                            <div class="flex gap-2">
+                                <input
+                                    :id="`capture-source-${index}`"
+                                    v-model="listener.identifier"
+                                    :list="`capture-sources-${index}`"
+                                    :required="listener.enabled"
+                                    type="text"
+                                    class="input input-sm grow"
+                                />
+                                <datalist :id="`capture-sources-${index}`">
+                                    <option
+                                        v-for="[id, name] in captureSources[listener.backend] ?? []"
+                                        :key="id"
+                                        :value="id"
+                                        :label="name"
+                                    />
+                                </datalist>
+                                <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    :disabled="discovering"
+                                    @click="discoverInputs(listener.backend)"
+                                >
+                                    {{ t('config.captureDiscover') }}
+                                </button>
+                            </div>
+                        </div>
+                        <label v-else class="fieldset">
                             <span class="fieldset-legend">{{ t('config.liveListenerUrl') }}</span>
                             <input v-model="listener.identifier" type="text" class="input input-sm w-full" />
                         </label>
@@ -248,7 +308,7 @@ async function onSubmitPlayout() {
                                 />
                                 <span class="fieldset-label">{{ t('config.liveListenerIdleTimeoutHelp') }}</span>
                             </label>
-                            <fieldset class="fieldset mt-2">
+                            <fieldset v-if="!deviceBackend(listener.backend)" class="fieldset mt-2">
                                 <legend class="fieldset-legend">{{ t('config.liveListenerOptions') }}</legend>
                                 <p class="fieldset-label mb-2">{{ t('config.liveListenerOptionsHelp') }}</p>
                                 <div
@@ -294,7 +354,7 @@ async function onSubmitPlayout() {
                                     </button>
                                 </div>
                             </fieldset>
-                            <fieldset class="fieldset mt-2">
+                            <fieldset v-if="!deviceBackend(listener.backend)" class="fieldset mt-2">
                                 <legend class="fieldset-legend">{{ t('config.liveDemuxerOptions') }}</legend>
                                 <p class="fieldset-label mb-2">{{ t('config.liveDemuxerOptionsHelp') }}</p>
                                 <div

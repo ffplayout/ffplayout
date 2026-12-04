@@ -1,6 +1,6 @@
 [package]
 name = "ff-devices"
-description = "NDI and DeckLink output backends for ffplayout"
+description = "NDI and DeckLink input and output backends for ffplayout"
 version.workspace = true
 license.workspace = true
 authors.workspace = true

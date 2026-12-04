@@ -34,6 +34,7 @@ pub enum LiveListenerPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LiveListenerFailure {
+    Unavailable,
     AddressInUse,
     OpenFailed,
     ReadFailed,
@@ -50,6 +51,7 @@ pub struct LiveListenerHealth {
 struct Input {
     source_session: u64,
     token: String,
+    manual_only: bool,
     video_at: Option<Instant>,
     timeout: Duration,
 }
@@ -65,6 +67,11 @@ struct State {
     forwarding: Option<(i32, u64)>,
     inputs: BTreeMap<i32, Input>,
     listener_health: BTreeMap<i32, Arc<Mutex<LiveListenerHealth>>>,
+}
+
+fn automatic(state: &State, id: i32) -> bool {
+    state.automatic.get(&id).copied().unwrap_or(true)
+        && state.inputs.get(&id).is_none_or(|input| !input.manual_only)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -140,6 +147,10 @@ impl LiveIngestControl {
         if state.automatic.get(&id).copied().unwrap_or(true) == enabled {
             return;
         }
+        state.automatic.insert(id, enabled);
+        if state.inputs.get(&id).is_some_and(|input| input.manual_only) {
+            return;
+        }
         // Changing policy alone must not interrupt an already selected source.
         if !enabled
             && state.forwarding.is_none()
@@ -159,17 +170,11 @@ impl LiveIngestControl {
         {
             state.requested = None;
         }
-        state.automatic.insert(id, enabled);
     }
 
     pub fn automatic(&self, id: i32) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .automatic
-            .get(&id)
-            .copied()
-            .unwrap_or(true)
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        automatic(&state, id)
     }
 
     pub(crate) fn register_listener_health(&self, id: i32, health: Arc<Mutex<LiveListenerHealth>>) {
@@ -205,14 +210,14 @@ impl LiveIngestControl {
             .inputs
             .iter()
             .map(|(&id, input)| LiveInputStatus {
-                auto_takeover: state.automatic.get(&id).copied().unwrap_or(true),
+                auto_takeover: automatic(&state, id),
                 id,
                 session: input.token.clone(),
                 ready: input
                     .video_at
                     .is_some_and(|at| at.elapsed() < input.timeout),
                 selected: state.requested == Some((id, input.source_session))
-                    || (state.automatic.get(&id).copied().unwrap_or(true)
+                    || (automatic(&state, id)
                         && state.forwarding == Some((id, input.source_session))),
             })
             .collect()
@@ -222,7 +227,7 @@ impl LiveIngestControl {
     /// to the caller. A reconnect cannot accidentally accept an old command.
     pub fn select(&self, id: i32, session: &str, active: bool) -> Result<(), &'static str> {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.automatic.get(&id).copied().unwrap_or(true) {
+        if automatic(&state, id) {
             return Err("manual live selection requires automatic takeover to be disabled");
         }
         let input = state.inputs.get(&id).ok_or("live input is not connected")?;
@@ -260,7 +265,13 @@ impl LiveIngestControl {
             .revision
     }
 
-    pub(crate) fn started(&self, id: i32, source_session: u64, timeout: Duration) {
+    pub(crate) fn started(
+        &self,
+        id: i32,
+        source_session: u64,
+        timeout: Duration,
+        manual_only: bool,
+    ) {
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -272,6 +283,7 @@ impl LiveIngestControl {
             Input {
                 source_session,
                 token,
+                manual_only,
                 video_at: None,
                 timeout,
             },
@@ -314,7 +326,7 @@ impl LiveIngestControl {
         let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
 
         (state.requested == Some((id, source_session))
-            || (state.automatic.get(&id).copied().unwrap_or(true) && state.requested.is_none()))
+            || (automatic(&state, id) && state.requested.is_none()))
         .then_some(state.revision)
     }
 
@@ -371,7 +383,7 @@ mod tests {
     }
 
     fn ready(control: &LiveIngestControl, id: i32, session: u64) -> String {
-        control.started(id, session, Duration::from_secs(5));
+        control.started(id, session, Duration::from_secs(5), false);
         assert!(
             !control
                 .snapshot()
@@ -388,6 +400,31 @@ mod tests {
             .find(|input| input.id == id)
             .unwrap()
             .session
+    }
+
+    #[test]
+    fn device_reconnect_requires_a_new_manual_takeover() {
+        let control = LiveIngestControl::default();
+        let timeout = Duration::from_secs(5);
+        control.started(1, 10, timeout, true);
+        control.video(1, 10, timeout);
+        let first = control.snapshot().remove(0);
+        assert!(first.ready && !first.auto_takeover);
+        control.set_automatic(1, true);
+        assert!(!control.allows(1, 10));
+        control.select(1, &first.session, true).unwrap();
+        assert!(control.allows(1, 10));
+        control.ended(1, 10);
+        control.started(1, 11, timeout, true);
+        control.video(1, 11, timeout);
+        let second = control.snapshot().remove(0);
+        assert!(second.ready && !second.selected);
+        assert!(!control.allows(1, 11));
+        assert!(control.select(1, &first.session, true).is_err());
+        control.select(1, &second.session, true).unwrap();
+        assert!(control.allows(1, 11));
+        control.select(1, &second.session, false).unwrap();
+        assert!(!control.allows(1, 11));
     }
 
     #[test]

@@ -1060,23 +1060,11 @@ fn receive_video_frames<O: FrameOutput>(
             continue;
         }
 
-        let scaled = benchmark::measure(Stage::Scale, || video.scale_frame(&raw, cfg))?;
-        let pristine = if video.needs_padding() {
-            let mut padded = black_video_frame(video.output_width, video.output_height);
-            benchmark::measure(Stage::Scale, || {
-                copy_video_frame(
-                    &scaled,
-                    &mut padded,
-                    video.x_offset,
-                    video.y_offset,
-                    video.scaled_width,
-                    video.scaled_height,
-                );
-            });
-            padded
-        } else {
-            scaled
-        };
+        let pristine = benchmark::measure(Stage::Scale, || {
+            video
+                .scale_frame(&raw, cfg)
+                .map(|scaled| video.scale.letterbox(scaled))
+        })?;
         // Only the first decoded frame can become the single-frame repeat
         // source. Keep its pristine buffer referenced; copy-on-write below
         // allocates another buffer only if compositing changes its pixels.
@@ -1422,7 +1410,7 @@ fn retain_audio_tail(
     Ok(limit_audio_samples(frame, start_pts, limit_pts))
 }
 
-fn resample_audio_frame(
+pub(crate) fn resample_audio_frame(
     resampler: &mut resampling::Context,
     input: &frame::Audio,
 ) -> Result<frame::Audio> {
@@ -1677,12 +1665,7 @@ struct VideoDecoder {
     recovery: DecodeRecovery,
     file_start_pts: Option<i64>,
     scaler: Option<scaling::Context>,
-    output_width: u32,
-    output_height: u32,
-    scaled_width: u32,
-    scaled_height: u32,
-    x_offset: u32,
-    y_offset: u32,
+    scale: VideoScale,
     text: AsyncTextOverlay,
     runtime_text: RuntimeTextOverlay,
     frame_rate_converter: FrameRateConverter,
@@ -1763,12 +1746,7 @@ impl VideoDecoder {
                 .filter(|_| timestamps_reliable)
                 .map(|pts| pts.rescale(rescale::TIME_BASE, input_time_base)),
             scaler: None,
-            output_width: cfg.width,
-            output_height: cfg.height,
-            scaled_width: cfg.width,
-            scaled_height: cfg.height,
-            x_offset: 0,
-            y_offset: 0,
+            scale: VideoScale::new(cfg.width, cfg.height, cfg)?,
             text: prepare_static_text(cfg, label, start_pts, end_pts)?,
             runtime_text,
             frame_rate_converter: FrameRateConverter::new(
@@ -1822,12 +1800,7 @@ impl VideoDecoder {
                 scaling::flag::Flags::BILINEAR,
             )?;
             self.scaler = Some(scaler);
-            self.output_width = scale.output_width;
-            self.output_height = scale.output_height;
-            self.scaled_width = scale.scaled_width;
-            self.scaled_height = scale.scaled_height;
-            self.x_offset = scale.x_offset;
-            self.y_offset = scale.y_offset;
+            self.scale = scale;
         }
         let mut scaled = frame::Video::empty();
         self.scaler
@@ -1836,13 +1809,6 @@ impl VideoDecoder {
             .run(raw, &mut scaled)?;
 
         Ok(scaled)
-    }
-
-    fn needs_padding(&self) -> bool {
-        self.scaled_width != self.output_width
-            || self.scaled_height != self.output_height
-            || self.x_offset != 0
-            || self.y_offset != 0
     }
 
     fn normalize_live_timestamp(
@@ -1872,17 +1838,17 @@ impl VideoDecoder {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct VideoScale {
+pub(crate) struct VideoScale {
     output_width: u32,
     output_height: u32,
-    scaled_width: u32,
-    scaled_height: u32,
+    pub(crate) scaled_width: u32,
+    pub(crate) scaled_height: u32,
     x_offset: u32,
     y_offset: u32,
 }
 
 impl VideoScale {
-    fn new(input_width: u32, input_height: u32, cfg: &OutputConfig) -> Result<Self> {
+    pub(crate) fn new(input_width: u32, input_height: u32, cfg: &OutputConfig) -> Result<Self> {
         let (scaled_width, scaled_height) =
             fit_dimensions(cfg.width, cfg.height, input_width, input_height)?;
         let x_offset = even((cfg.width.saturating_sub(scaled_width)) / 2);
@@ -1896,6 +1862,29 @@ impl VideoScale {
             x_offset,
             y_offset,
         })
+    }
+
+    fn needs_padding(self) -> bool {
+        (self.scaled_width, self.scaled_height) != (self.output_width, self.output_height)
+    }
+
+    pub(crate) fn letterbox(self, scaled: frame::Video) -> frame::Video {
+        if !self.needs_padding() {
+            return scaled;
+        }
+
+        let mut padded = black_video_frame(self.output_width, self.output_height);
+
+        copy_video_frame(
+            &scaled,
+            &mut padded,
+            self.x_offset,
+            self.y_offset,
+            self.scaled_width,
+            self.scaled_height,
+        );
+
+        padded
     }
 }
 
@@ -2378,7 +2367,7 @@ impl AudioDecoder {
     }
 }
 
-fn program_audio_resampler(
+pub(crate) fn program_audio_resampler(
     input_format: Sample,
     input_layout: ChannelLayout,
     input_rate: u32,
@@ -3635,10 +3624,14 @@ mod tests {
                 (320, scaled_height, Pixel::YUV420P)
             );
             assert_eq!(
-                (video.output_width, video.output_height, video.y_offset),
+                (
+                    video.scale.output_width,
+                    video.scale.output_height,
+                    video.scale.y_offset
+                ),
                 (320, 240, y_offset)
             );
-            assert_eq!(video.needs_padding(), y_offset != 0);
+            assert_eq!(video.scale.needs_padding(), y_offset != 0);
         }
     }
 
@@ -3665,7 +3658,7 @@ mod tests {
         let raw = frame::Video::new(Pixel::YUV420P, 640, 360);
         let scaled = video.scale_frame(&raw, &cfg).unwrap();
         assert_eq!((scaled.width(), scaled.height()), (320, 180));
-        assert_eq!(video.y_offset, 30);
+        assert_eq!(video.scale.y_offset, 30);
         assert!(video.scale_frame(&frame::Video::empty(), &cfg).is_err());
         assert!(video.scale_frame(&raw, &cfg).is_ok());
         drop(video);

@@ -1,3 +1,5 @@
+pub(crate) mod capture;
+
 use std::{
     array,
     ffi::{CStr, CString, c_char, c_void},

@@ -404,13 +404,12 @@ impl ChannelManager {
             }
         }
         let ingest = self.playback_control.lock().await.live_ingest();
-        ingest.configure_automatic(
-            new_config
-                .ingest
-                .listeners
-                .iter()
-                .map(|input| (input.id, input.auto_takeover)),
-        );
+        ingest.configure_automatic(new_config.ingest.listeners.iter().map(|input| {
+            (
+                input.id,
+                input.auto_takeover && !matches!(input.backend.as_str(), "ndi" | "decklink"),
+            )
+        }));
         ingest.update_listeners(self.live_listener_configs(&new_config)?);
         if running.is_some() && config.logging.ingest_level != new_config.logging.ingest_level {
             ff_engine::set_ingest_log_level(
@@ -444,17 +443,15 @@ impl ChannelManager {
             .ingest
             .listeners
             .iter()
-            .filter(|input| input.enabled && matches!(input.backend.as_str(), "rtmp" | "srt"))
+            .filter(|input| input.enabled)
             .map(|input| {
                 Ok(LiveListenerConfig {
                     id: input.id,
                     priority: input.priority,
                     idle_timeout: self.live_idle_timeout(input.id, input.idle_timeout_ms)?,
-                    backend: if input.backend == "srt" {
-                        LiveInputBackend::Srt
-                    } else {
-                        LiveInputBackend::Rtmp
-                    },
+                    backend: LiveInputBackend::from_name(&input.backend).ok_or_else(|| {
+                        ServiceError::BadRequest("invalid live input backend".into())
+                    })?,
                     url: input.identifier.clone(),
                     options: input.options.clone(),
                     demuxer_options: input.demuxer_options.clone(),

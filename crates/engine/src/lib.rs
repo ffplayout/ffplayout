@@ -44,6 +44,7 @@ pub use control_live::{
     LiveIngestControl, LiveInputStatus, LiveListenerFailure, LiveListenerHealth, LiveListenerPhase,
 };
 pub use control_playback::{LiveSession, NavigationBlocked, PlaybackControl, PlaylistNavigation};
+pub use ff_devices::capture::discover as discover_capture_devices;
 pub use ff_devices::{DeckLinkDevice, decklink_devices, decklink_supports_rate};
 pub use ff_hls::SHARED_AUDIO_NAME as HLS_SHARED_AUDIO_NAME;
 pub use ff_hls::SURROUND_AUDIO_NAME as HLS_SURROUND_AUDIO_NAME;
@@ -424,9 +425,9 @@ impl AsyncPlayout {
         validate_playout_rates(&config)?;
 
         for input in &inputs {
-            if !live_protocol_available(input.backend) {
+            if input.backend.device().is_none() && !live_protocol_available(input.backend) {
                 return Err(anyhow!(
-                    "FFmpeg input protocol {:?} is unavailable in this build",
+                    "{} live input is unavailable in this build",
                     input.backend
                 ));
             }
@@ -1124,6 +1125,65 @@ mod tests {
     use super::{
         ClipResult, PlaybackControl, PlaybackRestart, PlaybackSkipped, classify_fallback_error,
     };
+
+    #[cfg(all(feature = "tokio", not(feature = "ndi-output")))]
+    #[test]
+    fn unavailable_device_does_not_prevent_async_listener_start() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+
+        use super::{
+            AsyncPlayout, LiveInputBackend, LiveListenerConfig, LiveListenerFailure,
+            LiveListenerPhase, OutputConfig,
+        };
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+
+        runtime.block_on(async {
+            let config = OutputConfig::new(64, 64, 25, 48_000);
+            let playout = AsyncPlayout::open_parallel(config.clone(), 1.0)
+                .await
+                .unwrap();
+            let control = playout.playback_control().live_ingest();
+            let listener = LiveListenerConfig {
+                id: 1,
+                priority: 0,
+                idle_timeout: Default::default(),
+                backend: LiveInputBackend::Ndi,
+                url: "unavailable".into(),
+                options: Default::default(),
+                demuxer_options: Default::default(),
+            };
+
+            playout
+                .start_live_listeners(vec![listener], config)
+                .await
+                .unwrap();
+
+            let deadline = Instant::now() + Duration::from_secs(2);
+
+            loop {
+                let health = control.listener_health()[&1];
+
+                if health.phase == LiveListenerPhase::Stopped {
+                    assert_eq!(health.last_error, Some(LiveListenerFailure::Unavailable));
+                    break;
+                }
+
+                assert!(
+                    Instant::now() < deadline,
+                    "NDI listener did not report its status"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+
+            playout.finish().await.unwrap();
+        });
+    }
 
     #[cfg(feature = "tokio")]
     #[test]

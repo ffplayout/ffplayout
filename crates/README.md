@@ -9,7 +9,7 @@ the repository root.
 | [app](app/README.md) | `ffplayout` | Application, API, database, playlists and channel lifecycle |
 | [engine](engine/README.md) | `ff-engine` | Media input, real-time playback, encoding and output |
 | [audio](audio/README.md) | `ff-audio` | PCM processing without FFmpeg dependencies |
-| [devices](devices/README.md) | `ff-devices` | NDI and DeckLink SDI output backends |
+| [devices](devices/README.md) | `ff-devices` | NDI and DeckLink SDI input and output backends |
 | [graphics](graphics/README.md) | `ff-graphics` | Graphics scenes, text rendering and compositing |
 | [hls](hls/README.md) | `ff-hls` | Native HLS packaging without FFmpeg dependencies |
 

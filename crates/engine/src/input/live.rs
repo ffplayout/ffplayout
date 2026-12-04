@@ -250,6 +250,28 @@ pub struct LiveReceiver {
 pub enum LiveInputBackend {
     Rtmp,
     Srt,
+    Ndi,
+    DeckLink,
+}
+
+impl LiveInputBackend {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "rtmp" => Some(Self::Rtmp),
+            "srt" => Some(Self::Srt),
+            "ndi" => Some(Self::Ndi),
+            "decklink" => Some(Self::DeckLink),
+            _ => None,
+        }
+    }
+
+    pub const fn device(self) -> Option<ff_devices::DeviceBackend> {
+        match self {
+            Self::Ndi => Some(ff_devices::DeviceBackend::Ndi),
+            Self::DeckLink => Some(ff_devices::DeviceBackend::DeckLink),
+            Self::Rtmp | Self::Srt => None,
+        }
+    }
 }
 
 impl fmt::Display for LiveInputBackend {
@@ -257,14 +279,21 @@ impl fmt::Display for LiveInputBackend {
         formatter.write_str(match self {
             Self::Rtmp => "RTMP",
             Self::Srt => "SRT",
+            Self::Ndi => "NDI",
+            Self::DeckLink => "DeckLink",
         })
     }
 }
 
 pub fn live_protocol_available(backend: LiveInputBackend) -> bool {
+    if let Some(device) = backend.device() {
+        return device.is_available();
+    }
+
     let name = match backend {
         LiveInputBackend::Rtmp => b"rtmp".as_slice(),
         LiveInputBackend::Srt => b"srt".as_slice(),
+        _ => unreachable!(),
     };
     let mut cursor = ptr::null_mut();
 
@@ -541,6 +570,10 @@ pub(super) fn relay_live_listeners(
                             listener_id,
                             session_id,
                             listener.receiver.idle_timeout.duration(),
+                            listener
+                                .config
+                                .as_ref()
+                                .is_some_and(|input| input.backend.device().is_some()),
                         );
                         listener.session = Some((session_id, has_audio, listener_id));
                         listener.clear_pending_audio();
@@ -1008,6 +1041,11 @@ fn run_live_listener(
     benchmark: Arc<Mutex<Option<BenchHandle>>>,
     health: &Mutex<LiveListenerHealth>,
 ) {
+    if let Some(device) = input.backend.device() {
+        super::capture::run(device, input, &cfg, &tx, &listener_abort, health);
+        return;
+    }
+
     let LiveListenerConfig {
         id,
         backend,
@@ -1398,6 +1436,7 @@ pub(super) fn open_live_listener(
     let scheme = match backend {
         LiveInputBackend::Rtmp => "rtmp",
         LiveInputBackend::Srt => "srt",
+        _ => anyhow::bail!("expected a network live listener"),
     };
     anyhow::ensure!(
         url.split_once("://")
@@ -1434,6 +1473,7 @@ pub(super) fn open_live_listener(
         LiveInputBackend::Srt => {
             options.set("mode", "listener");
         }
+        _ => unreachable!(),
     }
 
     let input = crate::utils::helper::open_configured_input(

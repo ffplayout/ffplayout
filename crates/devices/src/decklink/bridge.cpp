@@ -428,3 +428,200 @@ extern "C" uint64_t ff_decklink_completed(void* handle)
 {
     return static_cast<Playback*>(handle)->callback->completed.load();
 }
+
+namespace {
+using CaptureFrame = void (*)(void*, int, int64_t, const void*, int, int);
+
+class InputCallback final : public IDeckLinkInputCallback {
+public:
+    InputCallback(void* context, CaptureFrame frame) : context(context), frame(frame) {}
+
+    HRESULT DECKLINK_CALL QueryInterface(REFIID iid, void** out) override
+    {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+#ifdef __APPLE__
+        const auto unknown = CFUUIDGetUUIDBytes(IUnknownUUID);
+#elif defined(_WIN32)
+        const auto unknown = __uuidof(IUnknown);
+#else
+        const auto unknown = IID_IUnknown;
+#endif
+        if (std::memcmp(&iid, &unknown, sizeof(iid)) != 0 &&
+            std::memcmp(&iid, &IID_IDeckLinkInputCallback, sizeof(iid)) != 0)
+            return E_NOINTERFACE;
+        *out = static_cast<IDeckLinkInputCallback*>(this);
+        AddRef();
+        return S_OK;
+    }
+
+    ULONG DECKLINK_CALL AddRef() override { return ++refs; }
+    ULONG DECKLINK_CALL Release() override
+    {
+        const auto count = --refs;
+        if (!count) delete this;
+        return count;
+    }
+
+    HRESULT DECKLINK_CALL VideoInputFormatChanged(BMDVideoInputFormatChangedEvents,
+                                          IDeckLinkDisplayMode*, BMDDetectedVideoInputFormatFlags) override
+    {
+        return S_OK;
+    }
+
+    HRESULT DECKLINK_CALL VideoInputFrameArrived(IDeckLinkVideoInputFrame* video,
+                                         IDeckLinkAudioInputPacket* audio) override
+    {
+        const std::lock_guard<std::mutex> lock(callback_mutex);
+        if (!context) return S_OK;
+        if (video && (video->GetFlags() & bmdFrameHasNoInputSource)) return S_OK;
+        if (video && video->GetWidth() == width && video->GetHeight() == height &&
+            video->GetPixelFormat() == bmdFormat8BitYUV) {
+            const auto buffer = query<IDeckLinkVideoBuffer>(*video, IID_IDeckLinkVideoBuffer);
+            if (buffer && buffer->StartAccess(bmdBufferAccessRead) == S_OK) {
+                BMDTimeValue pts = 0, duration = 0;
+                void* data = nullptr;
+                const auto row = video->GetRowBytes();
+                uint64_t size = 0;
+                if (row >= stride && row <= stride * 2 &&
+                    buffer->GetSize(&size) == S_OK && size >= static_cast<uint64_t>(row) * height &&
+                    video->GetStreamTime(&pts, &duration, 1000000) == S_OK &&
+                    buffer->GetBytes(&data) == S_OK && data)
+                    frame(context, 0, pts, data, static_cast<int>(row), height);
+                buffer->EndAccess(bmdBufferAccessRead);
+            }
+        }
+        if (audio) {
+            BMDTimeValue pts = 0;
+            void* data = nullptr;
+            const auto samples = audio->GetSampleFrameCount();
+            if (samples > 0 && samples <= sample_rate &&
+                audio->GetPacketTime(&pts, 1000000) == S_OK &&
+                audio->GetBytes(&data) == S_OK && data)
+                frame(context, 1, pts, data, static_cast<int>(samples), 0);
+        }
+        return S_OK;
+    }
+
+    void detach()
+    {
+        const std::lock_guard<std::mutex> lock(callback_mutex);
+        context = nullptr;
+    }
+
+private:
+    std::mutex callback_mutex;
+    void* context;
+    CaptureFrame frame;
+    std::atomic<ULONG> refs{1};
+};
+
+std::set<std::string> input_leases;
+
+struct Capture {
+    Runtime runtime;
+    Com<InputCallback> callback;
+    Com<IDeckLinkInput> input;
+    std::string lease;
+    bool video = false;
+    bool audio = false;
+    bool started = false;
+
+    ~Capture()
+    {
+        if (callback) callback->detach();
+        if (input) {
+            if (started) input->StopStreams();
+            input->SetCallback(nullptr);
+            if (audio) input->DisableAudioInput();
+            if (video) input->DisableVideoInput();
+            input.reset();
+        }
+        if (!lease.empty()) {
+            const std::lock_guard<std::mutex> lock(lease_mutex);
+            input_leases.erase(lease);
+        }
+    }
+};
+}
+
+extern "C" const char* ff_decklink_capture_open(const char* path, const char* identifier,
+    uint32_t mode_id, void* context, CaptureFrame frame, void** handle)
+try {
+    auto capture = std::make_unique<Capture>();
+    if (const auto* error = capture->runtime.open(path)) return error;
+    auto devices = capture->runtime.iterator();
+    if (!devices) return "DeckLink device iterator unavailable; check the Desktop Video driver";
+    IDeckLink* raw = nullptr;
+    Com<IDeckLink> selected;
+    std::string id;
+    while (devices->Next(&raw) == S_OK && raw) {
+        Com<IDeckLink> device(raw);
+        const auto name = display_name(*device);
+        const auto candidate = device_id(*device, name);
+        if (candidate != identifier && name != identifier) continue;
+        if (selected) return "device selection is ambiguous; use its hardware ID";
+        id = candidate;
+        selected = std::move(device);
+    }
+    if (!selected) return "device not found";
+    {
+        const std::lock_guard<std::mutex> lock(lease_mutex);
+        if (!input_leases.insert(id).second) return "device input is already in use";
+        capture->lease = std::move(id);
+    }
+    capture->input = query<IDeckLinkInput>(*selected, IID_IDeckLinkInput);
+    if (!capture->input) return "device does not support capture";
+    const auto config = query<IDeckLinkConfiguration>(*selected, IID_IDeckLinkConfiguration);
+    if (!config) return "device input configuration is unavailable";
+    int64_t connection = 0;
+    if ((config->GetInt(bmdDeckLinkConfigVideoInputConnection, &connection) != S_OK ||
+         connection != bmdVideoConnectionSDI) &&
+        config->SetInt(bmdDeckLinkConfigVideoInputConnection, bmdVideoConnectionSDI) != S_OK)
+        return "selecting SDI input";
+    if ((config->GetInt(bmdDeckLinkConfigAudioInputConnection, &connection) != S_OK ||
+         connection != bmdAudioConnectionEmbedded) &&
+        config->SetInt(bmdDeckLinkConfigAudioInputConnection, bmdAudioConnectionEmbedded) != S_OK)
+        return "selecting embedded SDI audio";
+    auto& input = capture->input;
+    const auto mode = static_cast<BMDDisplayMode>(mode_id);
+    if (input->EnableVideoInput(mode, bmdFormat8BitYUV, bmdVideoInputFlagDefault) != S_OK)
+        return "enabling progressive 1080 SDI capture at the program frame rate";
+    capture->video = true;
+    if (input->EnableAudioInput(bmdAudioSampleRate48kHz, bmdAudioSampleType16bitInteger, 2) != S_OK)
+        return "enabling 48 kHz stereo SDI capture";
+    capture->audio = true;
+    capture->callback.reset(new InputCallback(context, frame));
+    if (input->SetCallback(capture->callback.get()) != S_OK) return "setting capture callback";
+    if (input->StartStreams() != S_OK) return "starting capture streams";
+    capture->started = true;
+    *handle = capture.release();
+    return nullptr;
+} catch (...) {
+    return "opening DeckLink input";
+}
+
+extern "C" void ff_decklink_capture_close(void* handle)
+{
+    delete static_cast<Capture*>(handle);
+}
+
+extern "C" const char* ff_decklink_capture_devices(const char* path, void* context,
+    void (*device)(void*, const char*, const char*))
+try {
+    Runtime runtime;
+    if (const auto* error = runtime.open(path)) return error;
+    auto devices = runtime.iterator();
+    if (!devices) return "DeckLink device iterator unavailable; check the Desktop Video driver";
+    IDeckLink* raw = nullptr;
+    while (devices->Next(&raw) == S_OK && raw) {
+        const Com<IDeckLink> card(raw);
+        if (!query<IDeckLinkInput>(*card, IID_IDeckLinkInput)) continue;
+        const auto name = display_name(*card);
+        const auto id = device_id(*card, name);
+        if (!id.empty()) device(context, id.c_str(), name.c_str());
+    }
+    return nullptr;
+} catch (...) {
+    return "enumerating DeckLink capture devices";
+}

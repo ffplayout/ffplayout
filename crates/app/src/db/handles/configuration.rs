@@ -31,7 +31,7 @@ pub async fn select_live_inputs(
 ) -> Result<Vec<LiveInput>, ProcessError> {
     let records = sqlx::query_as::<_, LiveInputRecord>(
         "SELECT id, priority, enabled, name, backend, identifier, options, demuxer_options, idle_timeout_ms, auto_takeover FROM config_live_input
-         WHERE config_id = $1 AND backend IN ('rtmp', 'srt') AND takeover_mode = 'connection'
+         WHERE config_id = $1 AND ((backend IN ('rtmp', 'srt') AND takeover_mode = 'connection') OR (backend IN ('ndi', 'decklink') AND takeover_mode = 'manual'))
          ORDER BY priority DESC, id",
     )
     .bind(config_id)
@@ -42,7 +42,8 @@ pub async fn select_live_inputs(
         .into_iter()
         .map(|record| {
             Ok(LiveInput {
-                auto_takeover: record.auto_takeover,
+                auto_takeover: record.auto_takeover
+                    && !matches!(record.backend.as_str(), "ndi" | "decklink"),
                 id: record.id,
                 idle_timeout_ms: record.idle_timeout_ms,
                 priority: record.priority,
@@ -288,7 +289,7 @@ pub async fn update_configuration_on(
         let listeners = &config.ingest.listeners;
         let existing: Vec<i32> = sqlx::query_scalar(
             "SELECT id FROM config_live_input WHERE config_id = $1
-             AND backend IN ('rtmp', 'srt') AND takeover_mode = 'connection'",
+             AND ((backend IN ('rtmp', 'srt') AND takeover_mode = 'connection') OR (backend IN ('ndi', 'decklink') AND takeover_mode = 'manual'))",
         )
         .bind(id)
         .fetch_all(&mut *connection)
@@ -296,12 +297,14 @@ pub async fn update_configuration_on(
         let mut retained = Vec::new();
 
         for listener in listeners {
+            let device = matches!(listener.backend.as_str(), "ndi" | "decklink");
+            let mode = if device { "manual" } else { "connection" };
             let listener_id = if listener.id > 0 {
                 let result = sqlx::query(
                     "UPDATE config_live_input SET priority = $3, enabled = $4, name = $5,
-                     backend = $6, identifier = $7, options = $8, demuxer_options = $9, idle_timeout_ms = $10, auto_takeover = $11
+                     backend = $6, identifier = $7, options = $8, demuxer_options = $9, idle_timeout_ms = $10, auto_takeover = $11, takeover_mode = $12
                      WHERE id = $1 AND config_id = $2
-                     AND backend IN ('rtmp', 'srt') AND takeover_mode = 'connection'",
+                     AND ((backend IN ('rtmp', 'srt') AND takeover_mode = 'connection') OR (backend IN ('ndi', 'decklink') AND takeover_mode = 'manual'))",
                 )
                 .bind(listener.id)
                 .bind(id)
@@ -313,7 +316,8 @@ pub async fn update_configuration_on(
                 .bind(serde_json::to_string(&listener.options)?)
                 .bind(serde_json::to_string(&listener.demuxer_options)?)
                 .bind(i64::from(listener.idle_timeout_ms))
-                .bind(listener.auto_takeover)
+                .bind(listener.auto_takeover && !device)
+                .bind(mode)
                 .execute(&mut *connection)
                 .await?;
 
@@ -325,7 +329,7 @@ pub async fn update_configuration_on(
                 sqlx::query_scalar(
                     "INSERT INTO config_live_input
                      (config_id, priority, enabled, name, backend, identifier, options, demuxer_options, idle_timeout_ms, auto_takeover, takeover_mode)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'connection') RETURNING id",
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
                 )
                 .bind(id)
                 .bind(listener.priority)
@@ -336,7 +340,8 @@ pub async fn update_configuration_on(
                 .bind(serde_json::to_string(&listener.options)?)
                 .bind(serde_json::to_string(&listener.demuxer_options)?)
                 .bind(i64::from(listener.idle_timeout_ms))
-                .bind(listener.auto_takeover)
+                .bind(listener.auto_takeover && !device)
+                .bind(mode)
                 .fetch_one(&mut *connection)
                 .await?
             };
@@ -1240,7 +1245,9 @@ mod tests {
 
         let mut restored = PlayoutConfig::new(&pool, 1, None).await.unwrap();
         let listeners = &restored.ingest.listeners;
-        assert_eq!(listeners.len(), 2);
+        assert_eq!(listeners.len(), 3);
+        assert_eq!(listeners[2].backend, "ndi");
+        assert!(!listeners[2].auto_takeover);
         assert_eq!(listeners[0].backend, "srt");
         assert!(listeners[0].auto_takeover);
         assert!(!listeners[1].auto_takeover);
@@ -1266,7 +1273,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(ndi_count, 1);
+        assert_eq!(ndi_count, 0);
     }
 
     #[tokio::test]

@@ -12,6 +12,7 @@ use grafton_ndi::{
     SenderOptions, Timecode,
 };
 
+pub(crate) mod capture;
 mod name;
 
 use crate::{ProgramFormat, entirely_stereo};

@@ -1,4 +1,5 @@
 use std::ops::Range;
+pub mod capture;
 
 use anyhow::Result;
 use ffmpeg_next::{ChannelLayout, Rational, frame};

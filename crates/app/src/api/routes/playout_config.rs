@@ -604,7 +604,7 @@ pub async fn update_playout_config(
         .map_err(ServiceError::BadRequest)?;
     let mut listener_ports = HashSet::new();
     {
-        let listeners = &data.ingest.listeners;
+        let listeners = &mut data.ingest.listeners;
 
         if listeners.len() > 8 {
             return Err(ServiceError::BadRequest(
@@ -626,9 +626,9 @@ pub async fn update_playout_config(
                 ));
             }
 
-            if !matches!(listener.backend.as_str(), "rtmp" | "srt")
-                || !(0..=100).contains(&listener.priority)
-            {
+            let backend = ff_engine::LiveInputBackend::from_name(&listener.backend)
+                .ok_or_else(|| ServiceError::BadRequest("invalid live input backend".into()))?;
+            if !(0..=100).contains(&listener.priority) {
                 return Err(ServiceError::BadRequest(
                     "invalid live listener backend or priority (expected 0–100)".to_string(),
                 ));
@@ -646,6 +646,25 @@ pub async fn update_playout_config(
                     "live listener name or URL is too long".to_string(),
                 ));
             }
+            if let Some(device) = backend.device() {
+                listener.auto_takeover = false;
+                if !listener.options.is_empty() || !listener.demuxer_options.is_empty() {
+                    return Err(ServiceError::BadRequest(
+                        "device capture does not use protocol or demuxer options".into(),
+                    ));
+                }
+                if listener.enabled
+                    && (!device.is_available()
+                        || listener.identifier.trim().is_empty()
+                        || listener.identifier.contains('\0'))
+                {
+                    return Err(ServiceError::BadRequest(format!(
+                        "{backend} capture requires an available backend and a source name or device ID"
+                    )));
+                }
+                continue;
+            }
+
             ff_engine::validate_input_protocol_options(&listener.backend, &listener.options)
                 .map_err(ServiceError::BadRequest)?;
             ff_engine::validate_live_demuxer_options(&listener.backend, &listener.demuxer_options)
@@ -663,12 +682,6 @@ pub async fn update_playout_config(
             if !listener.enabled {
                 continue;
             }
-
-            let backend = if listener.backend == "srt" {
-                ff_engine::LiveInputBackend::Srt
-            } else {
-                ff_engine::LiveInputBackend::Rtmp
-            };
 
             if !ff_engine::live_protocol_available(backend) {
                 return Err(ServiceError::BadRequest(format!(
@@ -1171,6 +1184,24 @@ pub async fn retry_playout_output(
     }
 
     Ok(Json(true))
+}
+
+pub async fn get_capture_inputs(
+    AxumPath((id, backend)): AxumPath<(i32, String)>,
+    user: AuthUser,
+    details: AuthDetails<Role>,
+) -> Result<Json<Vec<(String, String)>>, ServiceError> {
+    ensure_any_authority(&details, &[&Role::GlobalAdmin, &Role::ChannelAdmin])?;
+    user.ensure_channel_or_admin(id)?;
+    let device = ff_engine::LiveInputBackend::from_name(&backend)
+        .and_then(ff_engine::LiveInputBackend::device)
+        .ok_or_else(|| ServiceError::BadRequest("invalid capture backend".into()))?;
+    let sources = tokio::task::spawn_blocking(move || ff_engine::discover_capture_devices(device))
+        .await
+        .map_err(|error| ServiceError::Conflict(error.to_string()))?
+        .map_err(|error| ServiceError::Conflict(error.to_string()))?;
+
+    Ok(Json(sources))
 }
 
 pub async fn get_playout_codecs(

@@ -511,7 +511,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             >
                 <option :value="null">{{ t('config.outputProgramMedia') }}</option>
                 <option
-                    v-for="listener in configStore.playout.ingest.listeners.filter((item) => item.id > 0)"
+                    v-for="listener in configStore.playout.ingest.listeners.filter((item) => item.id > 0 && (item.backend === 'rtmp' || item.backend === 'srt'))"
                     :key="listener.id"
                     :value="listener.id"
                 >

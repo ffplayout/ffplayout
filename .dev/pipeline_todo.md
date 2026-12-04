@@ -82,29 +82,23 @@ or selects a still-ready listener.
 
 **Stored table:** `config_live_input`; **depends on:** package 2.
 
-Prepare the shared takeover contract for persistent discoverable sources before
-implementing the NDI and DeckLink backends in packages 9 and 10. A reachable
-device or present signal alone must not automatically interrupt the playlist.
+NDI and DeckLink share the manual takeover controls for persistent sources. An
+available signal puts the source on standby. The operator takes it on air from
+the Player.
 
-- [ ] Define `ndi` and `decklink` identifiers as a discovered NDI source name
-  or stable hardware-device name, not a network listen URL.
-- [ ] Add backend capability reporting and discovery; reject a configured
-  backend that is unavailable in the current build.
-- [ ] Validate backend-specific `options` and keep device settings separate
-  from protocol and demuxer option dictionaries.
-- [ ] Define and implement the stored `manual`, `external_trigger`,
-  `signal_presence`, and `duration` takeover modes where supported. Preserve
-  the existing RTMP/SRT `connection` behaviour.
-- [ ] Apply `signal_loss_grace_seconds` before ending such a takeover, so
-  temporary NDI or SDI signal loss cannot flap playout.
-- [ ] Reuse the shared priority/no-preemption rules and expose per-device
-  availability, last signal, active takeover, and failure reason as runtime
-  state rather than static configuration.
+- [x] Store NDI source names and DeckLink hardware IDs in `config_live_input`.
+- [x] Report build availability and expose discovery. Device capture uses a
+  source identifier and bypasses network protocol and demuxer options.
+- [x] Reuse manual selection and return-to-playlist controls. RTMP and SRT
+  retain their configurable connection takeover policy.
+- [x] Use the existing live idle timeout as the video signal-loss grace period.
+  Publish readiness and capture failures through the existing listener status.
+  A recovered source returns to standby under a new session.
 
-**Acceptance criteria:** an idle NDI or DeckLink source never interrupts the
-playlist; only its configured takeover policy starts playback; signal loss
-returns to the playlist after the configured grace period; unsupported
-hardware or modes fail clearly.
+**Acceptance criteria:** the operator takes a source on air and can return to
+the playlist manually. A sustained signal loss returns to the current
+scheduled position after the grace period. A recovered signal is available for
+another manual takeover. Unsupported hardware or modes report a clear error.
 
 ## 3. Output protocol options
 
@@ -282,36 +276,25 @@ See [DeckLink SDI](../docs/output.md#decklink-sdi) for setup and the emulator te
 
 **Depends on:** packages 2 and 2a.
 
-- [ ] Evaluate direct integration with the NDI SDK for discovery and receive.
-  Upstream FFmpeg removed `libndi_newtek`. Gate the chosen backend behind an
-  explicit build feature and expose its availability.
-- [ ] Implement discovery and selection by the stable NDI source name.
-- [ ] Map receiver availability and reconnect events to observable runtime
-  state, not directly to playout takeover.
-- [ ] Support `manual` and `external_trigger` first; add `signal_presence`
-  only after its behaviour is verified against real sources.
-- [ ] Add opt-in integration tests using a local NDI sender, while keeping
-  normal CI hardware- and SDK-independent.
+- [x] Receive through the NDI SDK using the existing NDI build feature.
+- [x] Discover and select sources by full NDI source name.
+- [x] Connect NDI reception and signal loss to the manual takeover controls.
+- [x] Add an opt-in capture test that consumes a named local NDI sender.
 
-**Acceptance criteria:** a disappeared NDI sender reconnects without a process
-restart; it never starts or stops playout unless its configured takeover policy
-requires that action.
+**Acceptance criteria:** a disconnected NDI sender can reconnect on standby
+without a process restart. The operator can take it on air again.
 
 ## 10. DeckLink live-input backend
 
 **Depends on:** packages 2, 2a, and 5.
 
-- [ ] Choose and document FFmpeg `libavdevice` or direct DeckLink SDK capture;
-  initially prefer the FFmpeg path.
-- [ ] Implement discovery, input-mode/connection selection, embedded-audio
-  channel count, and a clear unavailable-device error.
-- [ ] Use `manual`/`external_trigger` as initial defaults. Implement
-  `signal_presence` only with signal-loss hysteresis and tested format-change
-  handling.
-- [ ] Constrain the initial implementation to supported program layouts; do
-  not silently discard embedded audio channels.
-- [ ] Add opt-in hardware integration tests that require an explicitly named
-  DeckLink device.
+- [x] Use the direct DeckLink SDK bridge and existing runtime loader.
+- [x] Discover input devices and capture progressive 1080 SDI at the program
+  frame rate, with the first embedded stereo pair at 48 kHz.
+- [x] Connect signal-loss recovery to the shared manual takeover controls.
+- [x] Add an opt-in capture test for a named real or virtual DeckLink input.
+- [ ] Verify signal loss and format changes on physical SDI hardware.
+- [ ] Consider selectable input modes and a multichannel embedded audio map.
 
 **Acceptance criteria:** an SDI source can be taken on air and returned to the
 playlist predictably; signal loss cannot cause rapid takeover flapping.

@@ -164,7 +164,7 @@ fn live_listener_updates_preserve_active_source_and_invalidate_only_when_removed
         let (tx, rx) = mpsc::channel();
         senders.push(tx);
         let config = listener_config(id, 0);
-        control.started(id, 10, Duration::from_secs(5));
+        control.started(id, 10, Duration::from_secs(5), false);
         control.video(id, 10, Duration::from_secs(5));
         slots.push(ListenerSlot {
             config: Some(config),
@@ -552,7 +552,7 @@ fn manual_stop_invalidates_buffered_live_frames_before_they_reach_output() {
     let playback = crate::PlaybackControl::default();
     let control = playback.live_ingest();
     control.configure_automatic([(1, false), (2, false)]);
-    control.started(1, 10, Duration::from_secs(2));
+    control.started(1, 10, Duration::from_secs(2), false);
     control.video(1, 10, Duration::from_secs(2));
     let session = control.snapshot()[0].session.clone();
     control.select(1, &session, true).unwrap();
@@ -3055,4 +3055,145 @@ fn pump_live_ignores_frames_from_stale_sessions() {
     assert!(live.active);
     assert_eq!(output.video_frames, 0);
     assert_eq!(output.audio_frames, 0);
+}
+
+#[cfg(feature = "ndi-output")]
+#[test]
+#[ignore = "requires the NDI 6 runtime and local NDI networking"]
+fn ndi_manual_takeover_returns_to_standby_after_signal_loss() {
+    use ff_devices::{Device, DeviceBackend, ProgramFormat};
+    use ffmpeg_next::{
+        ChannelLayout,
+        format::{Pixel, Sample, sample::Type},
+    };
+
+    ffmpeg_next::init().unwrap();
+    let name = format!("ffplayout-ingest-test-{}", std::process::id());
+    let cfg = OutputConfig::new(64, 64, 25, 48_000);
+    let mut sender = Some(
+        Device::open(
+            DeviceBackend::Ndi,
+            &name,
+            (64, 64),
+            ProgramFormat {
+                sample_rate: 48_000,
+                video_time_base: Rational(1, 25),
+                audio_time_base: Rational(1, 48_000),
+                audio_layout: ChannelLayout::STEREO,
+            },
+            || Ok(()),
+        )
+        .unwrap(),
+    );
+    let mut video = frame::Video::new(Pixel::YUV420P, 64, 64);
+    for plane in 0..video.planes() {
+        video
+            .data_mut(plane)
+            .fill(if plane == 0 { 48 } else { 128 });
+    }
+    let mut audio = frame::Audio::new(Sample::F32(Type::Planar), 1920, ChannelLayout::STEREO);
+    audio.set_rate(48_000);
+    audio.plane_mut::<f32>(0).fill(0.1);
+    audio.plane_mut::<f32>(1).fill(-0.1);
+    let mut pts = 0;
+    let mut publish = |sender: &mut Device| {
+        video.set_pts(Some(pts));
+        audio.set_pts(Some(pts * 1920));
+        sender.video(&video, || Ok(())).unwrap();
+        sender
+            .audio(&audio, std::iter::once(0..1920), || Ok(()))
+            .unwrap();
+        pts += 1;
+        thread::sleep(Duration::from_millis(40));
+    };
+    // The runtime advertises the fully qualified name after the sender starts.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let full_name = loop {
+        publish(sender.as_mut().unwrap());
+        let sources = ff_devices::capture::discover(DeviceBackend::Ndi).unwrap();
+        if let Some((id, _)) = sources
+            .iter()
+            .find(|(id, _)| id == &name || id.ends_with(&format!("({name})")))
+        {
+            break id.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "NDI test sender was not discovered: {sources:?}"
+        );
+    };
+    let control = LiveIngestControl::default();
+    let mut input = listener_config(1, 0);
+    input.backend = LiveInputBackend::Ndi;
+    input.url = full_name;
+    let receiver = super::live::spawn_controlled_live_listeners(vec![input], cfg, control.clone());
+    let ready = |publish: &mut dyn FnMut(&mut Device), sender: &mut Device| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            publish(sender);
+            if let Some(input) = control.snapshot().into_iter().find(|input| input.ready) {
+                break input;
+            }
+            assert!(Instant::now() < deadline, "NDI input did not become ready");
+        }
+    };
+    let standby = ready(&mut publish, sender.as_mut().unwrap());
+    assert!(!standby.auto_takeover && !standby.selected);
+    assert!(matches!(receiver.rx.try_recv(), Err(TryRecvError::Empty)));
+    control.select(1, &standby.session, true).unwrap();
+
+    let mut media = [false; 2];
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !media.iter().all(|seen| *seen) {
+        publish(sender.as_mut().unwrap());
+        for event in receiver.rx.try_iter() {
+            match event {
+                LiveEvent::Video(_, frame, _) => {
+                    assert_eq!((frame.width(), frame.height()), (64, 64));
+                    media[0] = true;
+                }
+                LiveEvent::Audio(_, frame) => {
+                    assert_eq!(frame.rate(), 48_000);
+                    media[1] = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "NDI takeover did not forward both tracks"
+        );
+    }
+
+    drop(sender.take());
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        if matches!(
+            receiver.rx.recv_timeout(Duration::from_millis(50)),
+            Ok(LiveEvent::Ended(_))
+        ) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "NDI signal loss did not end takeover"
+        );
+    }
+    let mut sender = Device::open(
+        DeviceBackend::Ndi,
+        &name,
+        (64, 64),
+        ProgramFormat {
+            sample_rate: 48_000,
+            video_time_base: Rational(1, 25),
+            audio_time_base: Rational(1, 48_000),
+            audio_layout: ChannelLayout::STEREO,
+        },
+        || Ok(()),
+    )
+    .unwrap();
+    let recovered = ready(&mut publish, &mut sender);
+    assert_ne!(standby.session, recovered.session);
+    assert!(!recovered.selected);
+    assert!(matches!(receiver.rx.try_recv(), Err(TryRecvError::Empty)));
 }
