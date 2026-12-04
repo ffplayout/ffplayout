@@ -1,9 +1,8 @@
 use std::{ffi::CString, ptr};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use ffmpeg_next::{
-    self as ffmpeg, Packet, Rational, Rescale, codec, frame, software::scaling,
-    util::format::pixel::Pixel,
+    self as ffmpeg, Packet, Rational, codec, frame, software::scaling, util::format::pixel::Pixel,
 };
 
 use crate::{HlsVariant, OutputConfig, utils::config::video_codec_uses_bitrate};
@@ -15,7 +14,50 @@ pub(in crate::output) struct VideoOutputStream {
     scaled_frame: Option<frame::Video>,
     vaapi_upload: Option<VaapiUpload>,
     cpu_format: Pixel,
-    keyframe_interval: Option<i64>,
+    keyframe_grid: Option<KeyframeGrid>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::output) enum VideoGop {
+    Frames(u32),
+    ProgramSeconds(u32),
+}
+
+#[derive(Clone, Copy)]
+struct KeyframeGrid {
+    frame_ticks: i64,
+    interval_ticks: i64,
+}
+
+impl VideoGop {
+    fn grid(self, time_base: Rational) -> KeyframeGrid {
+        match self {
+            Self::Frames(frames) => KeyframeGrid {
+                frame_ticks: 1,
+                interval_ticks: i64::from(frames.max(1)),
+            },
+            Self::ProgramSeconds(seconds) => KeyframeGrid {
+                frame_ticks: i64::from(time_base.numerator()),
+                interval_ticks: i64::from(seconds.max(1)) * i64::from(time_base.denominator()),
+            },
+        }
+    }
+}
+
+impl KeyframeGrid {
+    fn max_frames(self) -> u32 {
+        let frames = self.interval_ticks / self.frame_ticks;
+        let remainder = self.interval_ticks % self.frame_ticks;
+
+        (frames + i64::from(remainder != 0)).clamp(1, i64::from(u32::MAX)) as u32
+    }
+
+    fn keyframe_at(self, pts: i64) -> bool {
+        // Force the first frame with a PTS on or after each program-time boundary.
+        // Each position depends only on PTS, so all renditions rejoin the same grid.
+        (i128::from(pts) * i128::from(self.frame_ticks)).rem_euclid(i128::from(self.interval_ticks))
+            < i128::from(self.frame_ticks)
+    }
 }
 
 // SAFETY: all fields are exclusively owned. In addition to FFmpeg's Send
@@ -62,8 +104,8 @@ impl VideoOutputStream {
         // Use the common program PTS, not a per-encoder frame counter: scene
         // cuts and destination reconnects must not shift the rendition grid.
         let forced_frame = if self
-            .keyframe_interval
-            .is_some_and(|interval| input.pts().is_some_and(|pts| pts.rem_euclid(interval) == 0))
+            .keyframe_grid
+            .is_some_and(|grid| input.pts().is_some_and(|pts| grid.keyframe_at(pts)))
         {
             let mut forced = crate::utils::ffmpeg::reference_video_frame(input)?;
 
@@ -222,9 +264,13 @@ pub(in crate::output) fn open_video_encoder(
     global_header: bool,
     variant: Option<&HlsVariant>,
     input_size: (u32, u32),
-    gop_size: Option<u32>,
+    gop: Option<VideoGop>,
     closed_gop: bool,
 ) -> Result<VideoOutputStream> {
+    ensure!(
+        cfg.video_time_base.numerator() > 0 && cfg.video_time_base.denominator() > 0,
+        "video encoder requires a positive time base"
+    );
     let video_codec = if cfg.video_codec.trim().is_empty() {
         codec::encoder::find(codec::Id::H264)
     } else {
@@ -244,15 +290,17 @@ pub(in crate::output) fn open_video_encoder(
     video_ctx.set_height(height);
     video_ctx.set_format(encoder_format);
     video_ctx.set_time_base(cfg.video_time_base);
-    video_ctx.set_frame_rate(Some(Rational(cfg.fps as i32, 1)));
+    video_ctx.set_frame_rate(Some(cfg.frame_rate()));
     let maxrate = variant.map_or(cfg.video_maxrate(), |variant| variant.video_bitrate);
 
     if encoder_backend.uses_target_bitrate(cfg, video_codec) {
         video_ctx.set_bit_rate(maxrate as usize);
     }
 
-    if let Some(gop_size) = gop_size {
-        video_ctx.set_gop(gop_size);
+    let keyframe_grid = gop.map(|gop| gop.grid(cfg.video_time_base));
+
+    if let Some(grid) = keyframe_grid {
+        video_ctx.set_gop(grid.max_frames());
     }
 
     let mut video_flags = codec::flag::Flags::empty();
@@ -337,11 +385,7 @@ pub(in crate::output) fn open_video_encoder(
         scaled_frame: None,
         vaapi_upload,
         cpu_format: cpu_input_format,
-        keyframe_interval: gop_size.filter(|_| closed_gop).map(|gop| {
-            i64::from(gop)
-                .rescale(Rational(1, cfg.fps as i32), cfg.video_time_base)
-                .max(1)
-        }),
+        keyframe_grid: keyframe_grid.filter(|_| closed_gop),
     })
 }
 /// Encoders in this pipeline receive CPU-backed frames. QSV accepts NV12 and
@@ -580,20 +624,17 @@ fn restore_video_bitrate_metadata(backend: VideoEncoderBackend, cfg: &OutputConf
         || backend == VideoEncoderBackend::Vaapi && cfg.video_option("rate_control") == Some("cqp"))
 }
 
-/// Use a keyframe interval that fits exactly into the requested HLS segment.
-/// Keeping it at two seconds or less balances segment precision and bitrate.
-pub(in crate::output) fn hls_gop_size(fps: u32, segment_seconds: u32) -> u32 {
-    let segment_seconds = segment_seconds.max(1);
-    let gop_seconds = (1..=segment_seconds.min(2))
-        .rev()
-        .find(|seconds| segment_seconds.is_multiple_of(*seconds))
-        .unwrap_or(1);
-
-    fps.saturating_mul(gop_seconds)
+/// Keep the keyframe grid at two seconds or less and include each segment boundary.
+pub(in crate::output) fn hls_gop_seconds(segment_seconds: u32) -> u32 {
+    if segment_seconds != 0 && segment_seconds.is_multiple_of(2) {
+        2
+    } else {
+        1
+    }
 }
 
-pub(in crate::output) fn stream_gop_size(fps: u32) -> u32 {
-    fps.saturating_mul(2)
+pub(in crate::output) fn stream_gop_size(fps: Rational) -> u32 {
+    (f64::from(fps) * 2.0).round() as u32
 }
 
 #[cfg(test)]
@@ -649,9 +690,16 @@ mod tests {
                 video_bitrate: 400_000,
                 audio_bitrate: 96_000,
             };
-            let mut encoder =
-                open_video_encoder(0, &config, true, Some(&variant), (320, 180), Some(50), true)
-                    .unwrap();
+            let mut encoder = open_video_encoder(
+                0,
+                &config,
+                true,
+                Some(&variant),
+                (320, 180),
+                Some(VideoGop::Frames(50)),
+                true,
+            )
+            .unwrap();
             let mut keys = Vec::new();
 
             for index in 0..160_i64 {
@@ -706,8 +754,16 @@ mod tests {
             .video_options
             .insert("tune".into(), "zerolatency".into());
         config.video_options.insert("crf".into(), "0".into());
-        let mut stream =
-            open_video_encoder(0, &config, true, None, (320, 180), Some(25), true).unwrap();
+        let mut stream = open_video_encoder(
+            0,
+            &config,
+            true,
+            None,
+            (320, 180),
+            Some(VideoGop::Frames(25)),
+            true,
+        )
+        .unwrap();
         let parameters = codec::Parameters::from(&stream.encoder);
         let mut packets = Vec::new();
         for index in 0..8 {
@@ -908,16 +964,22 @@ mod tests {
     }
 
     #[test]
-    fn hls_gop_is_a_short_divisor_of_the_segment_duration() {
-        assert_eq!(hls_gop_size(25, 6), 50);
-        assert_eq!(hls_gop_size(25, 5), 25);
-        assert_eq!(hls_gop_size(30, 4), 60);
-        assert_eq!(hls_gop_size(50, 1), 50);
+    fn hls_gop_grid_follows_program_seconds_at_fractional_rates() {
+        assert_eq!(hls_gop_seconds(6), 2);
+        assert_eq!(hls_gop_seconds(5), 1);
+        assert_eq!(hls_gop_seconds(4), 2);
+        assert_eq!(hls_gop_seconds(1), 1);
+
+        let grid = VideoGop::ProgramSeconds(2).grid(Rational(10, 241));
+        let keyframes: Vec<_> = (0..=241).filter(|&pts| grid.keyframe_at(pts)).collect();
+
+        assert_eq!(grid.max_frames(), 49);
+        assert_eq!(keyframes, [0, 49, 97, 145, 193, 241]);
     }
 
     #[test]
     fn stream_gop_is_two_seconds() {
-        assert_eq!(stream_gop_size(25), 50);
-        assert_eq!(stream_gop_size(30), 60);
+        assert_eq!(stream_gop_size(Rational(25, 1)), 50);
+        assert_eq!(stream_gop_size(Rational(30, 1)), 60);
     }
 }

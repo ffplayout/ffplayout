@@ -10,7 +10,7 @@ use crate::{AudioOutputMode, AudioTrackSettings, EncodingConfig, OutputConfig};
 use super::{
     EncodeFrame, EncodedPacket, EncodingWorkers,
     audio::{AudioFrameBuffer, open_audio_encoder},
-    video::open_video_encoder,
+    video::{VideoGop, open_video_encoder},
 };
 
 pub(in crate::output) struct EncodingProfile {
@@ -30,7 +30,7 @@ impl EncodingProfile {
     pub(in crate::output) fn open_shared(
         program: &OutputConfig,
         encode: &EncodingConfig,
-        gop_size: u32,
+        gop: VideoGop,
         audio_mode: AudioOutputMode,
         settings: &[AudioTrackSettings; 2],
         shared_audio: Option<Vec<codec::Parameters>>,
@@ -52,7 +52,7 @@ impl EncodingProfile {
             global_header,
             None,
             (program.width, program.height),
-            Some(gop_size),
+            Some(gop),
             closed_gop,
         )?;
         let video_parameters = codec::Parameters::from(&video.encoder);
@@ -186,7 +186,7 @@ mod tests {
         let (profile, returned) = EncodingProfile::open_shared(
             &program,
             &encode,
-            25,
+            VideoGop::Frames(25),
             AudioOutputMode::default(),
             &Default::default(),
             Some(vec![parameters]),

@@ -1,20 +1,18 @@
 use anyhow::{Result, ensure};
 use ffmpeg_next::{Rational, Rescale};
 
-pub(super) const FPS: u32 = 25;
 pub(super) const RATE: u32 = 48_000;
-pub(super) const TIME_BASE: Rational = Rational(1, RATE as i32);
-pub(super) const FRAME_SAMPLES: i64 = (RATE / FPS) as i64;
+// This timescale represents all supported video frame durations and PCM samples exactly.
+pub(super) const TICKS_PER_SECOND: i64 = 240_000;
+pub(super) const TIME_BASE: Rational = Rational(1, TICKS_PER_SECOND as i32);
+pub(super) const TICKS_PER_SAMPLE: i64 = TICKS_PER_SECOND / RATE as i64;
 
-const START_HEADROOM: i64 = 8 * FRAME_SAMPLES;
-const TARGET_LEAD: i64 = 3 * FRAME_SAMPLES;
-const LEAD_TOLERANCE: i64 = FRAME_SAMPLES / 4;
-const CORRECTION_INTERVAL: i64 = RATE as i64;
-const MAX_CORRECTION: i64 = RATE as i64 / 200;
-const SUBMISSION_LEAD: i64 = RATE as i64 / 1000;
+const CORRECTION_INTERVAL: i64 = TICKS_PER_SECOND;
+const MAX_CORRECTION: i64 = TICKS_PER_SECOND / 200;
+const SUBMISSION_LEAD: i64 = TICKS_PER_SECOND / 1000;
 
-#[derive(Default)]
 pub(super) struct Clock {
+    pub frame_ticks: i64,
     origin: Option<i64>,
     video_grid: Option<i64>,
     last_video_input: Option<i64>,
@@ -53,11 +51,26 @@ pub(super) struct AudioSchedule {
 }
 
 impl Clock {
+    pub(super) fn new(frame_ticks: i64) -> Self {
+        Self {
+            frame_ticks,
+            origin: None,
+            video_grid: None,
+            last_video_input: None,
+            last_video_output: None,
+            audio_input_end: 0,
+            audio_output_end: 0,
+            filtered_lead: None,
+            next_correction: None,
+            correction: Correction::default(),
+        }
+    }
+
     pub(super) fn program_time(&mut self, pts: i64, base: Rational) -> i64 {
         let pts = pts.rescale(base, TIME_BASE);
         // Audio and video can arrive in either order. The card starts at the
         // earlier scheduled timestamp, so this headroom adds no latency.
-        let origin = self.origin.get_or_insert(pts - START_HEADROOM);
+        let origin = self.origin.get_or_insert(pts - 8 * self.frame_ticks);
 
         pts - *origin
     }
@@ -83,9 +96,9 @@ impl Clock {
 
         *next = input + CORRECTION_INTERVAL;
 
-        let error = TARGET_LEAD - *filtered;
+        let error = 3 * self.frame_ticks - *filtered;
 
-        if error.abs() <= LEAD_TOLERANCE {
+        if error.abs() <= self.frame_ticks / 4 {
             return;
         }
 
@@ -103,12 +116,12 @@ impl Clock {
     pub(super) fn video(&mut self, input: i64, now: Option<i64>) -> Result<Option<VideoSchedule>> {
         ensure!(
             self.last_video_input
-                .is_none_or(|last| input >= last + FRAME_SAMPLES),
+                .is_none_or(|last| input >= last + self.frame_ticks),
             "DeckLink video PTS went backwards or overlapped"
         );
         let consecutive = self
             .last_video_input
-            .is_some_and(|last| input == last + FRAME_SAMPLES);
+            .is_some_and(|last| input == last + self.frame_ticks);
         self.last_video_input = Some(input);
 
         if input < 0 {
@@ -121,8 +134,9 @@ impl Clock {
 
         let grid = *self.video_grid.get_or_insert(input);
         let mapped = self.mapped(input);
-        let pts =
-            grid + (mapped - grid + FRAME_SAMPLES / 2).div_euclid(FRAME_SAMPLES) * FRAME_SAMPLES;
+        let pts = grid
+            + (mapped - grid + self.frame_ticks / 2).div_euclid(self.frame_ticks)
+                * self.frame_ticks;
         let earliest = now.map_or(0, |time| time + SUBMISSION_LEAD);
 
         if pts < earliest || self.last_video_output.is_some_and(|last| pts <= last) {
@@ -132,18 +146,18 @@ impl Clock {
         // Rate correction may introduce one extra slot. Reuse this image for
         // both slots without copying it. Leave genuine timestamp gaps alone.
         let repeat = consecutive
-            && pts - FRAME_SAMPLES >= earliest
-            && self.last_video_output == Some(pts - 2 * FRAME_SAMPLES);
+            && pts - self.frame_ticks >= earliest
+            && self.last_video_output == Some(pts - 2 * self.frame_ticks);
 
         Ok(Some(VideoSchedule {
-            pts: if repeat { pts - FRAME_SAMPLES } else { pts },
+            pts: if repeat { pts - self.frame_ticks } else { pts },
             frames: if repeat { 2 } else { 1 },
         }))
     }
 
     pub(super) fn video_submitted(&mut self, schedule: VideoSchedule) {
         self.last_video_output =
-            Some(schedule.pts + i64::from(schedule.frames - 1) * FRAME_SAMPLES);
+            Some(schedule.pts + i64::from(schedule.frames - 1) * self.frame_ticks);
     }
 
     pub(super) fn audio(
@@ -152,10 +166,13 @@ impl Clock {
         samples: usize,
         now: Option<i64>,
     ) -> Result<AudioSchedule> {
-        let end = input + i64::try_from(samples)?;
-        let pts = self.mapped(input);
-        let samples = usize::try_from(self.mapped(end) - pts)?;
-        let earliest = now.map_or(0, |time| time + SUBMISSION_LEAD);
+        let end = input + i64::try_from(samples)? * TICKS_PER_SAMPLE;
+        let pts = self.mapped(input).div_euclid(TICKS_PER_SAMPLE);
+        let end_pts = self.mapped(end).div_euclid(TICKS_PER_SAMPLE);
+        let samples = usize::try_from(end_pts - pts)?;
+        let earliest = now.map_or(0, |time| {
+            (time + SUBMISSION_LEAD).div_euclid(TICKS_PER_SAMPLE) + 1
+        });
         let start = pts.max(self.audio_output_end).max(earliest);
         let skip = usize::try_from(start - pts)?.min(samples);
 
@@ -173,32 +190,39 @@ impl Clock {
 mod tests {
     use super::*;
 
+    const FPS: i64 = 25;
+    const FRAME_SAMPLES: i64 = RATE as i64 / FPS;
+    const FRAME_TICKS: i64 = TICKS_PER_SECOND / FPS;
+    const START_HEADROOM: i64 = 8 * FRAME_TICKS;
+    const TARGET_LEAD: i64 = 3 * FRAME_TICKS;
+    const AUDIO_BASE: Rational = Rational(1, RATE as i32);
+
     #[test]
     fn audio_and_video_share_an_epoch_at_nonzero_pts() {
-        let mut clock = Clock::default();
+        let mut clock = Clock::new(FRAME_TICKS);
 
-        assert_eq!(clock.program_time(97_000, TIME_BASE), START_HEADROOM);
+        assert_eq!(clock.program_time(97_000, AUDIO_BASE), START_HEADROOM);
         assert_eq!(
             clock.program_time(50, Rational(1, FPS as i32)),
-            START_HEADROOM - 1_000
+            START_HEADROOM - 1_000 * TICKS_PER_SAMPLE
         );
         assert_eq!(
             clock.program_time(51, Rational(1, FPS as i32)),
-            START_HEADROOM + 920
+            START_HEADROOM + 920 * TICKS_PER_SAMPLE
         );
     }
 
     #[test]
     fn a_slipping_hardware_clock_corrects_both_tracks() {
         for ppm in [-1000_i64, 1000] {
-            let mut clock = Clock::default();
+            let mut clock = Clock::new(FRAME_TICKS);
             let mut audio_correction = 0_i64;
             let mut video_correction = 0_i64;
             let mut end = None;
             let mut last_lead = 0;
 
-            for frame in 0..FPS as i64 * 120 {
-                let input = START_HEADROOM + frame * FRAME_SAMPLES;
+            for frame in 0..FPS * 120 {
+                let input = START_HEADROOM + frame * FRAME_TICKS;
                 let now = input - TARGET_LEAD + (input - START_HEADROOM) * ppm / 1_000_000;
                 let video = clock.video(input, Some(now)).unwrap();
                 let audio = clock
@@ -226,22 +250,57 @@ mod tests {
             assert_eq!(audio_correction.signum(), ppm.signum());
             assert_eq!(video_correction.signum(), ppm.signum());
             assert!((audio_correction - video_correction * FRAME_SAMPLES).abs() <= FRAME_SAMPLES);
-            assert!((last_lead - TARGET_LEAD).abs() < FRAME_SAMPLES);
+            assert!((last_lead - TARGET_LEAD).abs() < FRAME_TICKS);
+        }
+    }
+
+    #[test]
+    fn fractional_video_modes_and_audio_share_an_exact_clock() {
+        for (rate, _) in crate::DECKLINK_MODES {
+            let frame_ticks =
+                TICKS_PER_SECOND * i64::from(rate.denominator()) / i64::from(rate.numerator());
+            let video_base = rate.invert();
+            let mut clock = Clock::new(frame_ticks);
+            let frame = 2_000_000;
+            let video_pts = clock.program_time(frame, video_base);
+
+            for offset in 0..5 {
+                let input = clock.program_time(frame + offset, video_base);
+                let video = clock.video(input, None).unwrap().unwrap();
+
+                assert_eq!(video.pts, video_pts + offset * frame_ticks);
+                clock.video_submitted(video);
+            }
+
+            // Five frames always span a whole number of samples in these modes.
+            let samples = 5 * frame_ticks / TICKS_PER_SAMPLE;
+            let audio = clock.audio(video_pts, samples as usize, None).unwrap();
+            assert_eq!(audio.samples, samples as usize);
+            assert_eq!(
+                audio.pts * TICKS_PER_SAMPLE + 5 * frame_ticks,
+                (audio.pts + samples) * TICKS_PER_SAMPLE
+            );
+
+            let distant_frame = i64::from(rate.numerator()) * 4;
+            assert_eq!(
+                clock.program_time(frame + distant_frame, video_base) - video_pts,
+                distant_frame * frame_ticks,
+            );
         }
     }
 
     #[test]
     fn stale_media_recovers_at_the_next_output_slot() {
-        let mut clock = Clock::default();
+        let mut clock = Clock::new(FRAME_TICKS);
         let start = START_HEADROOM;
         let first = clock.video(start, None).unwrap().unwrap();
 
         clock.video_submitted(first);
 
-        let now = start + 3 * FRAME_SAMPLES;
+        let now = start + 3 * FRAME_TICKS;
         assert!(
             clock
-                .video(start + FRAME_SAMPLES, Some(now))
+                .video(start + FRAME_TICKS, Some(now))
                 .unwrap()
                 .is_none()
         );
@@ -251,11 +310,11 @@ mod tests {
 
         assert_eq!(stale_audio.skip, stale_audio.samples);
         let current = clock
-            .video(start + 4 * FRAME_SAMPLES, Some(now))
+            .video(start + 4 * FRAME_TICKS, Some(now))
             .unwrap()
             .unwrap();
 
-        assert_eq!(current.pts, start + 4 * FRAME_SAMPLES);
+        assert_eq!(current.pts, start + 4 * FRAME_TICKS);
         assert_eq!(current.frames, 1);
     }
 }

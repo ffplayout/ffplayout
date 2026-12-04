@@ -13,7 +13,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use ffmpeg_next::{Rational, Rescale, frame};
+use ffmpeg_next::{Rational, Rescale, Rounding, frame};
 #[cfg(target_os = "linux")]
 use winit::platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11};
 use winit::{
@@ -367,7 +367,6 @@ struct DesktopRenderer {
     last_video_present: Option<Instant>,
     last_starvation_report: Option<Instant>,
     last_audio_health_report: Option<Instant>,
-    fps: u32,
     subtitles_enabled: bool,
     subtitles: Vec<DesktopSubtitleCue>,
     active_subtitle_text: Option<String>,
@@ -984,7 +983,6 @@ impl DesktopRenderer {
             pending_silence_samples: 0,
             submitted_audio_samples: 0,
             audio_started: false,
-            fps: cfg.fps,
             sample_rate: cfg.sample_rate,
             device_buffer_samples,
             audio_clock: AudioMasterClock::new(cfg.sample_rate, device_buffer_samples),
@@ -1639,7 +1637,7 @@ impl DesktopRenderer {
             return None;
         }
 
-        let ms = video_pts.saturating_mul(1_000) / i64::from(self.fps);
+        let ms = video_pts.rescale_with(self.video_time_base, Rational(1, 1_000), Rounding::Zero);
         self.subtitles
             .iter()
             .find(|cue| cue.start_ms <= ms && ms < cue.end_ms)
@@ -2697,7 +2695,6 @@ mod tests {
             last_video_present: None,
             last_starvation_report: None,
             last_audio_health_report: None,
-            fps: 25,
             subtitles_enabled: false,
             subtitles: Vec::new(),
             active_subtitle_text: None,

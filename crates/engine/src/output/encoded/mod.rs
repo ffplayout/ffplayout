@@ -41,6 +41,7 @@ use super::{
 use super::encoding::{
     AudioOutputStream, EncodeFrame, EncodedPacket, EncodingWorkers, RenditionParameters,
     VideoOutputStream,
+    video::{VideoGop, hls_gop_seconds, open_video_encoder, stream_gop_size},
 };
 
 pub(super) struct EncodedOutput {
@@ -1349,16 +1350,13 @@ fn open_video_stream(
     let gop = match &output_format {
         EncodedFormat::Hls {
             segment_seconds, ..
-        } => Some(super::encoding::video::hls_gop_size(
-            cfg.fps,
-            *segment_seconds,
-        )),
+        } => Some(VideoGop::ProgramSeconds(hls_gop_seconds(*segment_seconds))),
         EncodedFormat::Stream { .. } | EncodedFormat::Recording { .. } => {
-            Some(super::encoding::video::stream_gop_size(cfg.fps))
+            Some(VideoGop::Frames(stream_gop_size(cfg.frame_rate())))
         }
         EncodedFormat::Auto => None,
     };
-    let encoder = super::encoding::video::open_video_encoder(
+    let encoder = open_video_encoder(
         octx.nb_streams() as usize,
         cfg,
         global_header,

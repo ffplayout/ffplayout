@@ -208,7 +208,7 @@ mod tests {
         let context = TextPreparation {
             canvas_width: 320,
             canvas_height: 100,
-            frames_per_second: 25,
+            frames_per_second: 25.0,
             timing: TextTiming::default(),
         };
         let mut overlay = TextOverlay::prepare(&style, "MMMM", context)

@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
-use ffmpeg_next::frame;
+use ffmpeg_next::{Rational, Rescale, Rounding, frame};
 use log::{debug, info, warn};
 
 use crate::{
@@ -511,12 +511,22 @@ impl<'a, O: FrameOutput> LiveOverrideOutput<'a, O> {
     }
 
     fn common_live_seconds(&self) -> f64 {
-        let video_seconds = self.live.video_pts as f64 / f64::from(self.live.fps);
-        let audio_seconds = self.live.audio_pts as f64 / f64::from(self.live.sample_rate);
-        video_seconds.max(audio_seconds)
+        let video_audio_pts = self.live.video_pts.rescale_with(
+            self.live.fps.invert(),
+            Rational(1, self.live.sample_rate as i32),
+            Rounding::Up,
+        );
+
+        // An audio endpoint rounded up to the nearest sample already covers this frame.
+        // Advancing the video by a whole frame here would add a gap at every takeover.
+        if self.live.audio_pts <= video_audio_pts {
+            video_seconds(self.live.fps, self.live.video_pts)
+        } else {
+            audio_seconds(self.live.sample_rate, self.live.audio_pts)
+        }
     }
 
-    fn live_output_pts(&self, rate: u32, source_pts: i64) -> i64 {
+    fn live_output_pts(&self, rate: f64, source_pts: i64) -> i64 {
         let output_start = self
             .live
             .session_output_start_seconds
@@ -540,7 +550,7 @@ impl<'a, O: FrameOutput> LiveOverrideOutput<'a, O> {
         let update = self.live.video_timestamps.normalize_with_reference(
             source_pts,
             1,
-            i64::from(self.live.fps),
+            f64::from(self.live.fps),
             reference_pts,
             Instant::now(),
         );
@@ -548,10 +558,10 @@ impl<'a, O: FrameOutput> LiveOverrideOutput<'a, O> {
             "playout",
             "video",
             source_pts,
-            i64::from(self.live.fps),
+            f64::from(self.live.fps),
             self.live.channel_id,
         );
-        let pts = self.live_output_pts(self.live.fps, update.pts);
+        let pts = self.live_output_pts(f64::from(self.live.fps), update.pts);
 
         let pts = pts.max(self.live.video_pts);
         self.fill_video_until(pts)?;
@@ -600,7 +610,7 @@ impl<'a, O: FrameOutput> LiveOverrideOutput<'a, O> {
         let update = self.live.audio_timestamps.normalize_with_reference(
             source_pts,
             frame.samples() as i64,
-            i64::from(self.live.sample_rate),
+            f64::from(self.live.sample_rate),
             reference_pts,
             now,
         );
@@ -608,11 +618,11 @@ impl<'a, O: FrameOutput> LiveOverrideOutput<'a, O> {
             "playout",
             "audio",
             source_pts,
-            i64::from(self.live.sample_rate),
+            f64::from(self.live.sample_rate),
             self.live.channel_id,
         );
         let mut pts = self
-            .live_output_pts(self.live.sample_rate, update.pts)
+            .live_output_pts(f64::from(self.live.sample_rate), update.pts)
             .saturating_add(self.live.audio_output_offset_pts);
 
         let jitter_tolerance =
@@ -643,7 +653,8 @@ impl<'a, O: FrameOutput> LiveOverrideOutput<'a, O> {
             // Recover only a broken output mapping. Real audio delivered far
             // behind the video source must not be shifted into the future.
             let source_tolerance =
-                i64::from(self.live.sample_rate) * 2 / i64::from(self.live.fps) + jitter_tolerance;
+                (2.0 * f64::from(self.live.sample_rate) / f64::from(self.live.fps)).ceil() as i64
+                    + jitter_tolerance;
             let source_tracks_agree = reference_pts.is_some_and(|video_source_pts| {
                 update.pts.abs_diff(video_source_pts) <= source_tolerance as u64
             });
@@ -750,15 +761,13 @@ impl<'a, O: FrameOutput> LiveOverrideOutput<'a, O> {
     }
 
     fn prepare_file_resume(&mut self) {
-        let video_seconds = self.live.video_pts as f64 / f64::from(self.live.fps);
-        let audio_seconds = self.live.audio_pts as f64 / f64::from(self.live.sample_rate);
-        self.live.file_resume_at_seconds = Some(video_seconds.max(audio_seconds));
+        self.live.file_resume_at_seconds = Some(self.common_live_seconds());
         self.live.file_resume_shift_seconds = None;
     }
 
     fn file_video_pts(&mut self, source_pts: i64) -> i64 {
         resume_pts(
-            self.live.fps,
+            f64::from(self.live.fps),
             self.live.file_resume_at_seconds,
             &mut self.live.file_resume_shift_seconds,
             source_pts,
@@ -768,7 +777,7 @@ impl<'a, O: FrameOutput> LiveOverrideOutput<'a, O> {
 
     fn file_audio_pts(&mut self, source_pts: i64) -> i64 {
         resume_pts(
-            self.live.sample_rate,
+            f64::from(self.live.sample_rate),
             self.live.file_resume_at_seconds,
             &mut self.live.file_resume_shift_seconds,
             source_pts,
@@ -784,23 +793,23 @@ impl<'a, O: FrameOutput> LiveOverrideOutput<'a, O> {
 /// and the other stream reuses it so both tracks stay aligned to the same
 /// point in the file.
 pub(super) fn resume_pts(
-    rate: u32,
+    rate: f64,
     resume_at_seconds: Option<f64>,
     resume_shift_seconds: &mut Option<f64>,
     source_pts: i64,
     floor_pts: i64,
 ) -> i64 {
     if let Some(resume_seconds) = resume_at_seconds {
-        let source_seconds = source_pts as f64 / f64::from(rate);
+        let source_seconds = source_pts as f64 / rate;
         let shift_seconds = *resume_shift_seconds.get_or_insert(resume_seconds - source_seconds);
-        ((source_seconds + shift_seconds) * f64::from(rate)).round() as i64
+        ((source_seconds + shift_seconds) * rate).round() as i64
     } else {
         source_pts.max(floor_pts)
     }
     .max(floor_pts)
 }
 
-fn video_seconds(fps: u32, pts: i64) -> f64 {
+fn video_seconds(fps: Rational, pts: i64) -> f64 {
     pts as f64 / f64::from(fps)
 }
 
@@ -808,16 +817,16 @@ fn audio_seconds(sample_rate: u32, pts: i64) -> f64 {
     pts as f64 / f64::from(sample_rate)
 }
 
-fn seconds_to_video_pts(fps: u32, seconds: f64) -> i64 {
-    seconds_to_pts(fps, seconds)
+fn seconds_to_video_pts(fps: Rational, seconds: f64) -> i64 {
+    seconds_to_pts(f64::from(fps), seconds)
 }
 
 fn seconds_to_audio_pts(sample_rate: u32, seconds: f64) -> i64 {
-    seconds_to_pts(sample_rate, seconds)
+    seconds_to_pts(f64::from(sample_rate), seconds)
 }
 
-pub(super) fn seconds_to_pts(rate: u32, seconds: f64) -> i64 {
-    let ticks = seconds * f64::from(rate);
+pub(super) fn seconds_to_pts(rate: f64, seconds: f64) -> i64 {
+    let ticks = seconds * rate;
     let nearest = ticks.round();
     // Preserve exact ticks after a floating-point seconds round trip. Plain
     // ceil can turn e.g. frame 7 into frame 8 and permanently advance video.

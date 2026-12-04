@@ -2,7 +2,7 @@ use std::{error::Error, fmt, time::Instant};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use ffmpeg_next::{
-    Rational, Rescale, codec, format, frame, media, rescale,
+    Rational, Rescale, Rounding, codec, format, frame, media, rescale,
     software::{resampling, scaling},
     util::{channel_layout::ChannelLayout, format::pixel::Pixel, format::sample::Sample},
 };
@@ -285,7 +285,8 @@ fn play_looped_clip<O: FrameOutput>(
     let mut remaining = duration_seconds;
     let mut first_iteration = true;
     let mut iterations = 0_u32;
-    let minimum_progress = (1.0 / f64::from(cfg.fps)).min(1.0 / f64::from(cfg.sample_rate));
+    let minimum_progress =
+        (1.0 / f64::from(cfg.frame_rate())).min(1.0 / f64::from(cfg.sample_rate));
 
     while should_play_loop_iteration(first_iteration, remaining, minimum_progress) {
         check_playback_control(playback_control)?;
@@ -352,7 +353,8 @@ fn elapsed_timeline_seconds(
     before_video_pts: i64,
     before_audio_pts: i64,
 ) -> f64 {
-    let video_elapsed = (timeline.video_pts - before_video_pts).max(0) as f64 / f64::from(cfg.fps);
+    let video_elapsed =
+        (timeline.video_pts - before_video_pts).max(0) as f64 / f64::from(cfg.frame_rate());
     let audio_elapsed =
         (timeline.audio_pts - before_audio_pts).max(0) as f64 / f64::from(cfg.sample_rate);
 
@@ -401,10 +403,11 @@ impl MediaFadePlan {
         Self {
             video_end_pts: Some(
                 timeline.video_pts
-                    + div_ceil(
-                        i128::from(requested_duration_us) * i128::from(cfg.fps),
-                        1_000_000,
-                    ) as i64,
+                    + requested_duration_us.rescale_with(
+                        Rational(1, 1_000_000),
+                        cfg.video_time_base,
+                        Rounding::Up,
+                    ),
             ),
             audio_end_pts: Some(
                 timeline.audio_pts
@@ -413,7 +416,9 @@ impl MediaFadePlan {
                         1_000_000,
                     ) as i64,
             ),
-            video_frames: (MEDIA_FADE_SECONDS * f64::from(cfg.fps)).round().max(1.0) as i64,
+            video_frames: (MEDIA_FADE_SECONDS * f64::from(cfg.frame_rate()))
+                .round()
+                .max(1.0) as i64,
             audio_samples: (MEDIA_FADE_SECONDS * f64::from(cfg.sample_rate))
                 .round()
                 .max(1.0) as i64,
@@ -489,14 +494,16 @@ impl LogoFadePlan {
     ) -> Self {
         let end_pts = duration_seconds
             .filter(|duration| duration.is_finite() && *duration > 0.0)
-            .map(|duration| start_pts + (duration * f64::from(cfg.fps)).ceil() as i64);
+            .map(|duration| start_pts + (duration * f64::from(cfg.frame_rate())).ceil() as i64);
 
         Self {
             fade_in: fade.fade_in,
             fade_out: fade.fade_out,
             start_pts,
             end_pts,
-            frames: (LOGO_FADE_SECONDS * f64::from(cfg.fps)).round().max(1.0) as i64,
+            frames: (LOGO_FADE_SECONDS * f64::from(cfg.frame_rate()))
+                .round()
+                .max(1.0) as i64,
         }
     }
 
@@ -619,7 +626,7 @@ pub(crate) fn play_opened_input<O: FrameOutput>(
     let duration_us = options.duration_seconds.map(seconds_to_microseconds);
     let video_limit_pts = duration_us.map(|duration_us| {
         timeline.video_pts
-            + div_ceil(i128::from(duration_us) * i128::from(cfg.fps), 1_000_000) as i64
+            + duration_us.rescale_with(Rational(1, 1_000_000), cfg.video_time_base, Rounding::Up)
     });
     let audio_limit_pts = duration_us.map(|duration_us| {
         timeline.audio_pts
@@ -658,7 +665,7 @@ pub(crate) fn play_opened_input<O: FrameOutput>(
     let video_end_pts = video_duration_us.map(|duration_us| {
         let duration_us = duration_us.saturating_sub(seek_us);
         timeline.video_pts
-            + div_ceil(i128::from(duration_us) * i128::from(cfg.fps), 1_000_000) as i64
+            + duration_us.rescale_with(Rational(1, 1_000_000), cfg.video_time_base, Rounding::Up)
     });
     let audio_end_pts = (external_audio.is_none())
         .then_some(audio_duration_us)
@@ -938,10 +945,10 @@ fn audio_pts_for_video_position(
     timeline: &Timeline,
     limit_pts: Option<i64>,
 ) -> i64 {
-    let position = div_ceil(
-        i128::from(timeline.video_pts) * i128::from(cfg.sample_rate),
-        i128::from(cfg.fps),
-    ) as i64;
+    let position =
+        timeline
+            .video_pts
+            .rescale_with(cfg.video_time_base, cfg.audio_time_base, Rounding::Up);
     limit_pts.map_or(position, |limit| position.min(limit))
 }
 
@@ -1034,7 +1041,7 @@ fn receive_video_frames<O: FrameOutput>(
         let source_pts = timestamp.map(|pts| {
             pts.rescale(
                 video.frame_rate_converter.input_time_base,
-                Rational(1, video.output_fps as i32),
+                video.output_fps.invert(),
             )
         });
         if !timeline.source_timestamp_mode
@@ -1173,11 +1180,11 @@ fn encode_composited_frame<O: FrameOutput>(
     }));
     output.set_frame_timeline(timeline);
     output.encode_video(&frame)?;
-    let output_position_ms = frame
-        .pts()
-        .unwrap_or(timeline.video_pts)
-        .saturating_mul(1_000)
-        / i64::from(video.output_fps);
+    let output_position_ms = frame.pts().unwrap_or(timeline.video_pts).rescale_with(
+        video.output_fps.invert(),
+        Rational(1, 1_000),
+        Rounding::Zero,
+    );
     output.advance_vtt_subtitles(output_position_ms)?;
     video.last_composited_frame = Some(frame);
     timeline.video_pts += 1;
@@ -1326,7 +1333,7 @@ fn receive_audio_frames<O: FrameOutput>(
                 let update = audio.live_timestamps.normalize_with_reference(
                     pts,
                     samples,
-                    rate,
+                    rate as f64,
                     reference_pts,
                     Instant::now(),
                 );
@@ -1334,7 +1341,7 @@ fn receive_audio_frames<O: FrameOutput>(
                     "decode",
                     "audio",
                     pts,
-                    i64::from(converted.rate()),
+                    f64::from(converted.rate()),
                     audio.channel_id,
                 );
                 timeline.live_audio_source_us = Some(
@@ -1532,7 +1539,7 @@ fn has_valid_frame_rate(frame_rate: Rational) -> bool {
 fn video_decoder_threads(
     average_frame_rate: Rational,
     frame_rate: Rational,
-    output_fps: u32,
+    output_fps: Rational,
 ) -> usize {
     let input_fps = [average_frame_rate, frame_rate]
         .into_iter()
@@ -1545,15 +1552,12 @@ fn video_decoder_threads(
 fn fallback_video_time_base(
     average_frame_rate: Rational,
     frame_rate: Rational,
-    output_fps: u32,
+    output_fps: Rational,
 ) -> Result<Rational> {
     let frame_rate = [average_frame_rate, frame_rate]
         .into_iter()
         .find(|frame_rate| has_valid_frame_rate(*frame_rate))
-        .unwrap_or(Rational(
-            i32::try_from(output_fps).context("output frame rate exceeds FFmpeg limits")?,
-            1,
-        ));
+        .unwrap_or(output_fps);
 
     Ok(Rational(frame_rate.denominator(), frame_rate.numerator()))
 }
@@ -1573,7 +1577,7 @@ fn prepare_static_text(
             TextPreparation {
                 canvas_width: cfg.width,
                 canvas_height: cfg.height,
-                frames_per_second: cfg.fps,
+                frames_per_second: f64::from(cfg.frame_rate()),
                 timing: TextTiming {
                     fade_start_frame: start_pts,
                     scroll_start_frame: 0,
@@ -1594,7 +1598,7 @@ struct RuntimeTextOverlay {
     label: String,
     width: u32,
     height: u32,
-    fps: u32,
+    fps: Rational,
     channel_id: i32,
     context: &'static str,
 }
@@ -1617,7 +1621,7 @@ impl RuntimeTextOverlay {
             TextPreparation {
                 canvas_width: cfg.width,
                 canvas_height: cfg.height,
-                frames_per_second: cfg.fps,
+                frames_per_second: f64::from(cfg.frame_rate()),
                 timing: TextTiming {
                     fade_start_frame: start_pts,
                     scroll_start_frame: snapshot.start_pts.unwrap_or(scroll_pts),
@@ -1634,7 +1638,7 @@ impl RuntimeTextOverlay {
             label: label.to_string(),
             width: cfg.width,
             height: cfg.height,
-            fps: cfg.fps,
+            fps: cfg.frame_rate(),
             channel_id: cfg.channel_id.unwrap_or_default(),
             context,
         })
@@ -1655,7 +1659,7 @@ impl RuntimeTextOverlay {
             TextPreparation {
                 canvas_width: self.width,
                 canvas_height: self.height,
-                frames_per_second: self.fps,
+                frames_per_second: f64::from(self.fps),
                 timing: TextTiming {
                     fade_start_frame: pts,
                     scroll_start_frame: snapshot.start_pts.unwrap_or(scroll_pts),
@@ -1684,7 +1688,7 @@ struct VideoDecoder {
     frame_rate_converter: FrameRateConverter,
     live_timestamps: LiveTimestampTracker,
     source_frame_duration_us: i64,
-    output_fps: u32,
+    output_fps: Rational,
     trim_start_us: Option<i64>,
     last_output_frame: Option<frame::Video>,
     last_composited_frame: Option<frame::Video>,
@@ -1725,7 +1729,8 @@ impl VideoDecoder {
         // Automatic frame threading can retain enough video to exhaust the
         // bounded A/V read-ahead while the demuxer is feeding audio. Keep its
         // pipeline below roughly 160 ms, including on machines with many cores.
-        let threads = video_decoder_threads(stream.avg_frame_rate(), stream.rate(), cfg.fps);
+        let threads =
+            video_decoder_threads(stream.avg_frame_rate(), stream.rate(), cfg.frame_rate());
         let mut threading = codec::threading::Config::kind(codec::threading::Type::Frame);
         threading.count = threads;
         ctx.set_threading(threading);
@@ -1736,7 +1741,7 @@ impl VideoDecoder {
             stream_time_base
         } else {
             let fallback =
-                fallback_video_time_base(stream.avg_frame_rate(), stream.rate(), cfg.fps)?;
+                fallback_video_time_base(stream.avg_frame_rate(), stream.rate(), cfg.frame_rate())?;
             warn!(
                 channel = cfg.channel_id.unwrap_or_default();
                 "{label}: video stream has invalid time base {stream_time_base}; using {fallback} derived from frame rate"
@@ -1768,17 +1773,21 @@ impl VideoDecoder {
             runtime_text,
             frame_rate_converter: FrameRateConverter::new(
                 input_time_base,
-                cfg.fps,
+                cfg.frame_rate(),
                 timestamps_reliable,
             ),
             live_timestamps: LiveTimestampTracker::default(),
             source_frame_duration_us: 1_i64
                 .rescale(
-                    fallback_video_time_base(stream.avg_frame_rate(), stream.rate(), cfg.fps)?,
+                    fallback_video_time_base(
+                        stream.avg_frame_rate(),
+                        stream.rate(),
+                        cfg.frame_rate(),
+                    )?,
                     Rational(1, 1_000_000),
                 )
                 .max(1),
-            output_fps: cfg.fps,
+            output_fps: cfg.frame_rate(),
             trim_start_us: timestamps_reliable.then_some(trim_start_us).flatten(),
             last_output_frame: None,
             last_composited_frame: None,
@@ -1848,11 +1857,11 @@ impl VideoDecoder {
         let update = self.live_timestamps.normalize_with_reference(
             source_us,
             self.source_frame_duration_us,
-            1_000_000,
+            1_000_000.0,
             reference_us,
             Instant::now(),
         );
-        update.log_correction("decode", "video", source_us, 1_000_000, channel_id);
+        update.log_correction("decode", "video", source_us, 1_000_000.0, channel_id);
 
         Some(if update.pts == source_us {
             timestamp
@@ -1923,10 +1932,10 @@ struct FrameRateConverter {
 }
 
 impl FrameRateConverter {
-    fn new(input_time_base: Rational, output_fps: u32, timestamps_reliable: bool) -> Self {
+    fn new(input_time_base: Rational, output_fps: Rational, timestamps_reliable: bool) -> Self {
         Self {
             input_time_base,
-            output_time_base: Rational(1, output_fps as i32),
+            output_time_base: output_fps.invert(),
             timestamps_reliable,
             first_timestamp: None,
             next_output_frame: 0,
@@ -2410,7 +2419,7 @@ pub(crate) fn write_fallback<O: FrameOutput>(
     // Adding the requested duration to the current timeline extends its slot.
     let video_end = start
         .video_pts
-        .saturating_add((duration * f64::from(cfg.fps)).ceil() as i64);
+        .saturating_add((duration * f64::from(cfg.frame_rate())).ceil() as i64);
     let audio_end = start
         .audio_pts
         .saturating_add((duration * f64::from(cfg.sample_rate)).ceil() as i64);
@@ -2424,7 +2433,7 @@ pub(crate) fn write_fallback<O: FrameOutput>(
 
     while timeline.video_pts < video_end || timeline.audio_pts < audio_end {
         check_playback_control(playback_control)?;
-        let video_time = timeline.video_pts as f64 / f64::from(cfg.fps);
+        let video_time = timeline.video_pts as f64 / f64::from(cfg.frame_rate());
         let audio_time = timeline.audio_pts as f64 / f64::from(cfg.sample_rate);
 
         if timeline.video_pts < video_end
@@ -2456,7 +2465,7 @@ fn synchronize_timeline<O: FrameOutput>(
     let (video_frames, audio_samples) = padding_to_sync(
         timeline.video_pts,
         timeline.audio_pts,
-        cfg.fps,
+        cfg.frame_rate(),
         cfg.sample_rate,
     )?;
 
@@ -2464,7 +2473,7 @@ fn synchronize_timeline<O: FrameOutput>(
         trace!(
             channel = cfg.channel_id.unwrap_or_default();
             "padding video with {video_frames} frame(s) ({:.6} s) to synchronize the timeline",
-            video_frames as f64 / f64::from(cfg.fps)
+            video_frames as f64 / f64::from(cfg.frame_rate())
         );
     }
     write_padding_video_frames(cfg, timeline, output, video_frames, last_video_frame)?;
@@ -2495,10 +2504,10 @@ fn synchronize_silence_to_video<O: FrameOutput>(
     playback_control: &PlaybackControl,
 ) -> Result<()> {
     check_playback_control(playback_control)?;
-    let target_audio_pts = div_ceil(
-        i128::from(timeline.video_pts) * i128::from(cfg.sample_rate),
-        i128::from(cfg.fps),
-    ) as i64;
+    let target_audio_pts =
+        timeline
+            .video_pts
+            .rescale_with(cfg.video_time_base, cfg.audio_time_base, Rounding::Up);
     let samples = target_audio_pts.saturating_sub(timeline.audio_pts);
 
     if samples > 0 {
@@ -2530,8 +2539,11 @@ fn synchronize_finished_audio<O: FrameOutput>(
     let audio_end_reached = audio_end_pts.is_some_and(|end_pts| {
         timeline.audio_pts >= end_pts
             || (timeline.audio_pts >= end_pts.saturating_sub(audio_end_tolerance)
-                && i128::from(timeline.video_pts) * i128::from(cfg.sample_rate)
-                    >= i128::from(end_pts) * i128::from(cfg.fps))
+                && timeline.video_pts.rescale_with(
+                    cfg.video_time_base,
+                    cfg.audio_time_base,
+                    Rounding::Down,
+                ) >= end_pts)
     });
 
     if audio_end_reached {
@@ -2561,15 +2573,18 @@ fn synchronize_declared_stream_ends<O: FrameOutput>(
     let video_end_reached = video_end_pts.is_some_and(|end_pts| {
         timeline.video_pts >= end_pts
             || (timeline.video_pts >= end_pts.saturating_sub(1)
-                && i128::from(timeline.audio_pts) * i128::from(cfg.fps)
-                    >= i128::from(end_pts) * i128::from(cfg.sample_rate))
+                && timeline.audio_pts.rescale_with(
+                    cfg.audio_time_base,
+                    cfg.video_time_base,
+                    Rounding::Down,
+                ) >= end_pts)
     });
 
     if video_end_reached {
         let (video_frames, _) = padding_to_sync(
             timeline.video_pts,
             timeline.audio_pts,
-            cfg.fps,
+            cfg.frame_rate(),
             cfg.sample_rate,
         )?;
 
@@ -2590,7 +2605,7 @@ fn synchronize_after_skip<O: FrameOutput>(
     let (video_frames, audio_samples) = padding_to_sync(
         timeline.video_pts,
         timeline.audio_pts,
-        cfg.fps,
+        cfg.frame_rate(),
         cfg.sample_rate,
     )?;
     let target_video_pts = timeline.video_pts + video_frames;
@@ -2609,31 +2624,27 @@ fn synchronize_after_skip<O: FrameOutput>(
 fn padding_to_sync(
     video_pts: i64,
     audio_pts: i64,
-    fps: u32,
+    fps: Rational,
     sample_rate: u32,
 ) -> Result<(i64, i64)> {
-    if fps == 0 || sample_rate == 0 {
+    if !has_valid_frame_rate(fps) || sample_rate == 0 {
         return Err(anyhow!("fps and sample rate must be greater than zero"));
     }
 
-    let fps = i128::from(fps);
-    let sample_rate = i128::from(sample_rate);
+    let sample_rate = i128::from(sample_rate) * i128::from(fps.denominator());
+    let fps = i128::from(fps.numerator());
     let mut video_end = i128::from(video_pts);
     let audio_end = i128::from(audio_pts);
     let mut video_padding = 0_i128;
-    let mut audio_padding = 0_i128;
-
-    if video_end * sample_rate < audio_end * fps {
+    // Audio rounded up to the nearest sample already covers the final video
+    // interval. Padding again would add a frame at every fractional clip boundary.
+    if audio_end > div_ceil(video_end * sample_rate, fps) {
         let target = div_ceil(audio_end * fps, sample_rate);
         video_padding = target - video_end;
         video_end = target;
     }
 
-    if audio_end * fps < video_end * sample_rate {
-        let target = div_ceil(video_end * sample_rate, fps);
-        audio_padding = target - audio_end;
-    }
-
+    let audio_padding = (div_ceil(video_end * sample_rate, fps) - audio_end).max(0);
     let video_padding =
         i64::try_from(video_padding).map_err(|_| anyhow!("video padding exceeds i64"))?;
     let audio_padding =
@@ -2852,7 +2863,7 @@ mod tests {
     };
 
     use anyhow::Result;
-    use ffmpeg_next::{Rescale, codec, frame, media, util::format::pixel::Pixel};
+    use ffmpeg_next::{Rescale, Rounding, codec, frame, media, util::format::pixel::Pixel};
 
     use crate::{
         AudioFrameCallback, ProgramAudioLayout,
@@ -3340,12 +3351,36 @@ mod tests {
 
     #[test]
     fn pads_short_audio_to_video_duration() {
-        assert_eq!(padding_to_sync(50, 95_000, 25, 48_000).unwrap(), (0, 1_000));
+        assert_eq!(
+            padding_to_sync(50, 95_000, Rational(25, 1), 48_000).unwrap(),
+            (0, 1_000)
+        );
     }
 
     #[test]
     fn pads_short_video_to_audio_duration() {
-        assert_eq!(padding_to_sync(49, 96_000, 25, 48_000).unwrap(), (1, 0));
+        assert_eq!(
+            padding_to_sync(49, 96_000, Rational(25, 1), 48_000).unwrap(),
+            (1, 0)
+        );
+    }
+
+    #[test]
+    fn fractional_clip_boundary_padding_does_not_add_a_frame_for_sample_rounding() {
+        let rate = Rational(30_000, 1001);
+        let frame = 2_500_001;
+        let audio_base = Rational(1, 48_000);
+        let audio = frame.rescale_with(rate.invert(), audio_base, Rounding::Up);
+
+        assert_eq!(padding_to_sync(frame, audio, rate, 48_000).unwrap(), (0, 0));
+        assert_eq!(
+            padding_to_sync(frame, audio - 1, rate, 48_000).unwrap(),
+            (0, 1)
+        );
+        assert_eq!(
+            padding_to_sync(frame, audio + 1, rate, 48_000).unwrap().0,
+            1
+        );
     }
 
     #[test]
@@ -3498,7 +3533,10 @@ mod tests {
 
     #[test]
     fn rounds_both_streams_to_a_shared_boundary() {
-        assert_eq!(padding_to_sync(30, 44_101, 30, 44_100).unwrap(), (1, 1_469));
+        assert_eq!(
+            padding_to_sync(30, 44_101, Rational(30, 1), 44_100).unwrap(),
+            (1, 1_469)
+        );
     }
 
     #[test]
@@ -3653,7 +3691,8 @@ mod tests {
                 VideoDecoder::new(&stream, &cfg, "timestamp test", None, 0, 0, None).unwrap();
             let source_time_base = video.frame_rate_converter.input_time_base;
             let duration_us = video.source_frame_duration_us;
-            let mut healthy_conversion = FrameRateConverter::new(source_time_base, cfg.fps, true);
+            let mut healthy_conversion =
+                FrameRateConverter::new(source_time_base, cfg.frame_rate(), true);
 
             for index in 0..10 {
                 let source_us = index * duration_us + if index == 1 { jump_us } else { 0 };
@@ -3921,23 +3960,23 @@ mod tests {
     #[test]
     fn decoder_thread_budget_uses_source_rate_before_output_rate() {
         assert_eq!(
-            super::video_decoder_threads(Rational(1, 1), Rational(25, 1), 25),
+            super::video_decoder_threads(Rational(1, 1), Rational(25, 1), Rational(25, 1)),
             1
         );
         assert_eq!(
-            super::video_decoder_threads(Rational(25, 1), Rational(25, 1), 25),
+            super::video_decoder_threads(Rational(25, 1), Rational(25, 1), Rational(25, 1)),
             4
         );
         assert_eq!(
-            super::video_decoder_threads(Rational(60, 1), Rational(60, 1), 60),
+            super::video_decoder_threads(Rational(60, 1), Rational(60, 1), Rational(60, 1)),
             4
         );
         assert_eq!(
-            super::video_decoder_threads(Rational(0, 0), Rational(1, 1), 25),
+            super::video_decoder_threads(Rational(0, 0), Rational(1, 1), Rational(25, 1)),
             1
         );
         assert_eq!(
-            super::video_decoder_threads(Rational(0, 0), Rational(0, 0), 25),
+            super::video_decoder_threads(Rational(0, 0), Rational(0, 0), Rational(25, 1)),
             4
         );
     }
@@ -3945,22 +3984,23 @@ mod tests {
     #[test]
     fn derives_video_time_base_from_source_frame_rate() {
         assert_eq!(
-            fallback_video_time_base(Rational(30_000, 1_001), Rational(0, 0), 25).unwrap(),
+            fallback_video_time_base(Rational(30_000, 1_001), Rational(0, 0), Rational(25, 1))
+                .unwrap(),
             Rational(1_001, 30_000)
         );
         assert_eq!(
-            fallback_video_time_base(Rational(0, 0), Rational(24, 1), 25).unwrap(),
+            fallback_video_time_base(Rational(0, 0), Rational(24, 1), Rational(25, 1)).unwrap(),
             Rational(1, 24)
         );
         assert_eq!(
-            fallback_video_time_base(Rational(0, 0), Rational(0, 0), 25).unwrap(),
+            fallback_video_time_base(Rational(0, 0), Rational(0, 0), Rational(25, 1)).unwrap(),
             Rational(1, 25)
         );
     }
 
     #[test]
     fn invalid_video_time_base_uses_synthetic_frame_timestamps() {
-        let mut converter = FrameRateConverter::new(Rational(1, 30), 25, false);
+        let mut converter = FrameRateConverter::new(Rational(1, 30), Rational(25, 1), false);
         let output_frames: i64 = (0..30).map(|_| converter.output_frames(None)).sum();
 
         assert_eq!(output_frames, 25);
@@ -4409,13 +4449,13 @@ mod tests {
 
     #[test]
     fn rejects_invalid_output_rates() {
-        assert!(padding_to_sync(1, 1, 0, 48_000).is_err());
-        assert!(padding_to_sync(1, 1, 25, 0).is_err());
+        assert!(padding_to_sync(1, 1, Rational(0, 1), 48_000).is_err());
+        assert!(padding_to_sync(1, 1, Rational(25, 1), 0).is_err());
     }
 
     #[test]
     fn converts_24_fps_to_25_fps() {
-        let mut converter = FrameRateConverter::new(Rational(1, 24), 25, true);
+        let mut converter = FrameRateConverter::new(Rational(1, 24), Rational(25, 1), true);
         let output_frames = (0..240)
             .map(|timestamp| converter.output_frames(Some(timestamp)))
             .sum::<i64>();
@@ -4425,7 +4465,7 @@ mod tests {
 
     #[test]
     fn converts_30_fps_to_25_fps() {
-        let mut converter = FrameRateConverter::new(Rational(1, 30), 25, true);
+        let mut converter = FrameRateConverter::new(Rational(1, 30), Rational(25, 1), true);
         let output_counts = (0..300)
             .map(|timestamp| converter.output_frames(Some(timestamp)))
             .collect::<Vec<_>>();
@@ -4435,6 +4475,21 @@ mod tests {
             output_counts.iter().filter(|frames| **frames == 0).count(),
             50
         );
+    }
+
+    #[test]
+    fn converts_48_and_47_952_fps_sources_to_the_matching_film_rate() {
+        for (source, program) in [
+            (Rational(1, 48), Rational(24, 1)),
+            (Rational(1001, 48_000), Rational(24_000, 1001)),
+        ] {
+            let mut converter = FrameRateConverter::new(source, program, true);
+            let frames = (0..=48_000)
+                .map(|pts| converter.output_frames(Some(pts)))
+                .sum::<i64>();
+
+            assert_eq!(frames, 24_001);
+        }
     }
 
     #[test]

@@ -436,7 +436,7 @@ mod tests {
             TextPreparation {
                 canvas_width: 128,
                 canvas_height: 72,
-                frames_per_second: 25,
+                frames_per_second: 25.0,
                 timing: Default::default(),
             },
             Some(&budget),

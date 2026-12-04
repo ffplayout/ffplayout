@@ -18,9 +18,11 @@ use ffmpeg_next::{
 
 mod clock;
 
-use crate::{ProgramFormat, entirely_stereo};
+use crate::{
+    DECKLINK_MODES, DeckLinkDevice, ProgramFormat, decklink_supports_rate, entirely_stereo,
+};
 
-use self::clock::{Clock, FPS, FRAME_SAMPLES, RATE};
+use self::clock::{Clock, RATE, TICKS_PER_SAMPLE, TICKS_PER_SECOND};
 
 const WIDTH: u32 = 1920;
 const HEIGHT: u32 = 1080;
@@ -31,11 +33,16 @@ unsafe extern "C" {
     fn ff_decklink_devices(
         path: *const c_char,
         context: *mut c_void,
-        device: extern "C" fn(*mut c_void, *const c_char, *const c_char),
+        modes: *const u32,
+        count: u32,
+        device: extern "C" fn(*mut c_void, *const c_char, *const c_char, u32),
     ) -> *const c_char;
     fn ff_decklink_open(
         path: *const c_char,
         identifier: *const c_char,
+        mode: u32,
+        frame_ticks: i64,
+        time_scale: i64,
         handle: *mut *mut c_void,
     ) -> *const c_char;
     fn ff_decklink_close(handle: *mut c_void);
@@ -87,31 +94,45 @@ fn check(error: *const c_char) -> Result<()> {
     Ok(())
 }
 
-pub fn decklink_devices() -> Result<Vec<(String, String)>> {
+pub fn decklink_devices() -> Result<Vec<DeckLinkDevice>> {
     let path = runtime_path()?;
 
     discover_devices(path.as_deref())
 }
 
-fn discover_devices(path: Option<&CStr>) -> Result<Vec<(String, String)>> {
-    extern "C" fn collect(context: *mut c_void, id: *const c_char, name: *const c_char) {
+fn discover_devices(path: Option<&CStr>) -> Result<Vec<DeckLinkDevice>> {
+    extern "C" fn collect(
+        context: *mut c_void,
+        id: *const c_char,
+        name: *const c_char,
+        supported: u32,
+    ) {
         // SAFETY: discovery calls this synchronously with a live vector and two C strings.
         unsafe {
-            let devices = &mut *context.cast::<Vec<(String, String)>>();
-            devices.push((
-                CStr::from_ptr(id).to_string_lossy().into_owned(),
-                CStr::from_ptr(name).to_string_lossy().into_owned(),
-            ));
+            let devices = &mut *context.cast::<Vec<DeckLinkDevice>>();
+            devices.push(DeckLinkDevice {
+                id: CStr::from_ptr(id).to_string_lossy().into_owned(),
+                name: CStr::from_ptr(name).to_string_lossy().into_owned(),
+                frame_rates: DECKLINK_MODES
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| supported & (1 << index) != 0)
+                    .map(|(_, (rate, _))| *rate)
+                    .collect(),
+            });
         }
     }
 
     let mut devices = Vec::new();
+    let modes = DECKLINK_MODES.map(|(_, mode)| mode);
 
     // SAFETY: the optional C string and callback context live through the synchronous call.
     check(unsafe {
         ff_decklink_devices(
             path.map_or(ptr::null(), CStr::as_ptr),
             ptr::from_mut(&mut devices).cast(),
+            modes.as_ptr(),
+            modes.len() as u32,
             collect,
         )
     })?;
@@ -173,8 +194,10 @@ impl Playback {
 
 pub(super) fn validate_format(size: (u32, u32), program: ProgramFormat) -> Result<()> {
     ensure!(
-        size == (WIDTH, HEIGHT) && (program.fps, program.sample_rate) == (FPS, RATE),
-        "DeckLink requires 1920x1080 at 25 fps and 48 kHz program audio"
+        size == (WIDTH, HEIGHT)
+            && program.sample_rate == RATE
+            && decklink_supports_rate(program.video_time_base.invert()),
+        "DeckLink requires a supported progressive 1920x1080 frame rate and 48 kHz program audio"
     );
 
     Ok(())
@@ -185,6 +208,7 @@ pub(super) struct DeckLinkOutput {
     identifier: String,
     video_base: Rational,
     audio_base: Rational,
+    audio_layout: ChannelLayout,
     clock: Clock,
     scaler: Option<scaling::Context>,
     downmix: Option<resampling::Context>,
@@ -195,6 +219,14 @@ pub(super) struct DeckLinkOutput {
 impl DeckLinkOutput {
     pub(super) fn open(identifier: &str, size: (u32, u32), program: ProgramFormat) -> Result<Self> {
         validate_format(size, program)?;
+
+        let rate = program.video_time_base.invert();
+        let &(rate, mode) = DECKLINK_MODES
+            .iter()
+            .find(|(candidate, _)| *candidate == rate)
+            .context("missing DeckLink display mode")?;
+        let frame_ticks =
+            TICKS_PER_SECOND * i64::from(rate.denominator()) / i64::from(rate.numerator());
 
         let identifier = identifier.trim();
         let c_identifier = CString::new(identifier)?;
@@ -218,6 +250,9 @@ impl DeckLinkOutput {
             ff_decklink_open(
                 path.as_ref().map_or(ptr::null(), |path| path.as_ptr()),
                 c_identifier.as_ptr(),
+                mode,
+                frame_ticks,
+                TICKS_PER_SECOND,
                 &mut handle,
             )
         })?;
@@ -228,12 +263,19 @@ impl DeckLinkOutput {
             identifier: identifier.into(),
             video_base: program.video_time_base,
             audio_base: program.audio_time_base,
-            clock: Clock::default(),
+            audio_layout: program.audio_layout,
+            clock: Clock::new(frame_ticks),
             scaler: None,
             downmix,
             pcm: Vec::new(),
             adjusted_pcm: Vec::new(),
         })
+    }
+
+    pub(super) fn matches_program(&self, program: ProgramFormat) -> bool {
+        self.video_base == program.video_time_base
+            && self.audio_base == program.audio_time_base
+            && self.audio_layout == program.audio_layout
     }
 
     pub(super) fn identifier(&self) -> &str {
@@ -340,7 +382,7 @@ impl DeckLinkOutput {
         // lead. A repeated frame may still have a second, future slot.
         if let Some(now) = self.playback.clock()? {
             while schedule.frames > 0 && schedule.pts <= now {
-                schedule.pts += FRAME_SAMPLES;
+                schedule.pts += self.clock.frame_ticks;
                 schedule.frames -= 1;
             }
 
@@ -476,7 +518,7 @@ impl DeckLinkOutput {
 
             running()?;
             if let Some(now) = self.playback.clock()? {
-                let elapsed = now
+                let elapsed = (now.div_euclid(TICKS_PER_SAMPLE) + 1)
                     .saturating_sub(schedule.pts)
                     .clamp(0, schedule.samples as i64);
                 offset = offset.max(elapsed as usize);
@@ -538,7 +580,8 @@ fn pcm_sample(value: f32) -> i16 {
 mod tests {
     use std::cell::Cell;
 
-    use super::clock::TIME_BASE;
+    const FPS: i32 = 25;
+    const FRAME_SAMPLES: i64 = RATE as i64 / FPS as i64;
     use super::*;
 
     #[cfg(not(windows))]
@@ -552,10 +595,9 @@ mod tests {
     fn full_pool_accepts_audio_in_preroll_and_waits_during_playback() {
         let id = std::env::var("FFPLAYOUT_DECKLINK_TEST_DEVICE").unwrap();
         let program = ProgramFormat {
-            fps: FPS,
             sample_rate: RATE,
-            video_time_base: Rational(1, FPS as i32),
-            audio_time_base: TIME_BASE,
+            video_time_base: Rational(1, FPS),
+            audio_time_base: Rational(1, RATE as i32),
             audio_layout: ChannelLayout::STEREO,
         };
         let mut device = DeckLinkOutput::open(&id, (WIDTH, HEIGHT), program).unwrap();
@@ -611,15 +653,18 @@ mod tests {
     fn scheduled_playback_reuses_buffers_and_reopens_the_device() {
         let id = std::env::var("FFPLAYOUT_DECKLINK_TEST_DEVICE").unwrap();
         let program = ProgramFormat {
-            fps: FPS,
             sample_rate: RATE,
-            video_time_base: Rational(1, FPS as i32),
-            audio_time_base: TIME_BASE,
+            video_time_base: Rational(1, FPS),
+            audio_time_base: Rational(1, RATE as i32),
             audio_layout: ChannelLayout::STEREO,
         };
         let devices = decklink_devices().unwrap();
 
-        assert!(devices.iter().any(|(key, name)| key == &id || name == &id));
+        assert!(
+            devices
+                .iter()
+                .any(|device| device.id == id || device.name == id)
+        );
 
         ffmpeg_next::init().unwrap();
 

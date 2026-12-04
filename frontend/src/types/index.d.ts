@@ -91,6 +91,7 @@ declare global {
         ndi_available: boolean
         decklink_available: boolean
         decklink_devices: [id: string, name: string][]
+        decklink_frame_rates: Record<string, number[]>
         moq: OutputCodecOptions
         hls: OutputCodecOptions
         hls_native?: OutputCodecOptions

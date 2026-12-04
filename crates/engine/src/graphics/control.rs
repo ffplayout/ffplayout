@@ -404,7 +404,7 @@ mod tests {
             TextPreparation {
                 canvas_width: CANVAS.0,
                 canvas_height: CANVAS.1,
-                frames_per_second: 25,
+                frames_per_second: 25.0,
                 timing: TextTiming {
                     end_frame: fade.then_some(100),
                     ..Default::default()

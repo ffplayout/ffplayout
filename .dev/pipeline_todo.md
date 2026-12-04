@@ -267,7 +267,7 @@ To check reception, run
   worker. Use the Blackmagic Desktop Video SDK through a C++ bridge behind
   `decklink-output`, with SDK headers on macOS and Linux and MIDL on Windows.
   Load the driver at runtime.
-- [x] Discover outputs supporting 1080p25 UYVY over SDI. Schedule video and
+- [x] Discover supported progressive 1080p UYVY modes through 60 fps. Schedule video and
   48 kHz stereo PCM on the same timeline and reject unsupported settings.
 - [x] Add an opt-in playback and reopen test for virtual or physical devices.
 - [ ] Qualify the physical SDI output with a BNC loopback, including A/V sync

@@ -566,8 +566,9 @@ pub(super) fn engine_output_config(
     let fps = config
         .program
         .as_ref()
-        .map_or(output.fps, |program| program.fps)
-        .round() as u32;
+        .map_or(output.fps, |program| program.fps);
+    let frame_rate = ff_engine::program_frame_rate(fps)
+        .ok_or_else(|| ServiceError::Conflict("invalid program frame rate".into()))?;
 
     let logo = logo_config(config);
     let ffmpeg_log_level = config
@@ -584,7 +585,7 @@ pub(super) fn engine_output_config(
     let recording = recording_config(config)?;
 
     Ok(
-        OutputConfig::new(width, height, fps, ENGINE_AUDIO_SAMPLE_RATE)
+        OutputConfig::with_frame_rate(width, height, frame_rate, ENGINE_AUDIO_SAMPLE_RATE)
             .with_program_audio_layout(
                 config
                     .audio

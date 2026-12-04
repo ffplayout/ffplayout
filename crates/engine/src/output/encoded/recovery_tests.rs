@@ -196,7 +196,13 @@ impl Drop for Fixture {
 }
 
 fn write_frames(output: &mut EncodedOutput, frames: std::ops::Range<i64>, audio_pts: &mut i64) {
-    write_frames_with_layout(output, frames, audio_pts, ChannelLayout::STEREO);
+    write_frames_with_layout(
+        output,
+        frames,
+        audio_pts,
+        ChannelLayout::STEREO,
+        Rational(1, 25),
+    );
 }
 
 fn write_frames_with_layout(
@@ -204,6 +210,7 @@ fn write_frames_with_layout(
     frames: std::ops::Range<i64>,
     audio_pts: &mut i64,
     layout: ChannelLayout,
+    video_base: Rational,
 ) {
     for index in frames {
         let mut video = frame::Video::new(Pixel::YUV420P, 320, 180);
@@ -212,7 +219,7 @@ fn write_frames_with_layout(
         video.data_mut(1).fill(128);
         video.data_mut(2).fill(128);
         output.encode_video(&video).unwrap();
-        while *audio_pts < (index + 1) * 1920 {
+        while *audio_pts < (index + 1).rescale(video_base, Rational(1, 48_000)) {
             let size = output.audio_frame_size();
             let mut audio = frame::Audio::new(Sample::F32(Type::Planar), size, layout);
             audio.set_rate(48_000);
@@ -229,7 +236,9 @@ fn write_frames_with_layout(
             output.encode_audio(&audio).unwrap();
             *audio_pts += size as i64;
         }
-        output.advance_vtt_subtitles(index * 40).unwrap();
+        output
+            .advance_vtt_subtitles(index.rescale(video_base, Rational(1, 1000)))
+            .unwrap();
     }
 }
 
@@ -564,7 +573,7 @@ fn native_fmp4_keeps_video_audio_and_webvtt_on_the_program_clock() {
         ("libsvtav1", "av01.", "10"),
     ] {
         if codec::encoder::find_by_name(encoder).is_some() {
-            check_native_fmp4_program_clock(encoder, declaration, preset, false);
+            check_native_fmp4_program_clock(encoder, declaration, preset, false, Rational(25, 1));
         }
     }
 }
@@ -572,12 +581,83 @@ fn native_fmp4_keeps_video_audio_and_webvtt_on_the_program_clock() {
 #[test]
 #[ignore = "requires FFmpeg linked against SVT-AV1 with RTC preset 12 support"]
 fn native_fmp4_svt_av1_realtime_keeps_the_program_clock() {
-    check_native_fmp4_program_clock("libsvtav1", "av01.", "12", true);
+    check_native_fmp4_program_clock("libsvtav1", "av01.", "12", true, Rational(25, 1));
 }
 
-fn check_native_fmp4_program_clock(encoder: &str, declaration: &str, preset: &str, rtc: bool) {
+#[test]
+fn native_fmp4_keeps_fractional_video_rates_on_the_program_clock() {
+    ffmpeg::init().unwrap();
+
+    for numerator in [24_000, 30_000, 60_000] {
+        check_native_fmp4_program_clock(
+            "libx264",
+            "avc1.",
+            "ultrafast",
+            false,
+            Rational(numerator, 1001),
+        );
+    }
+}
+
+#[test]
+fn native_hls_cuts_six_second_segments_at_24_1_fps() {
     let fixture = Fixture::new();
-    let mut config = OutputConfig::new(320, 180, 25, 48_000);
+    let path = fixture.0.join("program.m3u8");
+    let mut config = OutputConfig::with_frame_rate(320, 180, Rational(241, 10), 48_000);
+    config.video_codec = "libx264".into();
+    config
+        .video_options
+        .insert("preset".into(), "ultrafast".into());
+    config
+        .muxer_options
+        .insert("ffplayout_packager".into(), "native".into());
+    let mut output = EncodedOutput::open(
+        path.to_str().unwrap(),
+        &config,
+        EncodedFormat::Hls {
+            variants: Vec::new(),
+            subtitle: None,
+            segment_seconds: 6,
+            list_size: 6,
+        },
+    )
+    .unwrap();
+
+    write_frames_with_layout(
+        &mut output,
+        0..320,
+        &mut 0,
+        ChannelLayout::STEREO,
+        config.video_time_base,
+    );
+    output.finish().unwrap();
+
+    let playlist = fs::read_to_string(path).unwrap();
+    let durations: Vec<f64> = playlist
+        .lines()
+        .filter_map(|line| line.strip_prefix("#EXTINF:"))
+        .map(|value| value.trim_end_matches(',').parse().unwrap())
+        .collect();
+
+    assert!(playlist.contains("#EXT-X-TARGETDURATION:6"));
+    assert_eq!(durations.len(), 3, "{playlist}");
+    assert!(
+        durations[..2]
+            .iter()
+            .all(|duration| (duration - 6.0).abs() <= 0.042),
+        "{playlist}"
+    );
+}
+
+fn check_native_fmp4_program_clock(
+    encoder: &str,
+    declaration: &str,
+    preset: &str,
+    rtc: bool,
+    rate: Rational,
+) {
+    let fixture = Fixture::new();
+    let mut config = OutputConfig::with_frame_rate(320, 180, rate, 48_000);
     config.video_codec = encoder.into();
     config.video_options.insert("preset".into(), preset.into());
     if rtc {
@@ -626,7 +706,15 @@ fn check_native_fmp4_program_clock(encoder: &str, declaration: &str, preset: &st
                 Some(30_000),
             )
             .unwrap();
-        write_frames(&mut output, start..start + 68, &mut (start * 1920));
+        let mut audio_pts = start.rescale(config.video_time_base, config.audio_time_base);
+
+        write_frames_with_layout(
+            &mut output,
+            start..start + 68,
+            &mut audio_pts,
+            ChannelLayout::STEREO,
+            config.video_time_base,
+        );
         output.finish().unwrap();
     }
 
@@ -677,6 +765,7 @@ fn check_native_fmp4_program_clock(encoder: &str, declaration: &str, preset: &st
             let mut input = format::input(&input_file).unwrap();
             let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
             let video = stream.index();
+            let video_base = stream.time_base();
             let audio = input
                 .streams()
                 .best(ffmpeg::media::Type::Audio)
@@ -692,13 +781,21 @@ fn check_native_fmp4_program_clock(encoder: &str, declaration: &str, preset: &st
             let mut decoded = 0;
             let mut raw = frame::Video::empty();
 
+            let mut min_pts = i64::MAX;
+            let mut max_pts = i64::MIN;
+            let mut packets = 0_i64;
+
             for (stream, packet) in input.packets() {
-                use ffmpeg::Rescale;
                 let pts = packet
                     .pts()
                     .unwrap()
                     .rescale(stream.time_base(), ffmpeg::rescale::TIME_BASE);
                 if stream.index() == video {
+                    let native_pts = packet.pts().unwrap();
+                    min_pts = min_pts.min(native_pts);
+                    max_pts = max_pts.max(native_pts);
+                    packets += 1;
+
                     if first_video.is_none() {
                         assert!(packet.is_key(), "{encoder}: {line}");
                         first_video = Some(pts);
@@ -716,6 +813,12 @@ fn check_native_fmp4_program_clock(encoder: &str, declaration: &str, preset: &st
                 decoded += 1;
             }
             assert!(decoded > 0, "{encoder}: {line}");
+            assert!(
+                (max_pts - min_pts)
+                    .abs_diff((packets - 1).rescale(config.video_time_base, video_base))
+                    <= 1,
+                "{encoder} {rate}: video rate was changed in {line}"
+            );
             total_video += decoded;
             let first_video = first_video.unwrap();
             assert!(
@@ -1402,7 +1505,7 @@ fn check_native_shared_audio(container: &str, surround: bool) {
     let mut output = open(&fixture);
 
     assert_eq!(output.audio_streams.len(), 1 + usize::from(surround));
-    write_frames_with_layout(&mut output, 0..100, &mut 0, layout);
+    write_frames_with_layout(&mut output, 0..100, &mut 0, layout, Rational(1, 25));
     output.finish().unwrap();
 
     let master_path = fixture.0.join("master.m3u8");
@@ -1558,7 +1661,7 @@ fn check_native_shared_audio(container: &str, surround: bool) {
     let before = fs::read_to_string(fixture.0.join(audio_name)).unwrap();
     let last = before.lines().last().unwrap();
     let mut output = open(&fixture);
-    write_frames_with_layout(&mut output, 0..25, &mut 0, layout);
+    write_frames_with_layout(&mut output, 0..25, &mut 0, layout, Rational(1, 25));
     output.finish().unwrap();
     let resumed = fs::read_to_string(fixture.0.join(audio_name)).unwrap();
     assert!(resumed.lines().any(|line| line == last));

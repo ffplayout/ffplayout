@@ -337,7 +337,16 @@ mod tests {
     fn delayed_video_encoder_does_not_block_audio_encoding() {
         ffmpeg_next::init().unwrap();
         let cfg = crate::OutputConfig::new(64, 36, 25, 48_000);
-        let video = open_video_encoder(0, &cfg, false, None, (64, 36), Some(50), false).unwrap();
+        let video = open_video_encoder(
+            0,
+            &cfg,
+            false,
+            None,
+            (64, 36),
+            Some(crate::output::encoding::video::VideoGop::Frames(50)),
+            false,
+        )
+        .unwrap();
         let audio =
             open_audio_encoder(1, &cfg, false, None, crate::ProgramAudioLayout::Stereo).unwrap();
         let mut workers = EncodingWorkers::start(vec![video], vec![audio]).unwrap();

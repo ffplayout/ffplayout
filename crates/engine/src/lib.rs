@@ -44,7 +44,7 @@ pub use control_live::{
     LiveIngestControl, LiveInputStatus, LiveListenerFailure, LiveListenerHealth, LiveListenerPhase,
 };
 pub use control_playback::{LiveSession, NavigationBlocked, PlaybackControl, PlaylistNavigation};
-pub use ff_devices::decklink_devices;
+pub use ff_devices::{DeckLinkDevice, decklink_devices, decklink_supports_rate};
 pub use ff_hls::SHARED_AUDIO_NAME as HLS_SHARED_AUDIO_NAME;
 pub use ff_hls::SURROUND_AUDIO_NAME as HLS_SURROUND_AUDIO_NAME;
 pub use graphics::clip::{ClipGraphics, ClipGraphicsPreparation};
@@ -74,8 +74,8 @@ pub use utils::{
         OutputConfig, OutputSize, ProgramAudioLayout, RecordingConfig, RecordingEncodeConfig,
         RgbaColor, StreamType, TextBackgroundConfig, TextConfig, TextOverlayState, TextPosition,
         TextScroll, TextWeight, VideoOptionChoice, VideoOptionKind, VideoOptionSpec,
-        VideoOptionVisibility, VideoOptions, audio_codec_uses_bitrate, validate_audio_options,
-        validate_audio_options_for_layout, validate_input_protocol_options,
+        VideoOptionVisibility, VideoOptions, audio_codec_uses_bitrate, program_frame_rate,
+        validate_audio_options, validate_audio_options_for_layout, validate_input_protocol_options,
         validate_live_demuxer_options, validate_output_metadata, validate_output_protocol_options,
         validate_video_options, video_codec_uses_bitrate, video_option_defaults,
         video_option_specs,
@@ -954,7 +954,7 @@ impl Playout {
 
 fn validate_playout_rates(config: &OutputConfig) -> Result<()> {
     anyhow::ensure!(
-        (1..=i32::MAX as u32).contains(&config.fps),
+        config.video_time_base.numerator() > 0 && config.video_time_base.denominator() > 0,
         "playout frame rate must be a positive FFmpeg frame rate"
     );
     anyhow::ensure!(

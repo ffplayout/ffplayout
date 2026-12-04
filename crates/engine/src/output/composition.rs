@@ -304,7 +304,7 @@ mod tests {
             TextPreparation {
                 canvas_width: 320,
                 canvas_height: 180,
-                frames_per_second: 25,
+                frames_per_second: 25.0,
                 timing: Default::default(),
             },
             Some(&budget),
@@ -358,7 +358,7 @@ mod tests {
             TextPreparation {
                 canvas_width: 1920,
                 canvas_height: 1080,
-                frames_per_second: 25,
+                frames_per_second: 25.0,
                 timing: Default::default(),
             },
         )
@@ -569,7 +569,7 @@ mod tests {
             TextPreparation {
                 canvas_width: 320,
                 canvas_height: 180,
-                frames_per_second: 25,
+                frames_per_second: 25.0,
                 timing: Default::default(),
             },
         )

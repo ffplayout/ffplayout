@@ -12,7 +12,7 @@ mod ndi;
 pub use decklink::decklink_devices;
 
 #[cfg(not(ffplayout_decklink))]
-pub fn decklink_devices() -> Result<Vec<(String, String)>> {
+pub fn decklink_devices() -> Result<Vec<DeckLinkDevice>> {
     anyhow::bail!("DeckLink is unavailable in this build")
 }
 
@@ -33,11 +33,34 @@ impl DeviceBackend {
 
 #[derive(Clone, Copy)]
 pub struct ProgramFormat {
-    pub fps: u32,
     pub sample_rate: u32,
     pub video_time_base: Rational,
     pub audio_time_base: Rational,
     pub audio_layout: ChannelLayout,
+}
+
+/// Progressive 1080-line SDI modes supported by the playout pipeline.
+const DECKLINK_MODES: [(Rational, u32); 8] = [
+    (Rational(24_000, 1_001), u32::from_be_bytes(*b"23ps")),
+    (Rational(24, 1), u32::from_be_bytes(*b"24ps")),
+    (Rational(25, 1), u32::from_be_bytes(*b"Hp25")),
+    (Rational(30_000, 1_001), u32::from_be_bytes(*b"Hp29")),
+    (Rational(30, 1), u32::from_be_bytes(*b"Hp30")),
+    (Rational(50, 1), u32::from_be_bytes(*b"Hp50")),
+    (Rational(60_000, 1_001), u32::from_be_bytes(*b"Hp59")),
+    (Rational(60, 1), u32::from_be_bytes(*b"Hp60")),
+];
+
+pub fn decklink_supports_rate(rate: Rational) -> bool {
+    DECKLINK_MODES
+        .iter()
+        .any(|(supported, _)| rate == *supported)
+}
+
+pub struct DeckLinkDevice {
+    pub id: String,
+    pub name: String,
+    pub frame_rates: Vec<Rational>,
 }
 
 pub struct Device(Backend);
@@ -74,7 +97,9 @@ impl Device {
         match &mut self.0 {
             #[cfg(feature = "ndi-output")]
             Backend::Ndi(output)
-                if _backend == DeviceBackend::Ndi && output.identifier() == _identifier =>
+                if _backend == DeviceBackend::Ndi
+                    && output.identifier() == _identifier
+                    && output.matches_program(_program) =>
             {
                 output.resize(_size)?;
 
@@ -86,7 +111,7 @@ impl Device {
             {
                 decklink::validate_format(_size, _program)?;
 
-                Ok(true)
+                Ok(output.matches_program(_program))
             }
             _ => Ok(false),
         }

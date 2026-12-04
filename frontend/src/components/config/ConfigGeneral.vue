@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import SourceOptionsEditor from '@/components/config/SourceOptionsEditor.vue'
@@ -20,6 +20,8 @@ const indexStore = useIndex()
 const logLevels = ['INFO', 'WARNING', 'ERROR']
 const notificationLevels = ['INFO', 'WARNING', 'ERROR', 'FATAL']
 const processingMode = ['folder', 'playlist']
+const frameRateList = useId()
+const programFrameRates = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60]
 const sourceOptionsValid = ref(true)
 
 type PathField = 'vtt_dummy' | 'filler' | 'task'
@@ -272,10 +274,8 @@ async function onSubmitPlayout() {
                 </label>
                 <fieldset v-if="configStore.playout.program" class="fieldset grid gap-3 sm:grid-cols-3">
                     <legend class="fieldset-legend">{{ t('config.programFormat') }}</legend>
-                    <label v-for="field in ['width', 'height', 'fps'] as const" :key="field" class="fieldset">
-                        <span class="fieldset-legend">{{
-                            t(field === 'fps' ? 'config.frameRate' : `config.${field}`)
-                        }}</span>
+                    <label v-for="field in ['width', 'height'] as const" :key="field" class="fieldset">
+                        <span class="fieldset-legend">{{ t(`config.${field}`) }}</span>
                         <input
                             v-model.number="configStore.playout.program[field]"
                             type="number"
@@ -284,6 +284,21 @@ async function onSubmitPlayout() {
                             required
                             class="input input-sm w-full"
                         />
+                    </label>
+                    <label class="fieldset">
+                        <span class="fieldset-legend">{{ t('config.frameRate') }}</span>
+                        <input
+                            v-model.number="configStore.playout.program.fps"
+                            :list="frameRateList"
+                            type="number"
+                            min="1"
+                            step="any"
+                            required
+                            class="input input-sm w-full"
+                        />
+                        <datalist :id="frameRateList">
+                            <option v-for="rate in programFrameRates" :key="rate" :value="rate" />
+                        </datalist>
                     </label>
                     <p class="sm:col-span-3 text-sm">{{ t('config.programFormatHelp') }}</p>
                 </fieldset>

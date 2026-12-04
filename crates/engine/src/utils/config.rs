@@ -389,7 +389,6 @@ pub struct OutputConfig {
     pub height: u32,
     pub desktop_window_size: Option<(u32, u32)>,
     pub desktop_fullscreen: bool,
-    pub fps: u32,
     pub sample_rate: u32,
     pub(crate) program_audio_layout: ProgramAudioLayout,
     pub video_time_base: Rational,
@@ -1557,8 +1556,40 @@ pub(crate) struct TextOverlaySnapshot {
     pub start_pts: Option<i64>,
 }
 
+/// Accept the conventional decimal names for broadcast rates at the API boundary.
+pub fn program_frame_rate(fps: f64) -> Option<Rational> {
+    if !(1.0..=f64::from(i32::MAX)).contains(&fps) {
+        return None;
+    }
+
+    for (nominal, label) in [(24, 23.976), (30, 29.97), (48, 47.952), (60, 59.94)] {
+        let rate = Rational(nominal * 1000, 1001);
+        if (fps - label).abs() < 1e-9
+            || (fps - f64::from(rate)).abs() < 1e-9
+            || (nominal == 24 && (fps - 23.98).abs() < 1e-9)
+        {
+            return Some(rate);
+        }
+    }
+
+    Some(Rational::from(fps))
+}
+
 impl OutputConfig {
+    pub fn frame_rate(&self) -> Rational {
+        self.video_time_base.invert()
+    }
+
     pub fn new(width: u32, height: u32, fps: u32, sample_rate: u32) -> Self {
+        Self::with_frame_rate(width, height, Rational(fps as i32, 1), sample_rate)
+    }
+
+    pub fn with_frame_rate(
+        width: u32,
+        height: u32,
+        frame_rate: Rational,
+        sample_rate: u32,
+    ) -> Self {
         Self {
             destinations: Vec::new(),
             forward_listener: None,
@@ -1576,10 +1607,9 @@ impl OutputConfig {
             desktop_window_size: None,
             desktop_fullscreen: false,
             output_timing_diagnostics: false,
-            fps,
             sample_rate,
             program_audio_layout: ProgramAudioLayout::default(),
-            video_time_base: Rational(1, fps as i32),
+            video_time_base: frame_rate.invert(),
             audio_time_base: Rational(1, sample_rate as i32),
             audio_effects: AudioEffectsControl::default(),
             loudness_scope: crate::LoudnessScope::Off,
@@ -1825,11 +1855,25 @@ impl FromStr for OutputSize {
 mod tests {
     use std::collections::BTreeMap;
 
+    use ffmpeg_next::Rational;
+
     use super::{
-        OutputSize, StreamType, audio_codec_uses_bitrate, validate_audio_options,
-        validate_output_protocol_options, validate_video_options, video_codec_uses_bitrate,
-        video_option_defaults,
+        OutputSize, StreamType, audio_codec_uses_bitrate, program_frame_rate,
+        validate_audio_options, validate_output_protocol_options, validate_video_options,
+        video_codec_uses_bitrate, video_option_defaults,
     };
+
+    #[test]
+    fn fractional_program_rates_use_exact_broadcast_ratios() {
+        assert_eq!(program_frame_rate(23.976), Some(Rational(24_000, 1001)));
+        assert_eq!(program_frame_rate(23.98), Some(Rational(24_000, 1001)));
+        assert_eq!(program_frame_rate(29.97), Some(Rational(30_000, 1001)));
+        assert_eq!(program_frame_rate(59.94), Some(Rational(60_000, 1001)));
+        assert_eq!(program_frame_rate(25.0), Some(Rational(25, 1)));
+        assert_eq!(program_frame_rate(60.0), Some(Rational(60, 1)));
+        assert_eq!(program_frame_rate(f64::from(i32::MAX) + 1.0), None);
+        assert_eq!(program_frame_rate(f64::NAN), None);
+    }
 
     #[test]
     fn validates_srt_latency_and_udp_packet_size() {

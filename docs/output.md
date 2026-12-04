@@ -277,13 +277,16 @@ on macOS.
 In **Settings → Outputs**, add a device output and select **DeckLink SDI**.
 Choose a discovered device. ffplayout stores its persistent ID when the driver
 provides one. The device display name also works when it is unique.
-The channel program must run at **25 fps**. The output scales to **1920×1080**
-and sends progressive UYVY with embedded **16-bit stereo PCM at 48 kHz**.
+The output scales to **1920×1080** and sends progressive UYVY at the channel
+program's frame rate with embedded **16-bit stereo PCM at 48 kHz**. Supported
+rates are 23.976, 24, 25, 29.97, 30, 50, 59.94 and 60 fps, subject to the selected
+device's capabilities. The device suggestions are filtered by the program rate.
+Saving a configuration checks the rate against the capabilities of detected
+devices. If a device is offline, its capabilities are checked when it opens.
 Mono is duplicated to stereo and 5.1 is downmixed. Video and audio use the same
-program timestamps, scheduled on the card's clock after a short preroll.
-The SDI signal runs at exactly 25 fps. To compensate for drift between the
-program and the card's clock, ffplayout can repeat or skip an image and adjust
-the audio sample count on the same timeline.
+program clock and are scheduled on the card after a short preroll. To compensate
+for drift between the program and the card's clock, ffplayout can repeat or skip
+an image and adjust the audio sample count on the same timeline.
 
 On macOS and Linux, set `FFPLAYOUT_DECKLINK_LIBRARY` to an absolute path to
 override the DeckLink runtime. This also lets you test with `virtual-decklink`

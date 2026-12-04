@@ -50,9 +50,9 @@ impl LiveDelay {
             })
     }
 
-    pub(super) fn new(latency: Duration, fps: u32, sample_rate: u32) -> Self {
+    pub(super) fn new(latency: Duration, fps: impl Into<f64>, sample_rate: u32) -> Self {
         let events_per_second =
-            f64::from(fps) + f64::from(sample_rate) / LIVE_AUDIO_FRAME_SAMPLES as f64;
+            fps.into() + f64::from(sample_rate) / LIVE_AUDIO_FRAME_SAMPLES as f64;
         let latency_events = (latency.as_secs_f64() * events_per_second).ceil() as usize;
 
         Self {

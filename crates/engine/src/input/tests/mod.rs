@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::Result;
-use ffmpeg_next::frame;
+use ffmpeg_next::{Rational, frame};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use super::diagnostics::LiveInputDiagnostics;
@@ -109,7 +109,7 @@ fn test_live_receiver(rx: mpsc::Receiver<LiveEvent>) -> LiveReceiver {
         live_session: None,
         abort: Arc::new(AtomicBool::new(false)),
         channel_id: 0,
-        fps: 25,
+        fps: Rational(25, 1),
         sample_rate: 48_000,
         audio_layout: Default::default(),
         loudness_control: LiveLoudnessControl::new(false, LiveLoudnessConfig::default()),
@@ -1193,7 +1193,7 @@ fn live_gap_padding_keeps_previous_text_until_the_new_frame_arrives() {
         TextPreparation {
             canvas_width: 64,
             canvas_height: 64,
-            frames_per_second: 25,
+            frames_per_second: 25.0,
             timing: Default::default(),
         },
     )
@@ -1620,6 +1620,89 @@ fn live_tracks_stay_synchronized_through_joint_clock_resets() {
     assert_eq!(wrapper.live.session_source_start_seconds, Some(0.0));
     assert_eq!(wrapper.output.video_frames, 100);
     assert_eq!(wrapper.output.audio_frames, 100);
+}
+
+#[test]
+fn fractional_program_clock_keeps_audio_and_video_aligned_across_live_takeover() {
+    use ffmpeg_next::{Rescale, Rounding, format::Pixel};
+
+    for nominal in [24_i64, 30, 60] {
+        let rate = Rational((nominal * 1000) as i32, 1001);
+        let sample_pts = |video_pts: i64| {
+            video_pts.rescale_with(rate.invert(), Rational(1, 48_000), Rounding::Up)
+        };
+        let start = nominal * 3600 * 12 + 1;
+        let source = nominal * 40 + 1;
+        let frames = 1000;
+        let (tx, rx) = mpsc::channel();
+        let mut live = test_live_receiver(rx);
+        let mut output = CountingOutput::default();
+        let control = crate::PlaybackControl::default();
+        let mut video = frame::Video::new(Pixel::YUV420P, 16, 16);
+        live.fps = rate;
+        live.source_has_audio = true;
+        let mut wrapper = LiveOverrideOutput::new(&mut output, &mut live, &control);
+
+        video.set_pts(Some(start - 1));
+        wrapper.encode_video(&video).unwrap();
+        let audio_start = sample_pts(start - 1);
+        wrapper
+            .encode_audio(&audio_frame(
+                audio_start,
+                (sample_pts(start) - audio_start) as usize,
+            ))
+            .unwrap();
+
+        wrapper.live.active = true;
+        wrapper.start_live_session(source as f64 / f64::from(rate));
+
+        for index in 0..frames {
+            let frame_pts = source + index;
+            let source_audio = sample_pts(frame_pts);
+            let samples = (sample_pts(frame_pts + 1) - source_audio) as usize;
+            let mut input = crate::utils::ffmpeg::reference_video_frame(&video).unwrap();
+            input.set_pts(Some(frame_pts));
+
+            wrapper.encode_live_video_frame(input).unwrap();
+            wrapper
+                .encode_live_audio_frame(audio_frame(source_audio, samples))
+                .unwrap();
+
+            assert_eq!(wrapper.live.video_pts, start + index + 1, "{rate}");
+            assert_eq!(
+                wrapper.live.audio_pts,
+                sample_pts(start + index + 1),
+                "{rate}"
+            );
+        }
+
+        tx.send(LiveEvent::Ended(0)).unwrap();
+        wrapper.pump_live().unwrap();
+        assert!(!wrapper.live.active);
+
+        // A new clip starts at the old file position immediately after live.
+        let mut input = crate::utils::ffmpeg::reference_video_frame(&video).unwrap();
+        input.set_pts(Some(start));
+        let next_samples = (sample_pts(start + 1) - sample_pts(start)) as usize;
+        assert!(
+            wrapper
+                .wait_for_file_playback()
+                .unwrap_err()
+                .is::<super::live::LiveEnded>()
+        );
+        wrapper.encode_video(&input).unwrap();
+        wrapper
+            .encode_audio(&audio_frame(sample_pts(start), next_samples))
+            .unwrap();
+
+        assert_eq!(wrapper.live.video_pts, start + frames + 1, "{rate}");
+        assert_eq!(
+            wrapper.live.audio_pts,
+            sample_pts(start + frames + 1),
+            "{rate}"
+        );
+        assert_eq!(wrapper.output.video_frames, frames as usize + 2, "{rate}");
+    }
 }
 
 #[test]
@@ -2079,12 +2162,12 @@ fn timestamp_roundtrips_do_not_add_frames_or_samples() {
     for rate in [25, 30, 44_100, 48_000] {
         for pts in [7, 29, 103, 9999, 3_456_789_123] {
             assert_eq!(
-                super::playback::seconds_to_pts(rate, pts as f64 / f64::from(rate)),
+                super::playback::seconds_to_pts(f64::from(rate), pts as f64 / f64::from(rate)),
                 pts
             );
         }
         assert_eq!(
-            super::playback::seconds_to_pts(rate, 7.25 / f64::from(rate)),
+            super::playback::seconds_to_pts(f64::from(rate), 7.25 / f64::from(rate)),
             8
         );
     }
@@ -2445,19 +2528,19 @@ fn busy_live_queue_observes_skip_and_restart_between_frames() {
 
 #[test]
 fn passes_through_source_pts_before_resume_is_prepared() {
-    assert_eq!(resume_pts(25, None, &mut None, 100, 40), 100);
+    assert_eq!(resume_pts(25.0, None, &mut None, 100, 40), 100);
 }
 
 #[test]
 fn floors_source_pts_at_the_current_timeline_position() {
-    assert_eq!(resume_pts(25, None, &mut None, 10, 40), 40);
+    assert_eq!(resume_pts(25.0, None, &mut None, 10, 40), 40);
 }
 
 #[test]
 fn shifts_source_pts_to_the_resume_point_on_first_call() {
     let mut shift = None;
     // Resume at 10s into the file; the live source reports pts 0 (2s @ 25fps).
-    let pts = resume_pts(25, Some(10.0), &mut shift, 0, 0);
+    let pts = resume_pts(25.0, Some(10.0), &mut shift, 0, 0);
     assert_eq!(pts, 250);
     assert_eq!(shift, Some(10.0));
 }
@@ -2466,7 +2549,7 @@ fn shifts_source_pts_to_the_resume_point_on_first_call() {
 fn reuses_an_already_established_shift_for_subsequent_calls() {
     let mut shift = Some(5.0);
     // Even though resume_at_seconds now differs, an existing shift wins.
-    let pts = resume_pts(48_000, Some(999.0), &mut shift, 48_000, 0);
+    let pts = resume_pts(48_000.0, Some(999.0), &mut shift, 48_000, 0);
     assert_eq!(pts, 48_000 * 6);
     assert_eq!(shift, Some(5.0));
 }
@@ -2474,7 +2557,7 @@ fn reuses_an_already_established_shift_for_subsequent_calls() {
 #[test]
 fn never_returns_pts_below_the_current_timeline_floor() {
     let mut shift = Some(-5.0);
-    let pts = resume_pts(25, Some(1.0), &mut shift, 0, 1_000);
+    let pts = resume_pts(25.0, Some(1.0), &mut shift, 0, 1_000);
     assert_eq!(pts, 1_000);
 }
 
@@ -2945,7 +3028,7 @@ fn live_frame_sender_reports_disconnected_channel() {
 
 #[test]
 fn pump_live_ignores_frames_from_stale_sessions() {
-    let (tx, rx) = mpsc::sync_channel(live_channel_capacity(25));
+    let (tx, rx) = mpsc::sync_channel(live_channel_capacity(Rational(25, 1)));
     tx.send(LiveEvent::Video(
         2,
         frame::Video::empty(),

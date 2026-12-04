@@ -44,12 +44,12 @@ impl Device {
     }
 
     pub(super) fn update(
-        mut current: Option<Self>,
+        current: Option<Self>,
         destination: &OutputDestination,
         program: &OutputConfig,
         control: &PipelineControl,
     ) -> Result<Option<Self>> {
-        if let Some(device) = current.as_mut()
+        if let Some(mut device) = current
             && let OutputTarget::Device {
                 backend,
                 identifier,
@@ -59,13 +59,11 @@ impl Device {
             let (size, format) = device_format(*backend, destination, program)?;
 
             if device.0.reconfigure(*backend, identifier, size, format)? {
-                return Ok(current);
+                return Ok(Some(device));
             }
         }
 
-        // Release the current device before opening its replacement.
-        drop(current);
-
+        // The current device's scope ends before its replacement takes the lease.
         Self::open(destination, program, control)
     }
 
@@ -105,7 +103,6 @@ fn device_format(
     Ok((
         (output.width, output.height),
         ProgramFormat {
-            fps: program.fps,
             sample_rate: program.sample_rate,
             video_time_base: program.video_time_base,
             audio_time_base: program.audio_time_base,

@@ -4,25 +4,25 @@ use anyhow::{Context, Result, ensure};
 use ffmpeg_next::{ChannelLayout, Packet, Rational, Rescale, codec, frame, software::resampling};
 
 use crate::{
-    OutputConfig, benchmark::Stage, playout::DecodeRecovery,
+    OutputConfig,
+    benchmark::Stage,
+    output::encoding::{
+        AudioOutputStream, VideoOutputStream,
+        audio::{AudioFrameBuffer, open_audio_encoder},
+        video::{VideoGop, open_video_encoder, stream_gop_size},
+    },
+    playout::DecodeRecovery,
     utils::config::engine_audio_sample_format,
 };
 
-use super::{
-    super::encoding::{
-        AudioOutputStream, VideoOutputStream,
-        audio::{AudioFrameBuffer, open_audio_encoder},
-        video::{open_video_encoder, stream_gop_size},
-    },
-    ForwardMode, Track,
-};
+use super::{ForwardMode, Track};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Profile {
     pub(super) mode: ForwardMode,
     pub(super) resize: bool,
     pub(super) dimensions: (u32, u32),
-    fps: u32,
+    fps: Rational,
     sample_rate: u32,
     video: String,
     video_options: BTreeMap<String, String>,
@@ -42,7 +42,7 @@ impl Profile {
             } else {
                 (0, 0)
             },
-            fps: cfg.fps,
+            fps: cfg.frame_rate(),
             sample_rate: cfg.sample_rate,
             video: cfg.video_codec.clone(),
             video_options: cfg.video_options.clone(),
@@ -59,7 +59,7 @@ impl Profile {
         } else {
             (width, height)
         };
-        let mut cfg = OutputConfig::new(width, height, self.fps, self.sample_rate);
+        let mut cfg = OutputConfig::with_frame_rate(width, height, self.fps, self.sample_rate);
         cfg.video_codec = self.video.clone();
         cfg.video_options = self.video_options.clone();
         cfg.audio_codec = self.audio.clone();
@@ -130,7 +130,7 @@ impl TrackEncoder {
                 global_header,
                 None,
                 (decoder.width(), decoder.height()),
-                Some(stream_gop_size(cfg.fps)),
+                Some(VideoGop::Frames(stream_gop_size(cfg.frame_rate()))),
                 true,
             )
             .context("opening forwarding video encoder")?;

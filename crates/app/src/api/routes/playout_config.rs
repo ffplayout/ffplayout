@@ -8,6 +8,7 @@ use axum::{
     Json,
     extract::{Path as AxumPath, Query, State},
 };
+use ff_engine::{DeckLinkDevice, DeviceBackend, decklink_devices, program_frame_rate};
 use ff_graphics::style::LogoStyle;
 use protect_axum::authorities::AuthDetails;
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,46 @@ use crate::{
 };
 
 use super::control::{acquire_process_command, restart_channel};
+
+fn validate_decklink_devices(
+    config: &PlayoutConfig,
+    devices: &[DeckLinkDevice],
+) -> Result<(), ServiceError> {
+    for output in config.active_outputs().filter(|output| {
+        output.mode == OutputMode::Device
+            && output.device_backend().ok() == Some(DeviceBackend::DeckLink)
+    }) {
+        let identifier = output.device_identifier.trim();
+        let mut matches = devices
+            .iter()
+            .filter(|device| device.id == identifier || device.name == identifier);
+        let Some(device) = matches.next() else {
+            continue;
+        };
+        if matches.next().is_some() {
+            return Err(ServiceError::BadRequest(format!(
+                "DeckLink device {identifier:?} is ambiguous. Select its hardware ID",
+            )));
+        }
+
+        if !program_frame_rate(output.fps).is_some_and(|rate| device.frame_rates.contains(&rate)) {
+            return Err(ServiceError::BadRequest(format!(
+                "DeckLink device {:?} does not support 1080p at {} fps. Select a compatible device or change the program frame rate",
+                device.name, output.fps,
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+async fn discover_decklink_devices() -> Vec<DeckLinkDevice> {
+    tokio::task::spawn_blocking(decklink_devices)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default()
+}
 
 #[derive(Debug, Serialize)]
 pub struct CodecOption {
@@ -78,6 +119,7 @@ pub struct PlayoutCodecOptions {
     pub ndi_available: bool,
     pub decklink_available: bool,
     pub decklink_devices: Vec<(String, String)>,
+    pub decklink_frame_rates: std::collections::BTreeMap<String, Vec<f64>>,
     pub moq: OutputCodecOptions,
     pub hls: OutputCodecOptions,
     pub hls_native: OutputCodecOptions,
@@ -705,6 +747,12 @@ pub async fn update_playout_config(
         .map_err(ServiceError::BadRequest)?;
     validate_program_audio(&data, &data.audio)?;
     data.validate_outputs().map_err(ServiceError::BadRequest)?;
+    if data.active_outputs().any(|output| {
+        output.mode == OutputMode::Device
+            && output.device_backend().ok() == Some(DeviceBackend::DeckLink)
+    }) {
+        validate_decklink_devices(&data, &discover_decklink_devices().await)?;
+    }
     data.recording
         .validate()
         .map_err(ServiceError::BadRequest)?;
@@ -1138,20 +1186,32 @@ pub async fn get_playout_codecs(
 
     let decklink_available = ff_engine::DeviceBackend::DeckLink.is_available();
     let decklink_devices = if decklink_available {
-        tokio::task::spawn_blocking(ff_engine::decklink_devices)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default()
+        discover_decklink_devices().await
     } else {
         Vec::new()
     };
+
+    let decklink_frame_rates = decklink_devices
+        .iter()
+        .map(|device| {
+            (
+                device.id.clone(),
+                device.frame_rates.iter().copied().map(f64::from).collect(),
+            )
+        })
+        .collect();
+    let decklink_devices = decklink_devices
+        .into_iter()
+        .filter(|device| !device.frame_rates.is_empty())
+        .map(|device| (device.id, device.name))
+        .collect();
 
     Ok(Json(PlayoutCodecOptions {
         desktop_available: cfg!(any(feature = "desktop", feature = "desktop-cpu")),
         ndi_available: cfg!(feature = "ndi-output"),
         decklink_available,
         decklink_devices,
+        decklink_frame_rates,
         moq: moq_output_codec_options(),
         hls: output_codec_options(ff_engine::FfmpegOutputTarget::Hls),
         hls_native: output_codec_options(ff_engine::FfmpegOutputTarget::HlsNative),
@@ -1167,8 +1227,38 @@ pub async fn get_playout_codecs(
 mod tests {
     use std::sync::Arc;
 
-    use super::{requires_playout_restart, running_listener_port_in_use};
+    use super::{
+        DeckLinkDevice, requires_playout_restart, running_listener_port_in_use,
+        validate_decklink_devices,
+    };
     use crate::utils::config::{LiveInput, OutputMode, PlayoutConfig};
+
+    #[test]
+    fn decklink_validation_rejects_a_known_card_at_an_unsupported_rate() {
+        let mut config = PlayoutConfig::default();
+        config.output.enabled = true;
+        config.output.mode = OutputMode::Device;
+        config.output.device_backend = "decklink".into();
+        config.output.device_identifier = "id:25".into();
+        config.output.fps = 59.94;
+        let cards = [DeckLinkDevice {
+            id: "id:25".into(),
+            name: "Studio SDI".into(),
+            frame_rates: vec![ff_engine::program_frame_rate(25.0).unwrap()],
+        }];
+
+        let error = validate_decklink_devices(&config, &cards)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Studio SDI") && error.contains("59.94"));
+        assert!(validate_decklink_devices(&config, &[]).is_ok());
+
+        config.output.device_identifier = "Studio SDI".into();
+        assert!(validate_decklink_devices(&config, &cards).is_err());
+
+        config.output.fps = 25.0;
+        assert!(validate_decklink_devices(&config, &cards).is_ok());
+    }
 
     #[test]
     fn ndi_resolution_changes_are_live_with_an_independent_recording() {

@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::Result;
-use ffmpeg_next::{Packet, Rational, Rescale, codec, format, frame, rescale};
+use ffmpeg_next::{Packet, Rational, Rescale, Rounding, codec, format, frame, rescale};
 
 mod audio;
 mod demux;
@@ -372,7 +372,11 @@ pub(super) fn play<O: FrameOutput>(
         benchmark::measure(Stage::Vtt, || {
             output.write_vtt_subtitles(
                 media_path,
-                initial.video_pts * 1_000 / i64::from(cfg.fps),
+                initial.video_pts.rescale_with(
+                    cfg.video_time_base,
+                    Rational(1, 1_000),
+                    Rounding::Zero,
+                ),
                 plan.seek_us / 1_000,
                 plan.subtitle_end_ms,
             )

@@ -33,25 +33,25 @@ impl TimestampUpdate {
         stage: &str,
         track: &str,
         source_pts: i64,
-        rate: i64,
+        rate: f64,
         channel_id: i32,
     ) {
         if let Some(correction) = self.correction {
             let seconds = |pts: Option<i64>| {
                 pts.map_or_else(
                     || "unavailable".into(),
-                    |pts| format!("{:.3}", pts as f64 / rate as f64),
+                    |pts| format!("{:.3}", pts as f64 / rate),
                 )
             };
             if correction == TimestampCorrection::ReferenceRecovery {
                 warn!(channel = channel_id;
                     "live {track} timestamp mapping recovered from counterpart at {:.3} s (stage={stage}, expected_s={}, reference_s={}, offset_s={:.3})",
-                    self.pts as f64 / rate as f64, seconds(self.expected_pts), seconds(self.reference_pts), self.offset as f64 / rate as f64
+                    self.pts as f64 / rate, seconds(self.expected_pts), seconds(self.reference_pts), self.offset as f64 / rate
                 );
             } else {
                 warn!(channel = channel_id;
                     "live {track} timestamp discontinuity ({correction:?}): {:.3} s corrected to {:.3} s (stage={stage}, expected_s={}, reference_s={}, offset_s={:.3})",
-                    source_pts as f64 / rate as f64, self.pts as f64 / rate as f64, seconds(self.expected_pts), seconds(self.reference_pts), self.offset as f64 / rate as f64
+                    source_pts as f64 / rate, self.pts as f64 / rate, seconds(self.expected_pts), seconds(self.reference_pts), self.offset as f64 / rate
                 );
             }
         }
@@ -88,7 +88,7 @@ impl LiveTimestampTracker {
         ticks_per_second: i64,
         now: Instant,
     ) -> TimestampUpdate {
-        self.normalize_with_reference(source_pts, duration_pts, ticks_per_second, None, now)
+        self.normalize_with_reference(source_pts, duration_pts, ticks_per_second as f64, None, now)
     }
 
     pub(crate) fn next_pts(&self) -> Option<i64> {
@@ -103,7 +103,7 @@ impl LiveTimestampTracker {
         &mut self,
         source_pts: i64,
         duration_pts: i64,
-        ticks_per_second: i64,
+        ticks_per_second: f64,
         reference_pts: Option<i64>,
         now: Instant,
     ) -> TimestampUpdate {
@@ -116,8 +116,8 @@ impl LiveTimestampTracker {
         self.reference_pts = reference_pts;
 
         if let Some(expected) = self.next_pts {
-            let threshold = (DISCONTINUITY.as_secs_f64() * ticks_per_second as f64) as i64;
-            let tolerance = (DELIVERY_TOLERANCE.as_secs_f64() * ticks_per_second as f64) as i64;
+            let threshold = (DISCONTINUITY.as_secs_f64() * ticks_per_second) as i64;
+            let tolerance = (DELIVERY_TOLERANCE.as_secs_f64() * ticks_per_second) as i64;
             // A burst can present video after packet loss before the matching
             // buffered audio. Two video frames then falsely confirm a reset.
             // Once the other track confirms the original clock, release that
@@ -143,11 +143,11 @@ impl LiveTimestampTracker {
                 .map(|previous| now.saturating_duration_since(previous))
                 .unwrap_or_default();
             let delivery_gap =
-                (elapsed.as_secs_f64() * ticks_per_second as f64) as i64 - self.duration_pts;
+                (elapsed.as_secs_f64() * ticks_per_second) as i64 - self.duration_pts;
             let counterpart_supports_gap =
                 reference_pts.is_some_and(|reference| pts <= reference.saturating_add(tolerance));
             let candidate_offset = expected.saturating_sub(source_pts);
-            let confirmation_tolerance = duration_pts.max(ticks_per_second / 200).max(1);
+            let confirmation_tolerance = duration_pts.max((ticks_per_second / 200.0) as i64).max(1);
             let confirmed_jump = self.pending_offset.is_some_and(|pending| {
                 candidate_offset.abs_diff(pending) <= confirmation_tolerance as u64
             });
@@ -157,8 +157,7 @@ impl LiveTimestampTracker {
             // followed by a second frame confirming the new source position.
             let bounded_gap = difference > 0
                 && difference
-                    <= (MAX_COUNTERPART_SUPPORTED_GAP.as_secs_f64() * ticks_per_second as f64)
-                        as i64
+                    <= (MAX_COUNTERPART_SUPPORTED_GAP.as_secs_f64() * ticks_per_second) as i64
                 && reference_pts.is_some_and(|reference| reference > expected && reference < pts);
             let counterpart_advanced_into_gap = bounded_gap
                 && reference_advance > self.duration_pts.max(duration_pts).saturating_mul(2);
@@ -378,7 +377,7 @@ mod tests {
         let mut clock = LiveTimestampTracker::default();
         clock.normalize(0, 1024, RATE, now);
         let after_packet_loss =
-            clock.normalize_with_reference(RATE * 2, 1024, RATE, Some(RATE * 2), now);
+            clock.normalize_with_reference(RATE * 2, 1024, RATE as f64, Some(RATE * 2), now);
         assert_eq!(after_packet_loss.pts, RATE * 2);
         assert_eq!(after_packet_loss.correction, None);
     }
@@ -387,7 +386,13 @@ mod tests {
     fn advancing_audio_preserves_a_missing_video_gop_before_audio_catches_up() {
         let now = Instant::now();
         let mut video = LiveTimestampTracker::default();
-        video.normalize_with_reference(1_201_581_000, 40_000, 1_000_000, Some(1_201_600_000), now);
+        video.normalize_with_reference(
+            1_201_581_000,
+            40_000,
+            1_000_000.0,
+            Some(1_201_600_000),
+            now,
+        );
         // Server trace: two seconds of video are missing, but audio has
         // advanced into that interval. Arrival timing alone resembles a reset.
         for (source, reference, expected, correction) in [
@@ -401,7 +406,7 @@ mod tests {
             (1_203_661_000, 1_202_046_000, 1_203_661_000, None),
         ] {
             let update =
-                video.normalize_with_reference(source, 40_000, 1_000_000, Some(reference), now);
+                video.normalize_with_reference(source, 40_000, 1_000_000.0, Some(reference), now);
             assert_eq!(update.pts, expected);
             assert_eq!(update.correction, correction);
         }
@@ -420,7 +425,7 @@ mod tests {
                 let update = video.normalize_with_reference(
                     source,
                     40_000,
-                    1_000_000,
+                    1_000_000.0,
                     Some(expected + if index == 0 { 20_000 } else { lead }),
                     now + Duration::from_millis(index as u64 * 40),
                 );
@@ -444,7 +449,7 @@ mod tests {
             let update = video.normalize_with_reference(
                 source,
                 40_000,
-                1_000_000,
+                1_000_000.0,
                 Some(expected + 20_000),
                 now + Duration::from_millis(index as u64 * 40),
             );
@@ -464,16 +469,16 @@ mod tests {
     fn delayed_counterpart_recovers_a_gap_mistaken_for_a_clock_reset() {
         let now = Instant::now();
         let mut video = LiveTimestampTracker::default();
-        video.normalize_with_reference(0, 40_000, 1_000_000, Some(0), now);
+        video.normalize_with_reference(0, 40_000, 1_000_000.0, Some(0), now);
         // Video after a gap reaches the coordinator before buffered audio.
         // With only the stale audio reference, the two frames look like a reset.
-        video.normalize_with_reference(1_840_000, 40_000, 1_000_000, Some(0), now);
-        video.normalize_with_reference(1_880_000, 40_000, 1_000_000, Some(0), now);
+        video.normalize_with_reference(1_840_000, 40_000, 1_000_000.0, Some(0), now);
+        video.normalize_with_reference(1_880_000, 40_000, 1_000_000.0, Some(0), now);
         // Continuous audio subsequently catches up on its original clock.
         for index in 0..20 {
             let source = 1_920_000 + index * 40_000;
             let update =
-                video.normalize_with_reference(source, 40_000, 1_000_000, Some(source), now);
+                video.normalize_with_reference(source, 40_000, 1_000_000.0, Some(source), now);
             assert_eq!(
                 update.pts, source,
                 "a confirmed common source clock must remove the stale per-track offset"

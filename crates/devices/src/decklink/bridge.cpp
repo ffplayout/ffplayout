@@ -25,7 +25,6 @@ constexpr int width = 1920;
 constexpr int height = 1080;
 constexpr int stride = width * 2;
 constexpr int sample_rate = 48000;
-constexpr int frame_duration = sample_rate / 25;
 constexpr unsigned preroll = 4;
 constexpr unsigned pool_size = 12;
 
@@ -135,7 +134,7 @@ std::string device_id(IDeckLink& device, const std::string& name)
     return name;
 }
 
-bool supports_mode(IDeckLinkOutput_v14_2_1& output)
+bool supports_mode(IDeckLinkOutput_v14_2_1& output, BMDDisplayMode mode)
 {
     BMDDisplayMode actual{};
 #ifdef _WIN32
@@ -143,9 +142,9 @@ bool supports_mode(IDeckLinkOutput_v14_2_1& output)
 #else
     bool supported = false;
 #endif
-    return output.DoesSupportVideoMode(bmdVideoConnectionSDI, bmdModeHD1080p25, bmdFormat8BitYUV,
+    return output.DoesSupportVideoMode(bmdVideoConnectionSDI, mode, bmdFormat8BitYUV,
         bmdNoVideoOutputConversion, bmdSupportedVideoModeDefault, &actual, &supported) == S_OK
-        && supported && actual == bmdModeHD1080p25;
+        && supported && actual == mode;
 }
 
 struct Slot {
@@ -222,6 +221,8 @@ struct Playback {
     bool video_enabled = false;
     bool audio_enabled = false;
     bool started = false;
+    int64_t frame_duration;
+    int64_t time_scale;
     std::optional<int64_t> first_video;
     std::optional<int64_t> first_audio;
 
@@ -260,10 +261,10 @@ struct Playback {
             output->GetBufferedAudioSampleFrameCount(&audio) != S_OK)
             return "querying preroll buffers";
         if (!first_video || !first_audio || video < preroll ||
-            audio < (preroll - 1) * frame_duration) return nullptr;
+            audio * time_scale < (preroll - 1) * frame_duration * sample_rate) return nullptr;
         if (output->EndAudioPreroll() != S_OK) return "ending audio preroll";
         const auto start = *first_video < *first_audio ? *first_video : *first_audio;
-        if (output->StartScheduledPlayback(start, sample_rate, 1.0) != S_OK)
+        if (output->StartScheduledPlayback(start, time_scale, 1.0) != S_OK)
             return "starting scheduled playback";
         started = true;
         return nullptr;
@@ -272,7 +273,8 @@ struct Playback {
 }
 
 extern "C" const char* ff_decklink_devices(const char* path, void* context,
-                                          void (*device)(void*, const char*, const char*))
+                                          const uint32_t* modes, unsigned count,
+                                          void (*device)(void*, const char*, const char*, uint32_t))
 try {
     Runtime runtime;
     if (const auto* error = runtime.open(path)) return error;
@@ -282,19 +284,27 @@ try {
     while (devices->Next(&raw) == S_OK && raw) {
         const Com<IDeckLink> card(raw);
         const auto output = query<IDeckLinkOutput_v14_2_1>(*card, IID_IDeckLinkOutput_v14_2_1);
-        if (!output || !supports_mode(*output)) continue;
+        if (!output) continue;
+        uint32_t supported = 0;
+        for (unsigned index = 0; index < count; ++index)
+            if (supports_mode(*output, static_cast<BMDDisplayMode>(modes[index])))
+                supported |= uint32_t{1} << index;
         const auto name = display_name(*card);
         const auto id = device_id(*card, name);
-        if (!id.empty()) device(context, id.c_str(), name.c_str());
+        if (!id.empty()) device(context, id.c_str(), name.c_str(), supported);
     }
     return nullptr;
 } catch (...) {
     return "enumerating DeckLink devices";
 }
 
-extern "C" const char* ff_decklink_open(const char* path, const char* identifier, void** handle)
+extern "C" const char* ff_decklink_open(const char* path, const char* identifier, uint32_t mode_id,
+                                          int64_t frame_duration, int64_t time_scale, void** handle)
 try {
     auto playback = std::make_unique<Playback>();
+    const auto mode = static_cast<BMDDisplayMode>(mode_id);
+    playback->frame_duration = frame_duration;
+    playback->time_scale = time_scale;
     if (const auto* error = playback->runtime.open(path)) return error;
     auto devices = playback->runtime.iterator();
     if (!devices) return "DeckLink device iterator unavailable; check the Desktop Video driver";
@@ -320,7 +330,7 @@ try {
 
     playback->output = query<IDeckLinkOutput_v14_2_1>(*selected, IID_IDeckLinkOutput_v14_2_1);
     auto& output = playback->output;
-    if (!output || !supports_mode(*output)) return "device does not support 1080p25 UYVY over SDI";
+    if (!output || !supports_mode(*output, mode)) return "device does not support the configured progressive 1080 SDI mode";
     const auto config = query<IDeckLinkConfiguration>(*selected, IID_IDeckLinkConfiguration);
     int64_t connection = 0;
     if (!config ||
@@ -329,8 +339,8 @@ try {
          config->SetInt(bmdDeckLinkConfigVideoOutputConnection, bmdVideoConnectionSDI) != S_OK))
         return "selecting the SDI output connection";
 
-    if (output->EnableVideoOutput(bmdModeHD1080p25, bmdVideoOutputFlagDefault) != S_OK)
-        return "enabling 1080p25 video";
+    if (output->EnableVideoOutput(mode, bmdVideoOutputFlagDefault) != S_OK)
+        return "enabling progressive 1080 video";
     playback->video_enabled = true;
     if (output->EnableAudioOutput(bmdAudioSampleRate48kHz, bmdAudioSampleType16bitInteger, 2,
                                   bmdAudioOutputStreamTimestamped) != S_OK)
@@ -361,7 +371,7 @@ extern "C" int ff_decklink_clock(void* handle, int64_t* time)
     auto& playback = *static_cast<Playback*>(handle);
     if (!playback.started) return 0;
     double speed = 0;
-    return playback.output->GetScheduledStreamTime(sample_rate, time, &speed) == S_OK ? 1 : -1;
+    return playback.output->GetScheduledStreamTime(playback.time_scale, time, &speed) == S_OK ? 1 : -1;
 }
 
 extern "C" const char* ff_decklink_buffer(void* handle, unsigned* index, void** bytes,
@@ -391,9 +401,9 @@ extern "C" const char* ff_decklink_video(void* handle, unsigned index, int64_t p
     auto& slot = playback.callback->slots[index];
     for (unsigned frame = 0; frame < count; ++frame) {
         ++slot.in_flight;
-        const auto time = pts + frame * frame_duration;
+        const auto time = pts + frame * playback.frame_duration;
         if (playback.output->ScheduleVideoFrame(playback.frames[index].get(), time,
-                                                frame_duration, sample_rate) != S_OK) {
+                                                playback.frame_duration, playback.time_scale) != S_OK) {
             --slot.in_flight;
             return "scheduling video";
         }
@@ -408,7 +418,7 @@ extern "C" const char* ff_decklink_audio(void* handle, int16_t* pcm, uint32_t co
     auto& playback = *static_cast<Playback*>(handle);
     if (playback.output->ScheduleAudioSamples(pcm, count, pts, sample_rate, written) != S_OK)
         return "scheduling audio";
-    if (*written && !playback.first_audio) playback.first_audio = pts;
+    if (*written && !playback.first_audio) playback.first_audio = pts * (playback.time_scale / sample_rate);
     const auto* error = playback.start_if_ready();
     *running = playback.started;
     return error;

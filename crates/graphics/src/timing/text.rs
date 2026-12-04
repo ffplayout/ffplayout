@@ -12,7 +12,7 @@ pub struct TextTiming {
 pub struct TextPreparation {
     pub canvas_width: u32,
     pub canvas_height: u32,
-    pub frames_per_second: u32,
+    pub frames_per_second: f64,
     pub timing: TextTiming,
 }
 
@@ -35,7 +35,7 @@ pub struct TextPlayback {
     base_y: i32,
     output_width: u32,
     overlay_width: u32,
-    fps: u32,
+    fps: f64,
 }
 
 impl TextPlayback {
@@ -100,7 +100,7 @@ impl TextPlayback {
     }
 
     fn scroll_offset(&self, elapsed: i64, pixels_per_second: u32) -> i64 {
-        let offset = elapsed * i64::from(pixels_per_second) / i64::from(self.fps.max(1));
+        let offset = (elapsed as f64 * f64::from(pixels_per_second) / self.fps.max(1.0)) as i64;
         let travel = i64::from(self.output_width) + i64::from(self.overlay_width);
 
         if travel <= 0 {
@@ -129,11 +129,11 @@ fn text_position(position: TextPosition, output: u32, overlay: u32) -> i32 {
     }
 }
 
-fn seconds_to_frames(seconds: f64, fps: u32) -> i64 {
+fn seconds_to_frames(seconds: f64, fps: f64) -> i64 {
     if !seconds.is_finite() || seconds <= 0.0 {
         0
     } else {
-        (seconds * f64::from(fps)).round().max(1.0) as i64
+        (seconds * fps).round().max(1.0) as i64
     }
 }
 
@@ -157,7 +157,7 @@ mod tests {
             let context = TextPreparation {
                 canvas_width: 320,
                 canvas_height: 180,
-                frames_per_second: fps,
+                frames_per_second: f64::from(fps),
                 timing: TextTiming {
                     fade_start_frame: 3 * fps_frame,
                     scroll_start_frame: 7 * fps_frame,
@@ -202,7 +202,7 @@ mod tests {
         let context = TextPreparation {
             canvas_width: 320,
             canvas_height: 180,
-            frames_per_second: 25,
+            frames_per_second: 25.0,
             timing: TextTiming::default(),
         };
         let finite = TextPlayback::new(&style, context, (40, 20));

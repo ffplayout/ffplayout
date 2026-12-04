@@ -229,11 +229,7 @@ pub struct ProgramFormat {
 
 impl ProgramFormat {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if self.width == 0
-            || self.height == 0
-            || !self.fps.is_finite()
-            || self.fps < 1.0
-            || self.fps > f64::from(u32::MAX)
+        if self.width == 0 || self.height == 0 || ff_engine::program_frame_rate(self.fps).is_none()
         {
             return Err("invalid program format".into());
         }
@@ -1571,8 +1567,13 @@ impl Output {
                     }
                 }
                 ff_engine::DeviceBackend::DeckLink => {
-                    if (self.width, self.height, self.fps) != (1920, 1080, 25.0) {
-                        return Err("DeckLink requires 1920x1080 at 25 fps".into());
+                    if (self.width, self.height) != (1920, 1080)
+                        || !ff_engine::program_frame_rate(self.fps)
+                            .is_some_and(ff_engine::decklink_supports_rate)
+                    {
+                        return Err(
+                            "DeckLink requires a supported progressive 1920x1080 frame rate".into(),
+                        );
                     }
                     if self.program_audio_mode() != OutputAudioMode::Stereo {
                         return Err("DeckLink requires a stereo output".into());
@@ -1611,8 +1612,8 @@ impl Output {
         if self.width == 0 || self.height == 0 {
             return Err("output size must be greater than zero".to_string());
         }
-        if !self.fps.is_finite() || self.fps < 1.0 || self.fps > f64::from(u32::MAX) {
-            return Err("output fps must be a positive number".to_string());
+        if ff_engine::program_frame_rate(self.fps).is_none() {
+            return Err("invalid output frame rate".to_string());
         }
         if self
             .muxer_options
@@ -2061,11 +2062,13 @@ impl PlayoutConfig {
                     return Err("program recording cannot use a live forwarding destination".into());
                 }
             }
-            if output.fps
-                != self
-                    .program
-                    .as_ref()
-                    .map_or(self.output.fps, |program| program.fps)
+            let program_fps = self
+                .program
+                .as_ref()
+                .map_or(self.output.fps, |program| program.fps);
+
+            if ff_engine::program_frame_rate(output.fps)
+                != ff_engine::program_frame_rate(program_fps)
             {
                 return Err("parallel outputs must use the same frame rate".into());
             }
@@ -2821,9 +2824,20 @@ mod output_tests {
         );
         assert!(output.validate().is_ok());
 
-        output.fps = 29.97;
+        for fps in [23.976, 24.0, 29.97, 30.0, 50.0, 59.94, 60.0] {
+            output.fps = fps;
 
-        assert!(output.validate().unwrap_err().contains("25 fps"));
+            assert!(output.validate().is_ok(), "{fps}");
+        }
+
+        output.fps = 47.952;
+
+        assert!(
+            output
+                .validate()
+                .unwrap_err()
+                .contains("progressive 1920x1080")
+        );
     }
 
     #[test]

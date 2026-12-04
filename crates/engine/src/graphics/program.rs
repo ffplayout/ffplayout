@@ -593,7 +593,7 @@ mod tests {
             TextPreparation {
                 canvas_width: 64,
                 canvas_height: 64,
-                frames_per_second: 25,
+                frames_per_second: 25.0,
                 timing: Default::default(),
             },
         )
@@ -673,7 +673,7 @@ mod tests {
             TextPreparation {
                 canvas_width: 64,
                 canvas_height: 64,
-                frames_per_second: 25,
+                frames_per_second: 25.0,
                 timing: Default::default(),
             },
         )

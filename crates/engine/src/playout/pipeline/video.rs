@@ -2,12 +2,14 @@ use std::sync::atomic::Ordering;
 #[cfg(test)]
 use std::thread;
 
+use ffmpeg_next::{Rational, Rescale, Rounding};
+
 use crate::{
     PlaybackControl, benchmark,
     input::diagnostics::LiveInputStage,
     playout::{
-        VideoDecoder, black_video_frame_for_config, div_ceil, encode_composited_frame,
-        finish_video, receive_video_frames, repeat_single_video_frame_to_limit,
+        VideoDecoder, black_video_frame_for_config, encode_composited_frame, finish_video,
+        receive_video_frames, repeat_single_video_frame_to_limit,
     },
     utils::pipeline_queue::run_worker,
 };
@@ -68,7 +70,8 @@ pub(super) fn run(context: WorkerContext, spec: &StreamSpec) {
                 .saturating_sub(plan.source_origin_us)
                 .saturating_sub(plan.seek_us)
                 .max(0);
-            let lead_frames = div_ceil(i128::from(lead_us) * i128::from(cfg.fps), 1_000_000) as i64;
+            let lead_frames =
+                lead_us.rescale_with(Rational(1, 1_000_000), cfg.video_time_base, Rounding::Up);
             let end = plan
                 .video_limit_pts
                 .unwrap_or(i64::MAX)

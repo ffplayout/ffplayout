@@ -100,10 +100,7 @@ fn render_overlay(request: RenderRequest) -> Result<Option<TextOverlay>> {
         }),
         ..TextConfig::default()
     };
-    let fps = (f64::from(request.time_base.denominator())
-        / f64::from(request.time_base.numerator()))
-    .round()
-    .max(1.0) as u32;
+    let fps = f64::from(request.time_base.invert()).max(1.0);
 
     TextOverlay::prepare(
         &config,

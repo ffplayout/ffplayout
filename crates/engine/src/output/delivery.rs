@@ -862,7 +862,7 @@ mod tests {
             let (mut profile, parameters) = EncodingProfile::open_shared(
                 &config,
                 &encode,
-                5,
+                crate::output::encoding::video::VideoGop::Frames(5),
                 Default::default(),
                 &Default::default(),
                 None,

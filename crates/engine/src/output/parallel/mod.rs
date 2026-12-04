@@ -541,7 +541,7 @@ struct DestinationWorker {
     recording_only: bool,
     started: Instant,
     encoding_revision: String,
-    gop: u32,
+    gop_seconds: u32,
     subtitles: bool,
     id: i32,
     ids: Vec<i32>,
@@ -562,7 +562,7 @@ impl DestinationWorker {
     ) -> Result<Self> {
         for destination in &mut destinations {
             ensure!(
-                destination.config.fps == program.fps,
+                destination.config.video_time_base == program.video_time_base,
                 "parallel outputs must use the program frame rate"
             );
             ensure!(
@@ -580,7 +580,7 @@ impl DestinationWorker {
         let restartable = destinations.clone();
         let subtitles = destinations.iter().any(OutputDestination::writes_subtitles);
         let encoding_revision = destinations[0].config.encoding_revision.clone();
-        let gop = super::shared::gop_size(&destinations)?;
+        let gop_seconds = super::shared::gop_seconds(&destinations)?;
         let ids = destinations
             .iter()
             .filter(|_| !recording_only)
@@ -666,7 +666,7 @@ impl DestinationWorker {
             recording_only,
             started: Instant::now(),
             encoding_revision,
-            gop,
+            gop_seconds,
             subtitles,
             id,
             ids,
@@ -890,7 +890,7 @@ impl ParallelOutput {
         let mut previous = std::mem::take(workers);
         for (group, recording_only) in groups {
             let root = &group[0];
-            let gop = super::shared::gop_size(&group)?;
+            let gop_seconds = super::shared::gop_seconds(&group)?;
             let is_device = matches!(root.target, OutputTarget::Device { .. });
             let reusable = previous.iter().position(|worker| {
                 if worker.id != root.id
@@ -914,7 +914,7 @@ impl ParallelOutput {
 
                 worker.encoding_revision == root.config.encoding_revision
                     && old.config.audio_output_mode == root.config.audio_output_mode
-                    && gop.is_multiple_of(worker.gop.max(1))
+                    && gop_seconds.is_multiple_of(worker.gop_seconds.max(1))
             });
             if let Some(index) = reusable {
                 let mut worker = previous.remove(index);
@@ -1581,7 +1581,7 @@ mod tests {
                 recording_only: false,
                 started: Instant::now(),
                 encoding_revision: String::new(),
-                gop: 50,
+                gop_seconds: 2,
                 subtitles: false,
                 id,
                 ids: vec![id],
@@ -1666,7 +1666,7 @@ mod tests {
                 recording_only: false,
                 started: Instant::now(),
                 encoding_revision: String::new(),
-                gop: 50,
+                gop_seconds: 2,
                 subtitles,
                 id,
                 ids: vec![id],
@@ -3307,7 +3307,7 @@ mod tests {
                 recording_only: false,
                 started: Instant::now(),
                 encoding_revision: String::new(),
-                gop: 50,
+                gop_seconds: 2,
                 subtitles: true,
                 id: 1,
                 ids: vec![1, 2],
@@ -3404,7 +3404,7 @@ mod tests {
             recording_only: false,
             started: Instant::now(),
             encoding_revision: String::new(),
-            gop: 50,
+            gop_seconds: 2,
             subtitles: false,
             id: 1,
             ids: vec![1],
@@ -3439,7 +3439,7 @@ mod tests {
                 recording_only: false,
                 started: Instant::now(),
                 encoding_revision: String::new(),
-                gop: 50,
+                gop_seconds: 2,
                 subtitles: false,
                 id,
                 ids: vec![id],
@@ -3484,7 +3484,7 @@ mod tests {
                 recording_only: false,
                 started: Instant::now(),
                 encoding_revision: String::new(),
-                gop: 50,
+                gop_seconds: 2,
                 subtitles,
                 id,
                 ids: vec![id],
@@ -3546,7 +3546,7 @@ mod tests {
             recording_only: false,
             started: Instant::now(),
             encoding_revision: String::new(),
-            gop: 50,
+            gop_seconds: 2,
             subtitles: false,
             id: 1,
             ids: vec![1],
@@ -3575,7 +3575,7 @@ mod tests {
             recording_only: false,
             started: Instant::now(),
             encoding_revision: String::new(),
-            gop: 50,
+            gop_seconds: 2,
             subtitles: false,
             id: 2,
             ids: vec![2],

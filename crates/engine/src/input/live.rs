@@ -16,7 +16,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use ffmpeg_next::{Dictionary, ffi, format, frame, media};
+use ffmpeg_next::{Dictionary, Rational, ffi, format, frame, media};
 use log::{debug, error, info, warn};
 
 use crate::{
@@ -209,7 +209,7 @@ pub struct LiveReceiver {
     pub(super) live_session: Option<crate::LiveSession>,
     pub(super) abort: Arc<AtomicBool>,
     pub(super) channel_id: i32,
-    pub(super) fps: u32,
+    pub(super) fps: Rational,
     pub(super) sample_rate: u32,
     pub(super) audio_layout: ProgramAudioLayout,
     pub(super) loudness_control: LiveLoudnessControl,
@@ -347,7 +347,7 @@ pub(crate) fn spawn_controlled_live_listeners(
 ) -> LiveReceiver {
     inputs.sort_by_key(|input| (Reverse(input.priority), input.id));
 
-    let (tx, rx) = mpsc::sync_channel(live_channel_capacity(cfg.fps));
+    let (tx, rx) = mpsc::sync_channel(live_channel_capacity(cfg.frame_rate()));
     let abort = Arc::new(AtomicBool::new(false));
     let benchmark = Arc::new(Mutex::new(None));
     let mut receiver = LiveReceiver::new(rx, Arc::clone(&abort), Arc::clone(&benchmark), &cfg);
@@ -368,7 +368,7 @@ pub(crate) fn spawn_controlled_live_listeners(
                 // The relay drains standby inputs continuously. Keep their
                 // queues short; the selected output still has its own full
                 // two-second channel above for brief playout stalls.
-                (cfg.fps as usize / 4).max(4),
+                (f64::from(cfg.frame_rate()).ceil() as usize / 4).max(4),
                 Some(&control),
             ),
             session: None,
@@ -743,7 +743,7 @@ pub(super) fn update_listener_slots(
                 input.clone(),
                 cfg.clone(),
                 Arc::clone(&runtime.benchmark),
-                (cfg.fps as usize / 4).max(4),
+                (f64::from(cfg.frame_rate()).ceil() as usize / 4).max(4),
                 Some(control),
             );
             receiver.idle_timeout = input.idle_timeout.clone();
@@ -794,7 +794,7 @@ fn flush_relay_events(
 }
 
 fn spawn_listener(input: LiveListenerConfig, cfg: OutputConfig) -> LiveReceiver {
-    let capacity = live_channel_capacity(cfg.fps);
+    let capacity = live_channel_capacity(cfg.frame_rate());
     spawn_listener_with_benchmark(input, cfg, Arc::new(Mutex::new(None)), capacity, None)
 }
 
@@ -847,11 +847,11 @@ impl LiveReceiver {
             selection_revision: None,
             rx,
             pending_event: None,
-            delay: LiveDelay::new(LIVE_LATENCY, cfg.fps, cfg.sample_rate),
+            delay: LiveDelay::new(LIVE_LATENCY, cfg.frame_rate(), cfg.sample_rate),
             live_session: None,
             abort,
             channel_id: cfg.channel_id.unwrap_or_default(),
-            fps: cfg.fps,
+            fps: cfg.frame_rate(),
             sample_rate: cfg.sample_rate,
             audio_layout: cfg.program_audio_layout,
             loudness_control: cfg.live_loudness_control.clone(),
@@ -1261,8 +1261,10 @@ pub(super) fn wait_for_live_reader_exit(
     )
 }
 
-pub(super) fn live_channel_capacity(fps: u32) -> usize {
-    (fps as usize).saturating_mul(LIVE_CHANNEL_SECONDS).max(1)
+pub(super) fn live_channel_capacity(fps: Rational) -> usize {
+    (f64::from(fps).ceil() as usize)
+        .saturating_mul(LIVE_CHANNEL_SECONDS)
+        .max(1)
 }
 
 pub(super) fn send_live_event(

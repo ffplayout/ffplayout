@@ -11,6 +11,16 @@ const editedOutput = computed(() => props.item)
 const output = computed(() => props.item.mode)
 const decklink = computed(() => output.value === 'device' && editedOutput.value.device_backend === 'decklink')
 const decklinkList = useId()
+const programFrameRate = computed(() => configStore.playout.program?.fps ?? editedOutput.value.fps)
+const compatibleDecklinkDevices = computed(() => {
+    const rate = programFrameRate.value === 23.98 ? 23.976 : programFrameRate.value
+
+    return configStore.outputCodecs.decklink_devices.filter(([id]) => {
+        const supported = configStore.outputCodecs.decklink_frame_rates?.[id]
+
+        return !supported || supported.some((fps) => Math.abs(fps - rate) < 0.0001)
+    })
+})
 function changeDeviceBackend(event: Event) {
     const backend = (event.target as HTMLSelectElement).value
     editedOutput.value.device_backend = backend
@@ -563,11 +573,11 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                     :required="editedOutput.enabled"
                 />
                 <datalist v-if="decklink" :id="decklinkList">
-                    <option v-for="[id, name] in configStore.outputCodecs.decklink_devices" :key="id" :value="id">
+                    <option v-for="[id, name] in compatibleDecklinkDevices" :key="id" :value="id">
                         {{ name }}
                     </option>
                 </datalist>
-                <span v-if="decklink" class="label">1080p25 · UYVY · PCM 48 kHz</span>
+                <span v-if="decklink" class="label">1080p{{ programFrameRate }} · UYVY · PCM 48 kHz</span>
             </label>
         </div>
         <fieldset v-if="output !== 'desktop' && output !== 'device' && !forwardsIngest" class="fieldset">

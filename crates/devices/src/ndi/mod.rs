@@ -78,13 +78,22 @@ impl NdiOutput {
             name: name.into(),
             video_clock: program.video_time_base,
             audio_clock: program.audio_time_base,
-            rate: FrameRate::new(program.fps, 1)?,
+            rate: FrameRate::new(
+                program.video_time_base.denominator().try_into()?,
+                program.video_time_base.numerator().try_into()?,
+            )?,
             size,
             scaler: None,
             video: None,
             downmix,
             audio: Vec::new(),
         })
+    }
+
+    pub(super) fn matches_program(&self, program: ProgramFormat) -> bool {
+        self.video_clock == program.video_time_base
+            && self.audio_clock == program.audio_time_base
+            && self.downmix.is_some() == (program.audio_layout == ChannelLayout::_5POINT1_BACK)
     }
 
     pub(super) fn identifier(&self) -> &str {

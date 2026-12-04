@@ -24,7 +24,10 @@ use crate::{
 use super::{
     diagnostics::EncodingProgress,
     encoded::EncodedOutput,
-    encoding::{EncodedPacket, EncodingProfile, RenditionParameters, video::hls_gop_size},
+    encoding::{
+        EncodedPacket, EncodingProfile, RenditionParameters,
+        video::{VideoGop, hls_gop_seconds},
+    },
     parallel::{Message, OutputDestination, OutputStatus, OutputTarget},
     recording::{RecordingMuxer, RecordingReopen, RecordingRetry},
 };
@@ -338,14 +341,14 @@ fn update_sinks(
     Ok(())
 }
 
-pub(super) fn gop_size(destinations: &[OutputDestination]) -> Result<u32> {
+pub(super) fn gop_seconds(destinations: &[OutputDestination]) -> Result<u32> {
     destinations
         .iter()
         .map(|destination| match &destination.target {
             OutputTarget::Hls {
                 segment_seconds, ..
-            } => hls_gop_size(destination.config.fps, *segment_seconds),
-            _ => destination.config.fps.saturating_mul(2),
+            } => hls_gop_seconds(*segment_seconds),
+            _ => 2,
         })
         .min()
         .context("encoding group is empty")
@@ -456,7 +459,7 @@ pub(super) fn run(
     };
     let surround_hls = matches!(root.target, OutputTarget::Hls { .. })
         && audio_mode == AudioOutputMode::StereoAndSurround51;
-    let gop = gop_size(&destinations)?;
+    let gop = VideoGop::ProgramSeconds(gop_seconds(&destinations)?);
     let mut profiles = Vec::new();
     let mut parameters: Vec<RenditionParameters> = Vec::new();
     let mut audio_owners = Vec::new();

@@ -2,6 +2,8 @@ use std::time::{Duration, Instant};
 #[cfg(feature = "ndi-output")]
 use std::{env, process::Command};
 
+#[cfg(feature = "ndi-output")]
+use ffmpeg_next::Rational;
 use ffmpeg_next::{
     ChannelLayout,
     format::{Pixel, Sample, sample::Type},
@@ -18,11 +20,23 @@ use crate::{
 #[test]
 #[ignore = "requires NDI 6 and VIRTUAL_NDI pointing to the virtual-ndi binary"]
 fn virtual_ndi_receives_program_audio_and_video() {
+    check_virtual_ndi(Rational(25, 1), 1920, true);
+}
+
+#[cfg(feature = "ndi-output")]
+#[test]
+#[ignore = "requires NDI 6 and VIRTUAL_NDI pointing to the virtual-ndi binary"]
+fn virtual_ndi_advertises_the_exact_fractional_rate() {
+    check_virtual_ndi(Rational(24_000, 1001), 2002, false);
+}
+
+#[cfg(feature = "ndi-output")]
+fn check_virtual_ndi(rate: Rational, samples_per_frame: i64, expect_test_signal: bool) {
     ffmpeg_next::init().unwrap();
 
     let probe = env::var_os("VIRTUAL_NDI").expect("set VIRTUAL_NDI to the virtual-ndi executable");
-    let name = format!("ffplayout test {}", std::process::id());
-    let mut program = OutputConfig::new(320, 180, 25, 48_000)
+    let name = format!("ffplayout test {} {}", std::process::id(), rate.numerator());
+    let mut program = OutputConfig::with_frame_rate(320, 180, rate, 48_000)
         .with_program_audio_layout(ProgramAudioLayout::Surround51);
     let mut output = program.clone();
     output.width = 1920;
@@ -52,24 +66,27 @@ fn virtual_ndi_receives_program_audio_and_video() {
 
     let playout = ParallelOutput::start(&program, true).unwrap();
     let receiver = std::thread::spawn(move || {
-        Command::new(probe)
-            .args([
-                "probe",
-                "--source",
-                &name,
-                "--timeout",
-                "4",
-                "--duration",
-                "3",
-                "--expect-test-signal",
-            ])
-            .output()
-            .unwrap()
+        let mut command = Command::new(probe);
+        command.args([
+            "probe",
+            "--source",
+            &name,
+            "--timeout",
+            "4",
+            "--duration",
+            "3",
+        ]);
+
+        if expect_test_signal {
+            command.arg("--expect-test-signal");
+        }
+
+        command.output().unwrap()
     });
     let mut video = frame::Video::new(Pixel::YUV420P, 320, 180);
     let mut audio = frame::Audio::new(
         Sample::F32(Type::Planar),
-        1920,
+        samples_per_frame as usize,
         ChannelLayout::_5POINT1_BACK,
     );
     audio.set_rate(48_000);
@@ -86,7 +103,7 @@ fn virtual_ndi_receives_program_audio_and_video() {
     let mut index = 0;
     while !receiver.is_finished() && Instant::now() < deadline {
         video.set_pts(Some(index));
-        audio.set_pts(Some(index * 1920));
+        audio.set_pts(Some(index * samples_per_frame));
 
         playout
             .encode_video(&video)
@@ -100,6 +117,10 @@ fn virtual_ndi_receives_program_audio_and_video() {
     let stderr = String::from_utf8_lossy(&result.stderr);
 
     assert!(result.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains(&format!("{}/{} fps", rate.numerator(), rate.denominator())),
+        "{stdout}"
+    );
     assert!(
         std::fs::read_to_string(playlist)
             .unwrap()

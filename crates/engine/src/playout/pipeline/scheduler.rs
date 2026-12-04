@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
-use ffmpeg_next::{Rescale, rescale};
+use ffmpeg_next::{Rational, Rescale, Rounding, rescale};
 
 use crate::{
     OutputConfig, PlaybackControl,
@@ -128,8 +128,7 @@ pub(super) fn coordinate<O: FrameOutput>(
                             .frame
                             .pts()
                             .unwrap_or(item.state.video_pts)
-                            .saturating_mul(1_000)
-                            / i64::from(cfg.fps);
+                            .rescale_with(cfg.video_time_base, Rational(1, 1_000), Rounding::Zero);
                         output.advance_vtt_subtitles(position_ms)?;
                         last_video = Some(item.frame);
                         decoded_video += 1;
