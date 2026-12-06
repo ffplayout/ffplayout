@@ -43,6 +43,9 @@ assignments. If the stopped service uses environment files or additional
 systemd environment directives, those values continue to come from the
 existing unit and drop-ins.
 
+The generated TOML keeps unused options as comments from the packaged
+example. Only settings carried over from the previous service are active.
+
 The generated file is readable by root and the service group. Setup tokens,
 SMTP settings, allocator variables and `NDI_RUNTIME_DIR_V6` remain in their
 existing locations. Existing CLI and environment overrides retain priority

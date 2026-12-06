@@ -31,6 +31,10 @@ struct Migration {
 }
 
 const LEGACY_LISTEN: &str = "0.0.0.0:8787";
+const CONFIG_TEMPLATE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/ffplayout.toml.example"
+));
 
 fn nul_separated(data: &str) -> impl Iterator<Item = &str> {
     data.split_terminator('\0')
@@ -166,12 +170,60 @@ fn legacy_settings(argv: &[String], environment: &[&str]) -> Result<Option<Strin
         return Ok(None);
     }
 
-    let contents = toml::to_string_pretty(&table).map_err(|error| error.to_string())?;
+    let contents = render_config(CONFIG_TEMPLATE, table).map_err(|error| error.to_string())?;
 
     HostConfig::parse(&contents)
         .map_err(|_| "The previous service settings are not valid host configuration")?;
 
     Ok(Some(contents))
+}
+
+fn render_config(template: &str, mut migrated: toml::Table) -> Result<String, toml::ser::Error> {
+    let mut contents = String::with_capacity(template.len());
+    let mut section_values = toml::Table::new();
+
+    for line in template.lines() {
+        if let Some((section, _)) = line
+            .trim_start()
+            .strip_prefix('[')
+            .and_then(|line| line.split_once(']'))
+            .filter(|(_, suffix)| suffix.trim().is_empty() || suffix.trim_start().starts_with('#'))
+        {
+            if !section_values.is_empty() {
+                contents.push_str(&toml::to_string(&section_values)?);
+                contents.push('\n');
+            }
+
+            section_values = match migrated.remove(section.trim()) {
+                Some(toml::Value::Table(values)) => values,
+                _ => toml::Table::new(),
+            };
+        }
+
+        let migrated_value = line
+            .strip_prefix("# ")
+            .and_then(|comment| comment.split_once(" = "))
+            .and_then(|(key, _)| section_values.remove(key).map(|value| (key, value)));
+
+        if let Some((key, value)) = migrated_value {
+            contents.push_str(&format!("{key} = {value}"));
+        } else {
+            contents.push_str(line);
+        }
+
+        contents.push('\n');
+    }
+
+    if !section_values.is_empty() {
+        contents.push_str(&toml::to_string(&section_values)?);
+    }
+
+    if !migrated.is_empty() {
+        contents.push('\n');
+        contents.push_str(&toml::to_string(&migrated)?);
+    }
+
+    Ok(contents)
 }
 
 fn parse_value<T: FromStr>(name: &str, value: Option<&str>) -> Result<Option<T>, String> {
@@ -350,9 +402,24 @@ mod tests {
     use std::{fs, os::unix::fs::MetadataExt};
 
     use super::{
-        HostConfig, Migration, legacy_settings, publish_migration, snapshot_settings,
-        unit_arguments, write_new_file,
+        HostConfig, Migration, legacy_settings, publish_migration, render_config,
+        snapshot_settings, unit_arguments, write_new_file,
     };
+
+    #[test]
+    fn migration_preserves_comments_on_section_headers() {
+        let template = "  [ server ] # Web server\n# listen = \"127.0.0.1:8787\"\n";
+        let migrated = toml::from_str("[server]\nlisten = \"0.0.0.0:8787\"\n").unwrap();
+
+        let rendered = render_config(template, migrated).unwrap();
+        let config = HostConfig::parse(&rendered).unwrap();
+
+        assert_eq!(
+            rendered,
+            "  [ server ] # Web server\nlisten = \"0.0.0.0:8787\"\n"
+        );
+        assert_eq!(config.server.listen.unwrap().to_string(), "0.0.0.0:8787");
+    }
 
     #[test]
     fn reads_inline_environment_for_a_stopped_service() {
@@ -420,7 +487,11 @@ mod tests {
         assert_eq!(config.runtime.max_blocking_threads, None);
         assert_eq!(config.devices.decklink_library, None);
         assert!(!contents.contains("secret-"));
-        assert!(!contents.contains("permissions"));
+        assert!(contents.contains("listen = \"0.0.0.0:8787\""));
+        assert!(!contents.contains("# listen ="));
+        assert!(contents.contains("[permissions.media]\n# upload = true"));
+        assert!(contents.contains("[permissions.playlists]\n# write = true"));
+        assert!(contents.contains("[moq]\n# bind = \"0.0.0.0:8089\""));
     }
 
     #[test]

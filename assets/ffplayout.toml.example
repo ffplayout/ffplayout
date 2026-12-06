@@ -25,6 +25,7 @@
 [diagnostics]
 # process = false
 # timing = false
+# processing_bench_interval = 10
 
 [devices]
 # ndi_library = "/path/to/libndi.so"
