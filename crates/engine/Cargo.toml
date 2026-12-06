@@ -60,10 +60,10 @@ transcribe-rs = { version = "0.3", optional = true, features = ["onnx", "whisper
 ort = { version = "=2.0.0-rc.12", optional = true, default-features = false }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
-wgpu = { version = "30.0", optional = true, default-features = false, features = ["std", "parking_lot", "vulkan", "gles", "wgsl"] }
+wgpu = { version = "31.0.1", optional = true, default-features = false, features = ["std", "vulkan", "gles", "wgsl"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-wgpu = { version = "30.0", optional = true, default-features = false, features = ["std", "parking_lot", "dx12", "gles", "wgsl"] }
+wgpu = { version = "31.0.1", optional = true, default-features = false, features = ["std", "dx12", "gles", "wgsl"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.6", optional = true }
@@ -72,10 +72,10 @@ objc2-app-kit = { version = "0.3", optional = true, default-features = false, fe
 objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSData", "NSObject"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-wgpu = { version = "30.0", optional = true, default-features = false, features = ["std", "parking_lot", "metal", "wgsl"] }
+wgpu = { version = "31.0.1", optional = true, default-features = false, features = ["std", "metal", "wgsl"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-wgpu = { version = "30.0", optional = true, default-features = false, features = ["std", "parking_lot", "gles", "wgsl"] }
+wgpu = { version = "31.0.1", optional = true, default-features = false, features = ["std", "gles", "wgsl"] }
 
 [dev-dependencies]
 libc = "0.2"
@@ -83,7 +83,7 @@ rayon = "1.12"
 clap = { version = "4", features = ["derive"] }
 env_logger = "0.11"
 glob = "0.3"
-naga = { version = "30.0", features = ["wgsl-in"] }
+naga = { version = "31.0.1", features = ["wgsl-in"] }
 
 [build-dependencies]
 pkg-config = "0.3"
