@@ -303,6 +303,7 @@ function splitClip() {
 }
 
 function splitSource(pos: number) {
+    if (!playlistStore.canEdit) return
     for (let i = 0; i < splitTimes.value.length; i++) {
         const source = cloneDeep(newSource.value)
         if (i > 0) source.uid = genUID()
@@ -333,6 +334,7 @@ function splitSource(pos: number) {
 }
 
 function processSource(process: boolean) {
+    if (!playlistStore.canEdit) return
     if (
         process &&
         (playlistStore.isLoading || inspectingSource.value || !validSplit.value || !sourceOptionsValid.value)
@@ -381,6 +383,7 @@ function processSource(process: boolean) {
 }
 
 function editPlaylistItem(i: number) {
+    if (!playlistStore.canEdit) return
     if (playlistStore.isLoading) return
     const item = playlistStore.playlist[i]
     if (!item) return
@@ -392,6 +395,7 @@ function editPlaylistItem(i: number) {
 }
 
 function loopClips() {
+    if (!playlistStore.canEdit) return
     const tempList = []
     let length = 0
 
@@ -421,6 +425,7 @@ function onFileChange(evt: any) {
 }
 
 async function importPlaylist(imp: boolean) {
+    if (!playlistStore.canEdit) return
     showImportModal.value = false
     const file = textFile.value?.[0]
     textFile.value = null
@@ -488,6 +493,7 @@ async function savePlaylist(save: boolean) {
         const channel = configStore.channels[configStore.i]
         const date = targetDate.value
         const editorDate = listDate.value
+        if (date === editorDate && !playlistStore.canEdit) return
         const snapshot = cloneDeep(playlistStore.playlist)
         const saveList = processPlaylist(editorDate, cloneDeep(snapshot), true)
         const request = ++playlistSaveRequest
@@ -510,6 +516,7 @@ async function savePlaylist(save: boolean) {
                     listDate.value === editorDate &&
                     configStore.channels[configStore.i]?.id === channel?.id
                 ) {
+                    playlistStore.existingPlaylist = { channel: channel?.id, date, exists: true }
                     playlistStore.markSaved(snapshot)
                 }
             })
@@ -547,6 +554,7 @@ async function savePlaylist(save: boolean) {
 }
 
 async function deletePlaylist(del: boolean) {
+    if (!configStore.permissions?.playlists.delete) return
     showDeleteModal.value = false
 
     const channel = configStore.channels[configStore.i]?.id
@@ -564,6 +572,7 @@ async function deletePlaylist(del: boolean) {
         await playlistStore.deletePlaylist(channel, date)
         if (isCurrentDeletion()) {
             playlistStore.playlist = []
+            playlistStore.existingPlaylist = { channel, date, exists: false }
             playlistStore.markSaved()
             indexStore.msgAlert('warning', t('player.deleteSuccess'), 2)
         }
@@ -639,13 +648,19 @@ async function deletePlaylist(del: boolean) {
             :disabled="playlistStore.isLoading"
             class="h-16 join flex justify-end p-3"
         >
-            <button class="btn btn-sm btn-primary join-item" :title="t('player.copy')" @click="showCopyModal = true">
+            <button
+                class="btn btn-sm btn-primary join-item"
+                :title="t('player.copy')"
+                :disabled="!(configStore.permissions?.playlists.write || configStore.permissions?.playlists.update)"
+                @click="showCopyModal = true"
+            >
                 <i class="bi-files" />
             </button>
             <button
                 v-if="!configStore.playout.playlist.infinit"
                 class="btn btn-sm btn-primary join-item"
                 :title="t('player.loop')"
+                :disabled="!playlistStore.canEdit"
                 @click="loopClips()"
             >
                 <i class="bi-view-stacked" />
@@ -653,6 +668,7 @@ async function deletePlaylist(del: boolean) {
             <button
                 class="btn btn-sm btn-primary join-item"
                 :title="t('player.remote')"
+                :disabled="!playlistStore.canEdit"
                 @click="showSourceModal = true"
             >
                 <i class="bi-file-earmark-plus" />
@@ -660,6 +676,7 @@ async function deletePlaylist(del: boolean) {
             <button
                 class="btn btn-sm btn-primary join-item"
                 :title="t('player.import')"
+                :disabled="!playlistStore.canEdit"
                 @click="showImportModal = true"
             >
                 <i class="bi-file-text" />
@@ -667,6 +684,7 @@ async function deletePlaylist(del: boolean) {
             <button
                 class="btn btn-sm btn-primary join-item"
                 :title="t('player.generate')"
+                :disabled="!configStore.permissions?.playlists.write"
                 @click="(mediaStore.getTree('', true), (showPlaylistGenerator = true))"
             >
                 <i class="bi-sort-down-alt" />
@@ -681,6 +699,7 @@ async function deletePlaylist(del: boolean) {
             <button
                 class="btn btn-sm btn-primary join-item"
                 :title="t('player.save')"
+                :disabled="!playlistStore.canEdit"
                 @click=";((targetDate = listDate), savePlaylist(true))"
             >
                 <i class="bi-download" />
@@ -688,6 +707,7 @@ async function deletePlaylist(del: boolean) {
             <button
                 class="btn btn-sm btn-primary join-item"
                 :title="t('player.deletePlaylist')"
+                :disabled="!configStore.permissions?.playlists.delete"
                 @click="showDeleteModal = true"
             >
                 <i class="bi-trash" />

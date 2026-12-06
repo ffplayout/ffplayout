@@ -107,6 +107,12 @@ impl Drop for SecurityFixture {
 }
 
 async fn security_fixture() -> SecurityFixture {
+    security_fixture_with_permissions(Default::default()).await
+}
+
+async fn security_fixture_with_permissions(
+    permissions: ffplayout::utils::host_config::Permissions,
+) -> SecurityFixture {
     let root = std::env::temp_dir().join(format!("ffplayout-security-{}", uuid_for_test()));
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
@@ -179,7 +185,7 @@ async fn security_fixture() -> SecurityFixture {
         shutdown,
         system,
     };
-    let app = path::routes()
+    let app = path::routes_with_permissions(permissions)
         .with_state(state.clone())
         .layer(GrantsLayer::with_extractor(extract))
         .layer(axum::Extension(state.pool.clone()));

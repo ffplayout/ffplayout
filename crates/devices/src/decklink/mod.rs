@@ -69,7 +69,13 @@ unsafe extern "C" {
 }
 
 fn runtime_path() -> Result<Option<CString>> {
-    let Some(value) = std::env::var_os("FFPLAYOUT_DECKLINK_LIBRARY") else {
+    let Some(value) = std::env::var_os("FFPLAYOUT_DECKLINK_LIBRARY").or_else(|| {
+        crate::RUNTIME_PATHS
+            .get()?
+            .decklink_library
+            .as_ref()
+            .map(|path| path.as_os_str().to_owned())
+    }) else {
         return Ok(None);
     };
 

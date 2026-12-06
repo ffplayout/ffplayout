@@ -5,11 +5,14 @@ use std::{
 };
 
 use tokio::{
-    fs::{File, create_dir_all},
+    fs::File,
     io::{AsyncBufReadExt, BufReader},
 };
 
-use crate::player::utils::{Media, json_reader, json_serializer::JsonPlaylist, json_writer};
+use crate::player::utils::{
+    Media, PLAYLIST_MUTATION, json_reader, json_serializer::JsonPlaylist,
+    write_playlist_file_locked,
+};
 
 /// Import a text/m3u file into the playlist file of the given date.
 ///
@@ -20,6 +23,7 @@ pub async fn import_file(
     date: &str,
     channel_name: Option<String>,
     path: &Path,
+    permissions: crate::utils::host_config::PlaylistPermissions,
 ) -> Result<String, Error> {
     let file = File::open(path).await?;
     let reader = BufReader::new(file);
@@ -33,10 +37,6 @@ pub async fn import_file(
         program: vec![],
     };
 
-    if let Some(playlist_path) = playlist_file.parent() {
-        create_dir_all(playlist_path).await?;
-    }
-
     let mut lines = reader.lines();
     while let Some(line) = lines.next_line().await? {
         if !line.starts_with('#') {
@@ -48,6 +48,7 @@ pub async fn import_file(
         }
     }
 
+    let guard = PLAYLIST_MUTATION.lock().await;
     let mut file_exists = false;
 
     if playlist_file.is_file() {
@@ -64,8 +65,7 @@ pub async fn import_file(
         format!("Write playlist from {date} success!")
     };
 
-    match json_writer(playlist_file, playlist).await {
-        Ok(_) => Ok(msg),
-        Err(e) => Err(Error::other(e)),
-    }
+    write_playlist_file_locked(playlist_file, playlist, permissions, false, guard).await?;
+
+    Ok(msg)
 }

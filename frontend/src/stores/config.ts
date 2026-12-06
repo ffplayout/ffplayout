@@ -9,12 +9,19 @@ import { useIndex } from './index'
 import { i18n } from '../i18n'
 import { stringFormatter } from '../composables/helper'
 
+type HostPermissions = {
+    media: { upload: boolean; delete: boolean; move: boolean; create_directory: boolean }
+    playlists: { write: boolean; update: boolean; delete: boolean }
+}
+
 type AudioUpdate = { audio: Audio; requires_restart: boolean }
+let permissionsRequest: Promise<void> | undefined
 const pendingAudioUpdates = new Map<number, Promise<AudioUpdate | undefined>>()
 
 export const useConfig = defineStore('config', {
     state: () => ({
         i: 0,
+        permissions: undefined as HostPermissions | undefined,
         configCount: 0,
         contentType: { 'content-type': 'application/json;charset=UTF-8' },
         channels: [] as Channel[],
@@ -53,6 +60,10 @@ export const useConfig = defineStore('config', {
 
             if (authStore.isLogin) {
                 await authStore.obtainUuid()
+                await this.refreshPermissions().catch((error) => {
+                    this.permissions = undefined
+                    useIndex().msgAlert('error', String(error), 3)
+                })
                 await this.getChannelConfig().then(async () => {
                     this.selectChannel(channelId)
                     await this.getPlayoutConfig()
@@ -61,6 +72,18 @@ export const useConfig = defineStore('config', {
                     await this.getUserConfig()
                 })
             }
+        },
+
+        async refreshPermissions() {
+            if (!useAuth().isLogin) return
+            permissionsRequest ??= authFetch<HostPermissions>('/api/permissions')
+                .then((permissions) => {
+                    this.permissions = permissions
+                })
+                .finally(() => {
+                    permissionsRequest = undefined
+                })
+            await permissionsRequest
         },
 
         async logout() {

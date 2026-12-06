@@ -580,7 +580,7 @@ pub fn log_file_path() -> PathBuf {
 }
 
 struct MoqWebSocketLogFilter {
-    level: LevelFilter,
+    settings: super::host_config::LiveHostSettings,
 }
 
 impl LogLineFilter for MoqWebSocketLogFilter {
@@ -600,7 +600,7 @@ impl LogLineFilter for MoqWebSocketLogFilter {
         // The relay's instrumented handler logs even an ordinary client close
         // as an error. Only this exact event follows the application's DEBUG
         // verbosity; other relay logs retain their module-level filtering.
-        if self.level >= LevelFilter::Debug {
+        if self.settings.snapshot().log_level >= LevelFilter::Debug {
             writer.write(now, &record.to_builder().level(Level::Debug).build())?;
         }
 
@@ -608,26 +608,13 @@ impl LogLineFilter for MoqWebSocketLogFilter {
     }
 }
 
-/// Initialize our logging, to have:
-///
-/// - default file and mail logger
-/// - explicit console logger
-pub fn init_logging(
-    mail_queues: Arc<Mutex<Vec<Arc<Mutex<MailQueue>>>>>,
-) -> io::Result<flexi_logger::LoggerHandle> {
-    let log_level = match ARGS.log_level.as_deref().map(str::to_lowercase).as_deref() {
-        Some("debug") => LevelFilter::Debug,
-        Some("error") => LevelFilter::Error,
-        Some("info") => LevelFilter::Info,
-        Some("trace") => LevelFilter::Trace,
-        Some("warn") => LevelFilter::Warn,
-        Some("off") => LevelFilter::Off,
-        _ => LevelFilter::Debug,
-    };
+pub fn host_log_level(level: Option<&str>) -> LevelFilter {
+    level
+        .and_then(|level| level.to_ascii_lowercase().parse().ok())
+        .unwrap_or(LevelFilter::Debug)
+}
 
-    mail_queue(mail_queues.clone());
-
-    // Build the initial log specification
+pub fn host_log_specification(log_level: LevelFilter) -> LogSpecification {
     let mut builder = LogSpecification::builder();
     builder
         .default(log_level)
@@ -670,8 +657,18 @@ pub fn init_logging(
         builder.module(module, log_level.min(LevelFilter::Error));
     }
 
-    let mut logger = Logger::with(builder.build())
-        .filter(Box::new(MoqWebSocketLogFilter { level: log_level }))
+    builder.build()
+}
+
+/// Initialize our console or file logger and retain the handle for reloads.
+pub fn init_logging(
+    mail_queues: Arc<Mutex<Vec<Arc<Mutex<MailQueue>>>>>,
+    settings: super::host_config::LiveHostSettings,
+) -> io::Result<flexi_logger::LoggerHandle> {
+    mail_queue(mail_queues.clone());
+
+    let mut logger = Logger::with(host_log_specification(settings.snapshot().log_level))
+        .filter(Box::new(MoqWebSocketLogFilter { settings }))
         .write_mode(WriteMode::Async);
 
     if ARGS.log_to_console {
@@ -818,11 +815,21 @@ mod tests {
         }
     }
 
+    fn filter_at(level: LevelFilter) -> MoqWebSocketLogFilter {
+        use crate::utils::host_config::{LiveHostConfig, LiveHostSettings};
+
+        MoqWebSocketLogFilter {
+            settings: LiveHostSettings::new(LiveHostConfig {
+                log_level: level,
+                trusted_proxies: Vec::new(),
+                permissions: Default::default(),
+            }),
+        }
+    }
+
     #[test]
     fn only_the_exact_moq_websocket_close_error_becomes_debug() {
-        let filter = MoqWebSocketLogFilter {
-            level: LevelFilter::Debug,
-        };
+        let filter = filter_at(LevelFilter::Debug);
         let captured = CapturedLogs::default();
         let metadata = ("channel", 7_i64);
         let close = Record::builder()
@@ -900,7 +907,7 @@ mod tests {
             LevelFilter::Trace,
         ] {
             let captured = CapturedLogs::default();
-            MoqWebSocketLogFilter { level }
+            filter_at(level)
                 .write(&mut DeferredNow::new(), &close, &captured)
                 .unwrap();
             assert_eq!(

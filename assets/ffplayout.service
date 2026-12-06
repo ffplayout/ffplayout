@@ -5,7 +5,9 @@ After=network-online.target remote-fs.target
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=/usr/bin/ffplayout -l 0.0.0.0:8787
+Type=notify
+ExecStart=/usr/bin/ffplayout
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=2
 KillMode=mixed

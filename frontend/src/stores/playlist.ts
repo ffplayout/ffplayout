@@ -44,6 +44,7 @@ export const usePlaylist = defineStore('playlist', {
         savedContent: editedContent([]),
         playlistRequestId: 0,
         isLoading: true,
+        existingPlaylist: null as { channel: number | undefined; date: string; exists: boolean } | null,
         listDate: dayjs().format('YYYY-MM-DD'),
         progressValue: 0,
         current: {} as PlaylistItem,
@@ -65,6 +66,19 @@ export const usePlaylist = defineStore('playlist', {
     }),
 
     getters: {
+        canEdit(): boolean {
+            const config = useConfig()
+            const permissions = config.permissions?.playlists
+            const target = this.existingPlaylist
+            if (
+                !permissions ||
+                !target ||
+                target.date !== this.listDate ||
+                target.channel !== config.channels[config.i]?.id
+            )
+                return false
+            return target.exists ? permissions.update : permissions.write
+        },
         /** The playlist differs from what was last loaded from or saved to the server. */
         hasUnsavedChanges: (state) => editedContent(state.playlist) !== state.savedContent,
     },
@@ -119,11 +133,11 @@ export const usePlaylist = defineStore('playlist', {
                 if (!isCurrentRequest()) return
             }
 
-            await authFetch<Playlist>(`/api/playlist/${channel}?${query}`, {
+            await authFetch<(Playlist & { exists?: boolean }) | undefined>(`/api/playlist/${channel}?${query}`, {
                 method: 'GET',
                 headers: authStore.authHeader,
             })
-                .then((data: Playlist) => {
+                .then((data) => {
                     if (!isCurrentRequest()) return
                     if (data?.program) {
                         const loadedDate = infinite ? data.date : date
@@ -134,6 +148,7 @@ export const usePlaylist = defineStore('playlist', {
                             this.listDate = loadedDate
                         }
 
+                        this.existingPlaylist = { channel, date: loadedDate, exists: data.exists ?? true }
                         const programData = processPlaylist(loadedDate, data.program, false)
 
                         if (
@@ -151,9 +166,12 @@ export const usePlaylist = defineStore('playlist', {
                             this.playlist = programData ?? []
                             this.markSaved()
                         }
-                    } else if (!isSameDraft() || replaceDraft) {
-                        this.playlist = []
-                        this.markSaved()
+                    } else {
+                        this.existingPlaylist = { channel, date, exists: false }
+                        if (!isSameDraft() || replaceDraft) {
+                            this.playlist = []
+                            this.markSaved()
+                        }
                     }
                 })
                 .catch((e) => {

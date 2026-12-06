@@ -9,13 +9,13 @@ use std::net::{IpAddr, SocketAddr};
 
 use axum::{
     body::Body,
-    extract::ConnectInfo,
+    extract::{ConnectInfo, State},
     http::{HeaderMap, Request, Response},
     middleware::Next,
 };
 use real::RealIp;
 
-use crate::ARGS;
+use crate::utils::host_config::LiveHostSettings;
 
 const FORWARDED_FOR: &str = "x-forwarded-for";
 const REAL_IP: &str = "x-real-ip";
@@ -134,14 +134,21 @@ pub fn resolve_client_ip(peer: IpAddr, headers: &HeaderMap, trusted: &[TrustedPr
 }
 
 /// Store the resolved client address as [`RealIp`] for handlers and middleware.
-pub async fn client_ip(mut req: Request<Body>, next: Next) -> Response<Body> {
+pub async fn client_ip(
+    State(settings): State<LiveHostSettings>,
+    mut req: Request<Body>,
+    next: Next,
+) -> Response<Body> {
+    let config = settings.snapshot();
+    req.extensions_mut().insert(config.permissions);
+
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0.ip());
 
     if let Some(peer) = peer {
-        let ip = resolve_client_ip(peer, req.headers(), &ARGS.trusted_proxy);
+        let ip = resolve_client_ip(peer, req.headers(), &config.trusted_proxies);
 
         req.extensions_mut().insert(RealIp(ip));
     }

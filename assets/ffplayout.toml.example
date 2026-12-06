@@ -1,0 +1,43 @@
+# Copy to /etc/ffplayout/ffplayout.toml and uncomment settings as needed.
+# CLI flags and environment variables take precedence.
+
+[server]
+# listen = "0.0.0.0:8787"
+# trusted_proxies = ["10.0.0.10", "10.0.0.11"]
+
+[database]
+# path = "/usr/share/ffplayout/db/ffplayout.db"
+
+[logging]
+# level = "info"
+# directory = "/var/log/ffplayout"
+# backup_count = 14
+# to_console = false
+# timestamp = false
+
+[moq]
+# bind = "0.0.0.0:8089"
+# public_url = "https://example.org/channels"
+
+[runtime]
+# max_blocking_threads = 16
+
+[diagnostics]
+# process = false
+# timing = false
+
+[devices]
+# ndi_library = "/path/to/libndi.so"
+# decklink_library = "/path/to/libDeckLinkAPI.so"
+
+# Omitted permissions default to true. Denials apply to all roles.
+[permissions.media]
+# upload = true
+# delete = true
+# move = true
+# create_directory = true
+
+[permissions.playlists]
+# write = true
+# update = true
+# delete = true

@@ -1,8 +1,9 @@
-use std::ops::Range;
-pub mod capture;
+use std::{ops::Range, path::PathBuf, sync::OnceLock};
 
 use anyhow::Result;
 use ffmpeg_next::{ChannelLayout, Rational, frame};
+
+pub mod capture;
 
 #[cfg(ffplayout_decklink)]
 mod decklink;
@@ -15,6 +16,17 @@ pub use decklink::decklink_devices;
 #[cfg(not(ffplayout_decklink))]
 pub fn decklink_devices() -> Result<Vec<DeckLinkDevice>> {
     anyhow::bail!("DeckLink is unavailable in this build")
+}
+
+static RUNTIME_PATHS: OnceLock<DeviceRuntimePaths> = OnceLock::new();
+
+pub struct DeviceRuntimePaths {
+    pub ndi_library: Option<PathBuf>,
+    pub decklink_library: Option<PathBuf>,
+}
+
+pub fn configure_device_runtimes(paths: DeviceRuntimePaths) {
+    let _ = RUNTIME_PATHS.set(paths);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

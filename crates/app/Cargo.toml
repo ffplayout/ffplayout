@@ -116,8 +116,10 @@ tokio = { version = "1.44", features = [
     "sync",
     "time",
 ] }
+tempfile = "3"
 tokio-stream = "0.1"
 tokio-util = { version = "0.7", features = ["io"] }
+toml = "1"
 ts-rs = { version = "12", features = ["no-serde-warnings"] }
 uuid = { version = "1.18", features = ["v4"] }
 
@@ -131,6 +133,9 @@ tower = { version = "0.5", features = ["util"] }
 
 [build-dependencies]
 build-print = { version = "1", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+sd-notify = "0.5"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
@@ -166,6 +171,11 @@ assets = [
     [
         "../../assets/ffplayout.conf",
         "/usr/share/ffplayout/ffplayout.conf.example",
+        "644",
+    ],
+    [
+        "../../assets/ffplayout.toml.example",
+        "/usr/share/ffplayout/ffplayout.toml.example",
         "644",
     ],
     [
@@ -205,6 +215,11 @@ assets = [
         "644",
     ],
     [
+        "../../assets/ffplayout.toml.example",
+        "/usr/share/ffplayout/ffplayout.toml.example",
+        "644",
+    ],
+    [
         "../../README.md",
         "/usr/share/doc/ffplayout/README",
         "644",
@@ -229,6 +244,7 @@ assets = [
     { source = "../../assets/dummy.vtt", dest = "/usr/share/ffplayout/dummy.vtt", mode = "644" },
     { source = "../../assets/logo.png", dest = "/usr/share/ffplayout/logo.png", mode = "644" },
     { source = "../../assets/ffplayout.conf", dest = "/usr/share/ffplayout/ffplayout.conf.example", mode = "644" },
+    { source = "../../assets/ffplayout.toml.example", dest = "/usr/share/ffplayout/ffplayout.toml.example", mode = "644" },
     { source = "../../debian/postinst", dest = "/usr/share/ffplayout/postinst", mode = "755" },
 ]
 post_install_script = "/usr/share/ffplayout/postinst"

@@ -1,5 +1,7 @@
 ### Install ffplayout
 
+See [Host configuration](host_config.md) for startup settings and file operation permissions.
+
 **Note:** This is the official and supported way.
 
 ffplayout provides ***.deb** and ***.rpm** packages, which makes it easier to install and use, but there are still some steps to follow.
@@ -7,7 +9,7 @@ ffplayout provides ***.deb** and ***.rpm** packages, which makes it easier to in
 1. Download the latest ffplayout from the [release](https://github.com/ffplayout/ffplayout/releases/latest) page and place the package in the **/tmp** folder
 2. Install it with `apt install /tmp/ffplayout_<VERSION>_amd64.deb`
 3. Install FFmpeg 7.1+ runtime libraries and tools (`ffmpeg`, `ffprobe`, `libavcodec`, `libavformat`, `libavutil`, `libswscale`, and `libswresample`), or install FFmpeg to **/usr/local/**. For Windows you can use this shared [FFmpeg libraries](https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip).
-4. Start the service, open **http://[IP ADDRESS]:8787**, and complete the first-time setup in the browser. It creates the global settings and first global admin.
+4. Start the service and complete first-time setup at **http://127.0.0.1:8787** on the server. For access from another machine, connect through your reverse proxy or configure `server.listen`. Setup creates the global settings and first global admin.
 5. Use a reverse proxy for SSL before exposing ffplayout to the Internet.
 
 Official Linux builds for glibc use mimalloc.
@@ -156,7 +158,8 @@ the [FFmpeg licensing information](https://ffmpeg.org/legal.html).
 - Install FFmpeg 7.1+ runtime libraries and tools, or compile and install them to **/usr/local/**
 - Download the latest archive from the [release](https://github.com/ffplayout/ffplayout/releases/latest) page
 - Copy the ffplayout binary to `/usr/bin/`
-- Copy **assets/ffplayout.conf** to `/etc/ffplayout`
+- For optional host settings, copy **assets/ffplayout.toml.example** to `/etc/ffplayout/ffplayout.toml`
+- For an nginx reverse proxy, use **assets/ffplayout.conf** as a server block example
 - Create the folder `/var/log/ffplayout`
 - Create the system user **ffpu**
 - Give ownership of `/etc/ffplayout` and `/var/log/ffplayout` to **ffpu**
@@ -165,4 +168,4 @@ the [FFmpeg licensing information](https://ffmpeg.org/legal.html).
 - Copy **assets/ffplayout.1.gz** to `/usr/share/man/man1/`
 - Copy **assets/dummy.vtt**, **assets/logo.png** to `/usr/share/ffplayout/`
 - Activate the service and run it: `systemctl enable --now ffplayout`
-- Open `http://[IP ADDRESS]:8787` and complete first-time setup. Alternatively, run `sudo -u ffpu ffplayout -i` before starting the service.
+- Complete first-time setup at `http://127.0.0.1:8787` on the server. For access from another machine, use a reverse proxy or set `server.listen` in the [host configuration](host_config.md). Alternatively, run `sudo -u ffpu ffplayout -i` before starting the service.

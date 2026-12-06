@@ -1,5 +1,5 @@
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, Query, State},
 };
 use protect_axum::authorities::AuthDetails;
@@ -15,6 +15,7 @@ use crate::{
     player::utils::JsonPlaylist,
     utils::{
         errors::ServiceError,
+        host_config::{Permissions, require},
         playlist::{
             active_infinite_playlist, delete_playlist, generate_playlist, infinite_broadcast_date,
             infinite_loop_start, loaded_playlist_date, playlist_path, read_playlist,
@@ -25,6 +26,7 @@ use crate::{
 
 #[derive(Serialize)]
 pub struct PlaylistResponse {
+    exists: bool,
     #[serde(flatten)]
     playlist: JsonPlaylist,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -64,6 +66,7 @@ pub async fn get_playlist(
         let today = infinite_broadcast_date(&config);
         let Some((date, _)) = active_infinite_playlist(&config, &today).await else {
             return Ok(Json(PlaylistResponse {
+                exists: false,
                 playlist: JsonPlaylist {
                     date: today,
                     ..JsonPlaylist::default()
@@ -85,6 +88,7 @@ pub async fn get_playlist(
             infinite_loop_start(&config, &playlist.date).map(jiff::Timestamp::as_millisecond);
 
         return Ok(Json(PlaylistResponse {
+            exists: true,
             playlist,
             loop_start,
         }));
@@ -93,6 +97,7 @@ pub async fn get_playlist(
     let playlist = read_playlist(&config, obj.date).await?;
 
     Ok(Json(PlaylistResponse {
+        exists: true,
         playlist,
         loop_start: None,
     }))
@@ -106,6 +111,7 @@ pub async fn get_playlist(
 /// --data "{<JSON playlist data>}"
 /// ```
 pub async fn save_playlist(
+    Extension(permissions): Extension<Permissions>,
     State(state): State<AppState>,
     Path(id): Path<i32>,
     user: AuthUser,
@@ -126,7 +132,7 @@ pub async fn save_playlist(
 
     let config = manager.config.read().await.clone();
 
-    match write_playlist(&config, data).await {
+    match write_playlist(&config, data, permissions.playlists).await {
         Ok(res) => Ok(Json(res)),
         Err(e) => Err(e),
     }
@@ -151,6 +157,7 @@ pub async fn save_playlist(
 ///            {"start": "10:00:00", "duration": "14:00:00", "shuffle": false, "paths": ["path/3", "path/4"]}]}}'
 /// ```
 pub async fn gen_playlist(
+    Extension(permissions): Extension<Permissions>,
     State(state): State<AppState>,
     Path((id, date)): Path<(i32, String)>,
     user: AuthUser,
@@ -162,6 +169,7 @@ pub async fn gen_playlist(
         &[&Role::GlobalAdmin, &Role::ChannelAdmin, &Role::User],
     )?;
     user.ensure_channel_or_admin(id)?;
+    require(permissions.playlists.write, "Generating playlists")?;
 
     let manager = {
         let guard = state.controller.read().await;
@@ -195,7 +203,7 @@ pub async fn gen_playlist(
         config.general.template = obj.template.clone();
     }
 
-    match generate_playlist(manager, shuffle).await {
+    match generate_playlist(manager, shuffle, permissions.playlists).await {
         Ok(playlist) => Ok(Json(playlist)),
         Err(e) => Err(e),
     }
@@ -208,6 +216,7 @@ pub async fn gen_playlist(
 /// -H 'Content-Type: application/json' -H 'Authorization: Bearer <TOKEN>'
 /// ```
 pub async fn del_playlist(
+    Extension(permissions): Extension<Permissions>,
     State(state): State<AppState>,
     Path((id, date)): Path<(i32, String)>,
     user: AuthUser,
@@ -227,7 +236,7 @@ pub async fn del_playlist(
 
     let config = manager.config.read().await.clone();
 
-    match delete_playlist(&config, &date).await {
+    match delete_playlist(&config, &date, permissions.playlists).await {
         Ok(m) => Ok(Json(m)),
         Err(e) => Err(e),
     }

@@ -1352,10 +1352,12 @@ mod tests {
             }],
             ..JsonPlaylist::default()
         };
-        write_playlist(&config, playlist.clone()).await.unwrap();
+        write_playlist(&config, playlist.clone(), Default::default())
+            .await
+            .unwrap();
         Arc::make_mut(playlist.program[0].graphics.as_mut().unwrap())[0]["opacity"] = json!(0.75);
         assert!(
-            write_playlist(&config, playlist.clone())
+            write_playlist(&config, playlist.clone(), Default::default())
                 .await
                 .unwrap()
                 .contains("Update")

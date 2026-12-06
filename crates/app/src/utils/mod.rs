@@ -20,6 +20,8 @@ pub mod config;
 pub mod config_dump;
 pub mod control;
 pub mod errors;
+pub mod host_config;
+
 pub mod generator;
 pub mod logging;
 pub mod mail;

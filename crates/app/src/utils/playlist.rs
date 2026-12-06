@@ -11,7 +11,7 @@ use crate::{
     file::{ensure_path_within_root, norm_abs_path},
     player::{
         controller::ChannelManager,
-        utils::{JsonPlaylist, get_date, json_reader, json_writer},
+        utils::{JsonPlaylist, get_date, json_reader, write_playlist_file},
     },
     utils::{
         config::PlayoutConfig, errors::ServiceError, generator::playlist_generator,
@@ -207,6 +207,7 @@ pub async fn read_playlist(
 pub async fn write_playlist(
     config: &PlayoutConfig,
     json_data: JsonPlaylist,
+    permissions: crate::utils::host_config::PlaylistPermissions,
 ) -> Result<String, ServiceError> {
     for (index, item) in json_data.program.iter().enumerate() {
         item.input_options
@@ -219,9 +220,9 @@ pub async fn write_playlist(
 
     let mut file_exists = false;
 
-    if let Some(p) = playlist_path.parent() {
-        fs::create_dir_all(p).await?;
-    }
+    permissions
+        .check_write(fs::try_exists(&playlist_path).await?)
+        .map_err(crate::utils::host_config::playlist_io_error)?;
 
     if playlist_path.is_file() {
         file_exists = true;
@@ -234,7 +235,7 @@ pub async fn write_playlist(
         }
     }
 
-    match json_writer(&playlist_path, json_data).await {
+    match write_playlist_file(&playlist_path, json_data, permissions, false).await {
         Ok(..) => {
             return if file_exists {
                 Ok(format!("Update playlist from {date} success!"))
@@ -242,7 +243,15 @@ pub async fn write_playlist(
                 Ok(format!("Write playlist from {date} success!"))
             };
         }
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Err(crate::utils::host_config::playlist_io_error(error));
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::AlreadyExists
+            ) =>
+        {
             return Err(ServiceError::Conflict(error.to_string()));
         }
         Err(e) => {
@@ -256,7 +265,10 @@ pub async fn write_playlist(
 pub async fn generate_playlist(
     manager: ChannelManager,
     shuffle_override: Option<bool>,
+    permissions: crate::utils::host_config::PlaylistPermissions,
 ) -> Result<JsonPlaylist, ServiceError> {
+    crate::utils::host_config::require(permissions.write, "Generating playlists")?;
+
     let (template, storage_root) = {
         let mut config = manager.config.write().await;
         (
@@ -283,7 +295,7 @@ pub async fn generate_playlist(
         }
     }
 
-    match playlist_generator(&manager, shuffle_override).await {
+    match playlist_generator(&manager, shuffle_override, permissions).await {
         Ok(playlists) => {
             if playlists.is_empty() {
                 Err(ServiceError::Conflict(
@@ -300,7 +312,14 @@ pub async fn generate_playlist(
     }
 }
 
-pub async fn delete_playlist(config: &PlayoutConfig, date: &str) -> Result<String, ServiceError> {
+pub async fn delete_playlist(
+    config: &PlayoutConfig,
+    date: &str,
+    permissions: crate::utils::host_config::PlaylistPermissions,
+) -> Result<String, ServiceError> {
+    crate::utils::host_config::require(permissions.delete, "Deleting playlists")?;
+    let _guard = crate::player::utils::PLAYLIST_MUTATION.lock().await;
+
     let playlist_path = playlist_path(config, date)?;
 
     if playlist_path == config.channel.playlists {

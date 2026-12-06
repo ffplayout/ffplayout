@@ -99,6 +99,7 @@ listed authenticated endpoints also enforce the channel assignment where an
 | Method | Endpoint | Access | Description |
 | --- | --- | --- | --- |
 | `GET` | `/api/playout/config/{id}` | `GA, CA, U` | Read the complete `PlayoutConfig`. |
+| `GET` | `/api/permissions` | Authenticated | Effective host permissions for media and playlist operations. See [host configuration](host_config.md). |
 | `GET` | `/api/playout/inputs/{id}/{backend}` | `GA, CA` | Discover NDI or DeckLink capture sources as `[id, name]` pairs. Use `ndi` or `decklink` for `backend`. |
 | `PUT` | `/api/playout/config/{id}` | `GA, CA` | Replace the complete `PlayoutConfig`. Use the response from `GET` as the request shape. The response contains `requires_restart`. Mail, notification, volume, program-logo and graphics-cache changes are runtime-safe; supported ingest policy/name updates and compatible output updates can also apply without restarting. Other changes may require a restart. Scoped `?scope=ingest`, `?scope=logo` and `?scope=graphics_cache` requests retain unrelated fields; see below. |
 | `PATCH` | `/api/playout/config/{id}/audio` | `GA, CA` | Update the supplied fields of `PlayoutConfig.audio`. Volume and dynamics parameters apply during playout. With `?restart_if_running=true`, a supplied `loudness_scope` restarts playout when it differs from the running scope. Stopped channels stay stopped. The response contains the complete `audio` object and `requires_restart` for any restart still needed. The server derives `loudness_enable` from `loudness_scope`. |

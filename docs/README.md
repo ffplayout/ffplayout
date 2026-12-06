@@ -9,6 +9,10 @@ Learn how to set up a developer environment and build native packages.
 
 How to install ffplayout with API and frontend.
 
+### **[Host configuration](host_config.md)**
+
+Configure the service and set installation-wide media and playlist permissions.
+
 ### **[Folder Mode](/docs/folder_mode.md)**
 
 Learn more about playing the content of a folder.

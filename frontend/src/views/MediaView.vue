@@ -129,6 +129,7 @@ function handleDragStart(event: any, itemData: any) {
 }
 
 function handleDragOver(event: any) {
+    if (!configStore.permissions?.media.move) return
     event.target.style.fontWeight = 'bold'
 
     if (event.target.firstChild && event.target.firstChild.classList.contains('bi-folder-fill')) {
@@ -149,6 +150,7 @@ function handleDragLeave(event: any) {
 }
 
 async function handleDrop(event: any, targetFolder: any, isParent: boolean | null) {
+    if (!configStore.permissions?.media.move) return
     const itemData = JSON.parse(event.dataTransfer.getData('application/json'))
     const source = `/${mediaStore.folderTree.source}/${itemData.name}`.replace(/\/[/]+/g, '/')
     let target
@@ -221,6 +223,7 @@ async function setPreviewData(path: string) {
 }
 
 async function deleteFileOrFolder(del: boolean) {
+    if (!configStore.permissions?.media.delete) return
     /*
         Delete function, works for files and folders.
     */
@@ -256,6 +259,7 @@ function setRenameValues(path: string, isFolder: boolean) {
 }
 
 async function renameFile(ren: boolean) {
+    if (!configStore.permissions?.media.move) return
     /*
         Form submit for file rename request.
     */
@@ -290,6 +294,7 @@ function closePlayer() {
 }
 
 async function createFolder(create: boolean) {
+    if (!configStore.permissions?.media.create_directory) return
     showCreateModal.value = false
 
     if (create) {
@@ -332,6 +337,7 @@ function onFileChange(evt: any) {
 }
 
 async function uploadFiles(upl: boolean) {
+    if (!configStore.permissions?.media.upload) return
     if (upl) {
         await authStore.inspectToken()
         lastPath.value = mediaStore.folderTree.source
@@ -491,6 +497,7 @@ async function uploadFiles(upl: boolean) {
                                         <td class="ps-2 pe-3.5 py-1.5 flex justify-end gap-2">
                                             <button
                                                 class="opacity-30 w-7 hover:opacity-100 cursor-pointer"
+                                                :disabled="!configStore.permissions?.media.move"
                                                 @click="
                                                     setRenameValues(
                                                         `/${mediaStore.folderTree.source}/${folder.name}`.replace(
@@ -505,6 +512,7 @@ async function uploadFiles(upl: boolean) {
                                             </button>
                                             <button
                                                 class="opacity-30 hover:opacity-100 cursor-pointer"
+                                                :disabled="!configStore.permissions?.media.delete"
                                                 @click="
                                                     ;((showDeleteModal = true),
                                                         (deleteName =
@@ -552,6 +560,7 @@ async function uploadFiles(upl: boolean) {
 
                                             <button
                                                 class="w-7 cursor-pointer"
+                                                :disabled="!configStore.permissions?.media.move"
                                                 @click="
                                                     setRenameValues(
                                                         `/${mediaStore.folderTree.source}/${element.name}`.replace(
@@ -567,6 +576,7 @@ async function uploadFiles(upl: boolean) {
 
                                             <button
                                                 class="w-7 opacity-30 hover:opacity-100 cursor-pointer"
+                                                :disabled="!configStore.permissions?.media.delete"
                                                 @click="
                                                     ;((showDeleteModal = true),
                                                         (deleteName =
@@ -592,6 +602,7 @@ async function uploadFiles(upl: boolean) {
                     <button
                         class="btn btn-sm btn-primary join-item"
                         :title="t('media.create')"
+                        :disabled="!configStore.permissions?.media.create_directory"
                         @click="showCreateModal = true"
                     >
                         <i class="bi-folder-plus" />
@@ -599,6 +610,7 @@ async function uploadFiles(upl: boolean) {
                     <button
                         class="btn btn-sm btn-primary join-item"
                         :title="t('media.upload')"
+                        :disabled="!configStore.permissions?.media.upload"
                         @click="showUploadModal = true"
                     >
                         <i class="bi-upload" />
@@ -661,7 +673,12 @@ async function uploadFiles(upl: boolean) {
             </fieldset>
         </GenericModal>
 
-        <GenericModal :show="showUploadModal" :title="t('media.upload')" :modal-action="uploadFiles">
+        <GenericModal
+            :show="showUploadModal"
+            :title="t('media.upload')"
+            :disabled="!configStore.permissions?.media.upload"
+            :modal-action="uploadFiles"
+        >
             <div class="w-175 max-w-full">
                 <input
                     ref="fileInputName"

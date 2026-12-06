@@ -8,7 +8,6 @@ use async_walkdir::WalkDir;
 use lexical_sort::{StringSort, natural_lexical_cmp};
 use log::*;
 use rand::{RngExt, rng, seq::SliceRandom};
-use tokio::fs;
 use tokio_stream::StreamExt;
 
 use crate::{
@@ -199,6 +198,7 @@ pub async fn generate_from_template(
 pub async fn playlist_generator(
     manager: &ChannelManager,
     shuffle_override: Option<bool>,
+    permissions: crate::utils::host_config::PlaylistPermissions,
 ) -> Result<Vec<JsonPlaylist>, ServiceError> {
     let mut config = manager.config.read().await.clone();
     if let Some(shuffle) = shuffle_override {
@@ -218,6 +218,7 @@ pub async fn playlist_generator(
         }
     };
     let playlist_root = &config.channel.playlists;
+    crate::utils::host_config::require(permissions.write, "Generating playlists")?;
     let mut playlists = vec![];
     let mut date_range = vec![];
     let mut from_template = false;
@@ -257,8 +258,6 @@ pub async fn playlist_generator(
     for (date, playlist_file) in targets {
         let mut length = 0.0;
         let mut round = 0;
-
-        fs::create_dir_all(playlist_file.parent().unwrap_or(playlist_root)).await?;
 
         if playlist_file.is_file() {
             warn!(
@@ -314,8 +313,17 @@ pub async fn playlist_generator(
             }
         }
 
-        let json: String = serde_json::to_string_pretty(&playlist)?;
-        fs::write(&playlist_file, json).await?;
+        match crate::player::utils::write_playlist_file(
+            &playlist_file,
+            playlist.clone(),
+            permissions,
+            true,
+        )
+        .await
+        {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            result => result?,
+        }
 
         playlists.push(playlist);
     }

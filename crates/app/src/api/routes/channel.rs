@@ -1,5 +1,5 @@
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, State},
 };
 use log::error;
@@ -18,6 +18,7 @@ use crate::{
         channels::{create_channel, delete_channel},
         config::get_config,
         errors::ServiceError,
+        host_config::{Permissions, require},
         paths::prepare_channel_directories,
     },
 };
@@ -96,6 +97,7 @@ pub async fn get_all_channels(
 /// -H "Authorization: Bearer <TOKEN>"
 /// ```
 pub async fn patch_channel(
+    Extension(permissions): Extension<Permissions>,
     State(state): State<AppState>,
     Path(id): Path<i32>,
     user: AuthUser,
@@ -111,12 +113,17 @@ pub async fn patch_channel(
     }
     .ok_or_else(|| ServiceError::BadRequest(format!("Channel {id} not found!")))?;
 
-    if !user.is_global_admin() {
-        let channel = handles::select_channel(&state.pool, &id).await?;
+    let channel = handles::select_channel(&state.pool, &id).await?;
 
+    if !user.is_global_admin() {
         data.public = channel.public;
         data.playlists = channel.playlists;
         data.storage = channel.storage;
+    } else if data.playlists != channel.playlists {
+        require(
+            !permissions.playlists.protects_path(&channel.playlists),
+            "Changing protected channel playlist paths",
+        )?;
     }
 
     let global = handles::select_global(&state.pool).await?;
@@ -169,12 +176,22 @@ pub async fn add_channel(
 /// curl -X DELETE http://127.0.0.1:8787/api/channel/2 -H "Authorization: Bearer <TOKEN>"
 /// ```
 pub async fn remove_channel(
+    Extension(permissions): Extension<Permissions>,
     State(state): State<AppState>,
     Path(id): Path<i32>,
     _user: AuthUser,
     details: AuthDetails<Role>,
 ) -> Result<Json<&'static str>, ServiceError> {
     ensure_any_authority(&details, &[&Role::GlobalAdmin])?;
+
+    if !permissions.playlists.unrestricted() {
+        let channel = handles::select_channel(&state.pool, &id).await?;
+
+        require(
+            !permissions.playlists.protects_path(&channel.playlists),
+            "Removing channels with protected playlist paths",
+        )?;
+    }
 
     delete_channel(&state.pool, id, state.controller, state.mail_queues).await?;
 

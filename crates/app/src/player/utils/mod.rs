@@ -641,10 +641,40 @@ pub async fn json_reader(path: &PathBuf) -> Result<JsonPlaylist, Error> {
     Ok(p)
 }
 
+#[cfg(test)]
 pub async fn json_writer(path: &Path, data: JsonPlaylist) -> Result<(), Error> {
+    write_playlist_file(path, data, Default::default(), false).await
+}
+
+pub(crate) static PLAYLIST_MUTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(crate) async fn write_playlist_file(
+    path: &Path,
+    data: JsonPlaylist,
+    permissions: crate::utils::host_config::PlaylistPermissions,
+    create_only: bool,
+) -> Result<(), Error> {
+    write_playlist_file_locked(
+        path,
+        data,
+        permissions,
+        create_only,
+        PLAYLIST_MUTATION.lock().await,
+    )
+    .await
+}
+
+async fn write_playlist_file_locked(
+    path: &Path,
+    data: JsonPlaylist,
+    permissions: crate::utils::host_config::PlaylistPermissions,
+    create_only: bool,
+    guard: tokio::sync::MutexGuard<'static, ()>,
+) -> Result<(), Error> {
     let path = path.to_path_buf();
 
     task::spawn_blocking(move || {
+        let _guard = guard;
         // Resolve aliases before replacing the file so shared playlist links survive.
         let target = crate::utils::paths::resolve_existing_ancestor(&path)?;
         let original = match std::fs::metadata(&target) {
@@ -658,6 +688,20 @@ pub async fn json_writer(path: &Path, data: JsonPlaylist) -> Result<(), Error> {
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
+        permissions.check_write(original.is_some())?;
+
+        if create_only && original.is_some() {
+            return Err(Error::new(
+                ErrorKind::AlreadyExists,
+                "Playlist already exists",
+            ));
+        }
+
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        let exists = original.is_some();
         let temporary = target.with_file_name(format!(".playlist-{}.tmp", uuid::Uuid::new_v4()));
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -687,7 +731,11 @@ pub async fn json_writer(path: &Path, data: JsonPlaylist) -> Result<(), Error> {
 
             drop(file);
 
-            std::fs::rename(&temporary, &target)
+            if exists || (permissions.update && !create_only) {
+                std::fs::rename(&temporary, &target)
+            } else {
+                publish_new_playlist(&temporary, &target)
+            }
         })();
 
         if result.is_err() {
@@ -697,6 +745,14 @@ pub async fn json_writer(path: &Path, data: JsonPlaylist) -> Result<(), Error> {
         result
     })
     .await?
+}
+
+fn publish_new_playlist(temporary: &Path, target: &Path) -> Result<(), Error> {
+    // Publish the completed file with an exclusive rename where available,
+    // or a hard link. Never copy into the final name.
+    tempfile::TempPath::try_from_path(temporary)?
+        .persist_noclobber(target)
+        .map_err(|failure| failure.error)
 }
 
 /// Get current time in seconds.
@@ -1002,7 +1058,7 @@ pub fn custom_format<T: fmt::Display>(template: &str, args: &[T]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{io::ErrorKind, path::PathBuf};
 
     use jiff::tz::TimeZone;
     use serde_json::json;
@@ -1012,7 +1068,29 @@ mod tests {
     use super::{
         DEFAULT_IMAGE_DURATION, DEFAULT_LIVE_SOURCE_DURATION, Media, PlayoutConfig, custom_format,
         get_date, get_delta, is_remote, normalize_live_source_timing, probe_media,
+        publish_new_playlist,
     };
+
+    #[test]
+    fn exclusive_playlist_publish_keeps_an_existing_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let temporary = directory.path().join("staged");
+        let target = directory.path().join("playlist.json");
+
+        std::fs::write(&temporary, b"original").unwrap();
+        publish_new_playlist(&temporary, &target).unwrap();
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert!(!temporary.exists());
+
+        std::fs::write(&temporary, b"replacement").unwrap();
+
+        let error = publish_new_playlist(&temporary, &target).unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert!(!temporary.exists());
+    }
 
     #[tokio::test]
     async fn aborted_validator_keeps_analysis_slot_until_blocking_task_exits() {

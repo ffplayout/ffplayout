@@ -7,7 +7,7 @@ use ffmpeg_next::{
     frame,
 };
 use grafton_ndi::{
-    Finder, FinderOptions, Ndi, PixelFormat, Receiver, ReceiverColorFormat, ReceiverItemRef,
+    Finder, FinderOptions, PixelFormat, Receiver, ReceiverColorFormat, ReceiverItemRef,
     ReceiverOptions, ScanType,
 };
 
@@ -17,7 +17,7 @@ pub(crate) struct NdiCapture(Receiver);
 
 impl NdiCapture {
     pub(crate) fn open(identifier: &str) -> Result<Self> {
-        let ndi = Ndi::new().context("loading the NDI runtime")?;
+        let ndi = super::open_runtime().context("loading the NDI runtime")?;
         let finder = Finder::new(&ndi, &FinderOptions::new().show_local_sources(true))?;
         let start = std::time::Instant::now();
         loop {
@@ -101,7 +101,7 @@ impl NdiCapture {
 }
 
 pub(crate) fn discover() -> Result<Vec<(String, String)>> {
-    let ndi = Ndi::new().context("loading the NDI runtime")?;
+    let ndi = super::open_runtime().context("loading the NDI runtime")?;
     let finder = Finder::new(&ndi, &FinderOptions::new().show_local_sources(true))?;
     std::thread::sleep(Duration::from_millis(750));
     let mut names: Vec<_> = finder

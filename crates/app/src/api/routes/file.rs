@@ -1,7 +1,7 @@
-use std::{env, io};
+use std::{collections::HashSet, env, io, path::PathBuf};
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Multipart, Path, Query, State},
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
     response::Response,
@@ -20,14 +20,59 @@ use crate::{
         routes::{AuthUser, FileObj, ImportObj, ensure_any_authority, stream_file},
         state::AppState,
     },
-    db::models::Role,
+    db::{handles, models::Role},
     file::{
         MoveObject, PathObject, UploadStatus, UploadStatusQuery, norm_abs_path,
         selection::{BrowseRequest, Listing, SelectionMediaInfo, SelectionMediaRequest},
     },
     player::utils::import::import_file,
-    utils::{errors::ServiceError, playlist::playlist_path},
+    utils::{
+        errors::ServiceError,
+        host_config::{Permissions, playlist_io_error, require},
+        playlist::playlist_path,
+    },
 };
+
+async fn protected_playlist_paths(
+    state: &AppState,
+    permissions: Permissions,
+) -> Result<Vec<PathBuf>, ServiceError> {
+    if permissions.playlists.unrestricted() {
+        return Ok(Vec::new());
+    }
+
+    let channels = handles::select_related_channels(&state.pool, None).await?;
+    let mut protected: HashSet<_> = channels
+        .into_iter()
+        .filter(|channel| permissions.playlists.protects_path(&channel.playlists))
+        .map(|channel| PathBuf::from(channel.playlists))
+        .collect();
+    let managers = state.controller.read().await.managers.clone();
+
+    for manager in managers {
+        // Keep both the current settings and the settings of an active
+        // playout protected, including paths supplied by CLI overrides.
+        let config = manager.config.read().await;
+        let running = manager.running_config();
+
+        for path in std::iter::once(&config.channel.playlists)
+            .chain(running.as_ref().map(|config| &config.channel.playlists))
+        {
+            if permissions.playlists.protects_path(&path.to_string_lossy()) {
+                protected.insert(path.clone());
+            }
+        }
+    }
+
+    Ok(protected.into_iter().collect())
+}
+
+pub async fn get_permissions(
+    _user: AuthUser,
+    Extension(permissions): Extension<Permissions>,
+) -> Json<crate::utils::host_config::Permissions> {
+    Json(permissions)
+}
 
 #[derive(Debug, Deserialize)]
 pub struct FileQuery {
@@ -130,6 +175,7 @@ pub async fn selection_media_info(
 /// -d '{"source": "<FOLDER PATH>"}' -H 'Authorization: Bearer <TOKEN>'
 /// ```
 pub async fn add_dir(
+    Extension(permissions): Extension<Permissions>,
     State(state): State<AppState>,
     Path(id): Path<i32>,
     user: AuthUser,
@@ -141,6 +187,9 @@ pub async fn add_dir(
         &[&Role::GlobalAdmin, &Role::ChannelAdmin, &Role::User],
     )?;
     user.ensure_channel_or_admin(id)?;
+    require(permissions.media.create_directory, "Creating media folders")?;
+
+    let protected = protected_playlist_paths(&state, permissions).await?;
 
     let manager = {
         let guard = state.controller.read().await;
@@ -148,7 +197,7 @@ pub async fn add_dir(
     }
     .ok_or_else(|| ServiceError::BadRequest(format!("Channel {id} not found!")))?;
 
-    manager.storage.mkdir(&data).await?;
+    manager.storage.mkdir(&data, &protected).await?;
 
     Ok(StatusCode::OK)
 }
@@ -160,6 +209,7 @@ pub async fn add_dir(
 /// -d '{"source": "<SOURCE>", "target": "<TARGET>"}' -H 'Authorization: Bearer <TOKEN>'
 /// ```
 pub async fn move_rename(
+    Extension(permissions): Extension<Permissions>,
     State(state): State<AppState>,
     Path(id): Path<i32>,
     user: AuthUser,
@@ -171,6 +221,9 @@ pub async fn move_rename(
         &[&Role::GlobalAdmin, &Role::ChannelAdmin, &Role::User],
     )?;
     user.ensure_channel_or_admin(id)?;
+    require(permissions.media.r#move, "Moving media")?;
+
+    let protected = protected_playlist_paths(&state, permissions).await?;
 
     let manager = {
         let guard = state.controller.read().await;
@@ -178,7 +231,7 @@ pub async fn move_rename(
     }
     .ok_or_else(|| ServiceError::BadRequest(format!("Channel {id} not found!")))?;
 
-    match manager.storage.rename(&data).await {
+    match manager.storage.rename(&data, &protected).await {
         Ok(obj) => Ok(Json(obj)),
         Err(e) => Err(e),
     }
@@ -191,6 +244,7 @@ pub async fn move_rename(
 /// -d '{"source": "<SOURCE>"}' -H 'Authorization: Bearer <TOKEN>'
 /// ```
 pub async fn remove(
+    Extension(permissions): Extension<Permissions>,
     State(state): State<AppState>,
     Path(id): Path<i32>,
     user: AuthUser,
@@ -202,6 +256,9 @@ pub async fn remove(
         &[&Role::GlobalAdmin, &Role::ChannelAdmin, &Role::User],
     )?;
     user.ensure_channel_or_admin(id)?;
+    require(permissions.media.delete, "Deleting media")?;
+
+    let protected = protected_playlist_paths(&state, permissions).await?;
 
     let manager = {
         let guard = state.controller.read().await;
@@ -211,7 +268,11 @@ pub async fn remove(
 
     let recursive = data.recursive;
 
-    match manager.storage.remove(&data.source, recursive).await {
+    match manager
+        .storage
+        .remove(&data.source, recursive, &protected)
+        .await
+    {
         Ok(_) => Ok(StatusCode::OK),
         Err(e) => Err(e),
     }
@@ -226,6 +287,7 @@ pub async fn remove(
 /// -F 'chunk=@chunk.bin;type=application/octet-stream'
 /// ```
 pub async fn upload_status(
+    Extension(permissions): Extension<Permissions>,
     State(state): State<AppState>,
     Path(id): Path<i32>,
     user: AuthUser,
@@ -237,6 +299,9 @@ pub async fn upload_status(
         &[&Role::GlobalAdmin, &Role::ChannelAdmin, &Role::User],
     )?;
     user.ensure_channel_or_admin(id)?;
+    require(permissions.media.upload, "Uploading media")?;
+
+    let protected = protected_playlist_paths(&state, permissions).await?;
 
     let manager = {
         let guard = state.controller.read().await;
@@ -244,10 +309,16 @@ pub async fn upload_status(
     }
     .ok_or_else(|| ServiceError::BadRequest(format!("Channel {id} not found!")))?;
 
-    Ok(Json(manager.storage.upload_status(&query, user.id).await?))
+    Ok(Json(
+        manager
+            .storage
+            .upload_status(&query, user.id, &protected)
+            .await?,
+    ))
 }
 
 pub async fn upload_file(
+    Extension(permissions): Extension<Permissions>,
     State(state): State<AppState>,
     Path(id): Path<i32>,
     Query(obj): Query<FileObj>,
@@ -260,6 +331,9 @@ pub async fn upload_file(
         &[&Role::GlobalAdmin, &Role::ChannelAdmin, &Role::User],
     )?;
     user.ensure_channel_or_admin(id)?;
+    require(permissions.media.upload, "Uploading media")?;
+
+    let protected = protected_playlist_paths(&state, permissions).await?;
 
     let manager = {
         let guard = state.controller.read().await;
@@ -267,7 +341,10 @@ pub async fn upload_file(
     }
     .ok_or_else(|| ServiceError::BadRequest(format!("Channel {id} not found!")))?;
 
-    manager.storage.upload(payload, &obj.path, user.id).await?;
+    manager
+        .storage
+        .upload(payload, &obj.path, user.id, &protected)
+        .await?;
 
     Ok(StatusCode::OK)
 }
@@ -374,6 +451,7 @@ pub async fn get_file(
 /// -F "file=@list.m3u"
 /// ```
 pub async fn import_playlist(
+    Extension(permissions): Extension<Permissions>,
     State(state): State<AppState>,
     Path(id): Path<i32>,
     Query(obj): Query<ImportObj>,
@@ -395,6 +473,11 @@ pub async fn import_playlist(
 
     let channel_name = manager.channel.lock().await.name.clone();
     let playlist_file = playlist_path(&*manager.config.read().await, &obj.date)?;
+    permissions
+        .playlists
+        .check_write(fs::try_exists(&playlist_file).await?)
+        .map_err(playlist_io_error)?;
+
     let path = env::temp_dir().join(format!("ffplayout-import-{}.tmp", Uuid::new_v4()));
 
     let Some(field) = payload.next_field().await? else {
@@ -405,13 +488,20 @@ pub async fn import_playlist(
 
     fs::write(&path, &bytes).await?;
 
-    let response = import_file(&playlist_file, &obj.date, Some(channel_name), &path).await;
+    let response = import_file(
+        &playlist_file,
+        &obj.date,
+        Some(channel_name),
+        &path,
+        permissions.playlists,
+    )
+    .await;
 
     if let Err(e) = fs::remove_file(&path).await {
         warn!("Remove import file {path:?} failed: {e}");
     }
 
-    let response = response?;
+    let response = response.map_err(playlist_io_error)?;
 
     Ok(Json(response))
 }

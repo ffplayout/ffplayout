@@ -38,7 +38,8 @@ use ffplayout::{
         channels::initialize_channels,
         config::get_config,
         errors::ProcessError,
-        logging::{Target, init_logging, log_middleware},
+        host_config::{LiveHostConfig, LiveHostSettings},
+        logging::{Target, host_log_level, init_logging, log_middleware},
         mail::{self, MailQueue},
         playlist::generate_playlist,
         setup::setup_token,
@@ -76,10 +77,25 @@ where
         .unwrap_or(default)
 }
 
-pub static MAX_BLOCKING_THREADS: LazyLock<usize> =
-    LazyLock::new(|| env_parse_or("MAX_BLOCKING_THREADS", 16));
+pub static MAX_BLOCKING_THREADS: LazyLock<usize> = LazyLock::new(|| {
+    let default = ARGS
+        .host
+        .runtime
+        .max_blocking_threads
+        .map_or(16, std::num::NonZeroUsize::get);
+    env_parse_or::<std::num::NonZeroUsize>(
+        "MAX_BLOCKING_THREADS",
+        std::num::NonZeroUsize::new(default).expect("positive thread count"),
+    )
+    .get()
+});
 
 fn main() -> Result<(), ProcessError> {
+    ff_engine::configure_device_runtimes(ff_engine::DeviceRuntimePaths {
+        ndi_library: ARGS.host.devices.ndi_library.clone(),
+        decklink_library: ARGS.host.devices.decklink_library.clone(),
+    });
+
     #[cfg(feature = "dev-metrics")]
     tracing_subscriber::registry()
         // Do not install console_subscriber's formatting layer. Winit emits
@@ -132,6 +148,9 @@ fn log_panics() {
 }
 
 async fn async_main() -> Result<(), ProcessError> {
+    #[cfg(unix)]
+    let mut reload_signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+
     log_panics();
 
     ffplayout::api::auth::init_jwt_crypto();
@@ -166,8 +185,8 @@ async fn async_main() -> Result<(), ProcessError> {
     };
 
     // Logger handle should be kept alive until the end.
-    let _logger = init_logging(app_state.mail_queues.clone())?;
-
+    let settings = LiveHostSettings::new(live_host_config(&ARGS));
+    let _logger = init_logging(app_state.mail_queues.clone(), settings.clone())?;
     if let Some(conn) = &ARGS.listen {
         let moq_server =
             match ffplayout::moq::Server::start(pool.clone(), app_state.controller.clone()).await {
@@ -212,14 +231,14 @@ async fn async_main() -> Result<(), ProcessError> {
             .map_err(|e| ProcessError::Input(format!("Failed to bind {conn}: {e}")))?;
 
         let app = Router::new()
-            .merge(api::path::routes())
+            .merge(api::path::server_routes())
             .with_state(app_state.clone())
             .layer(GrantsLayer::with_extractor(extract))
             .layer(axum::Extension(app_state.pool.clone()))
             .layer(middleware::from_fn(log_middleware))
             .layer(middleware::from_fn(rate_limit))
             // Added last, so it runs first: the layers above need the client IP.
-            .layer(middleware::from_fn(client_ip));
+            .layer(middleware::from_fn_with_state(settings.clone(), client_ip));
 
         #[cfg(all(not(debug_assertions), feature = "embed_frontend"))]
         let app = app.merge(admin_ui_routes());
@@ -234,12 +253,21 @@ async fn async_main() -> Result<(), ProcessError> {
             .into_future();
 
         tokio::pin!(server);
+        #[cfg(target_os = "linux")]
+        sd_notify::notify(&[sd_notify::NotifyState::Ready])?;
+
+        #[cfg(unix)]
+        let reload = reload_host_config(&mut reload_signal, settings, &_logger);
+        #[cfg(not(unix))]
+        let reload = std::future::pending::<()>();
+        tokio::pin!(reload);
 
         tokio::select! {
             result = &mut server => {
                 result.map_err(|e| ProcessError::Custom(e.to_string()))?;
             }
             _ = shutdown_signal() => {}
+            _ = &mut reload => {}
             _ = shutdown.cancelled() => {
                 info!(target: Target::Console.as_str(), "Shutdown requested by desktop player");
             }
@@ -287,7 +315,7 @@ async fn async_main() -> Result<(), ProcessError> {
                 manager.foreground_start(index).await?;
             } else if ARGS.generate.is_some() {
                 // Run a simple playlist generator and save it to disk.
-                generate_playlist(manager, None).await?;
+                generate_playlist(manager, None, ARGS.host.permissions.playlists).await?;
             } else if ARGS.validate {
                 let mut playlist_path = config.channel.playlists.clone();
                 let start_sec = config.playlist.start_sec.unwrap_or_default();
@@ -350,6 +378,107 @@ async fn async_main() -> Result<(), ProcessError> {
     pool.close().await;
 
     Ok(())
+}
+
+fn live_host_config(args: &ffplayout::utils::args_parse::Args) -> LiveHostConfig {
+    LiveHostConfig {
+        permissions: args.host.permissions,
+        trusted_proxies: args.trusted_proxy.clone(),
+        log_level: host_log_level(args.log_level.as_deref()),
+    }
+}
+
+#[cfg(unix)]
+async fn reload_host_config(
+    signal: &mut tokio::signal::unix::Signal,
+    settings: LiveHostSettings,
+    logger: &flexi_logger::LoggerHandle,
+) {
+    use ffplayout::utils::{args_parse::reload_args, logging::host_log_specification};
+
+    let mut source = ARGS.host.source.clone();
+
+    while signal.recv().await.is_some() {
+        let path = source.clone();
+        let args = match tokio::task::spawn_blocking(move || reload_args(path.as_deref())).await {
+            Ok(Ok(args)) => args,
+            Ok(Err(error)) => {
+                eprintln!("Host configuration reload rejected: {error}");
+                continue;
+            }
+            Err(error) => {
+                eprintln!("Host configuration reload failed: {error}");
+                continue;
+            }
+        };
+        let next = live_host_config(&args);
+        let previous = settings.snapshot();
+        let mut applied = Vec::new();
+
+        if next.log_level != previous.log_level {
+            logger.set_new_spec(host_log_specification(next.log_level));
+            applied.push("logging.level");
+        }
+
+        if next.permissions != previous.permissions {
+            applied.push("permissions");
+        }
+
+        if next.trusted_proxies != previous.trusted_proxies {
+            applied.push("server.trusted_proxies");
+        }
+
+        settings.replace(next);
+        source = args.host.source.clone();
+
+        let restart = restart_required(&args);
+
+        if applied.is_empty() {
+            eprintln!("Host configuration reload completed; no live settings changed");
+        } else {
+            eprintln!("Host configuration reloaded: {}", applied.join(", "));
+        }
+
+        if !restart.is_empty() {
+            eprintln!(
+                "Host configuration changes pending restart: {}",
+                restart.join(", ")
+            );
+        }
+    }
+
+    std::future::pending::<()>().await;
+}
+
+#[cfg(unix)]
+fn restart_required(args: &ffplayout::utils::args_parse::Args) -> Vec<&'static str> {
+    [
+        (args.listen != ARGS.listen, "server.listen"),
+        (args.db != ARGS.db, "database.path"),
+        (args.logs != ARGS.logs, "logging.directory"),
+        (
+            args.log_to_console != ARGS.log_to_console,
+            "logging.to_console",
+        ),
+        (
+            args.log_timestamp != ARGS.log_timestamp,
+            "logging.timestamp",
+        ),
+        (
+            args.log_backup_count != ARGS.log_backup_count,
+            "logging.backup_count",
+        ),
+        (args.host.moq != ARGS.host.moq, "moq"),
+        (args.host.runtime != ARGS.host.runtime, "runtime"),
+        (args.host.devices != ARGS.host.devices, "devices"),
+        (
+            args.host.diagnostics != ARGS.host.diagnostics,
+            "diagnostics",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(changed, name)| changed.then_some(name))
+    .collect()
 }
 
 async fn shutdown_signal() {

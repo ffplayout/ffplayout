@@ -47,7 +47,9 @@ const touch = useMediaQuery('(pointer: coarse)')
 const configStore = useConfig()
 const mediaStore = useMedia()
 const playlistStore = usePlaylist()
-const touchSortable = computed(() => touch.value && width.value > 768 && !playlistStore.isLoading)
+const touchSortable = computed(
+    () => touch.value && width.value > 768 && !playlistStore.isLoading && playlistStore.canEdit,
+)
 const { secToHMS, filename, secondsToTime } = stringFormatter()
 const { processPlaylist, genUID } = playlistOperations()
 
@@ -221,6 +223,7 @@ function replaceDraft(items: PlaylistItem[]) {
 }
 
 function removeSelected() {
+    if (!playlistStore.canEdit) return
     if (playlistStore.isLoading || !selectedItems.value.length) return
     const keys = selection.value.keys
     replaceDraft(playlistStore.playlist.filter((item) => !keys.has(item.uid)))
@@ -236,6 +239,7 @@ function copySelected(cut = false) {
 }
 
 function insertItems(items: PlaylistItem[], index: number) {
+    if (!playlistStore.canEdit) return
     if (!items.length) return
     const list = playlistStore.playlist
     replaceDraft([...list.slice(0, index), ...items, ...list.slice(index)])
@@ -244,6 +248,7 @@ function insertItems(items: PlaylistItem[], index: number) {
 }
 
 function pasteItems() {
+    if (!playlistStore.canEdit) return
     if (playlistStore.isLoading || !clipboard.value.length) return false
     const list = playlistStore.playlist
     const lastSelected = selectedItems.value.at(-1)
@@ -262,6 +267,7 @@ function clearSelectionOnBackground(event: MouseEvent) {
 }
 
 function restore(items: PlaylistItem[] | undefined) {
+    if (!playlistStore.canEdit) return
     if (!items) return
     restoring = true
     playlistStore.playlist = processPlaylist(listDate.value, cloneDeep(items), false)
@@ -272,6 +278,7 @@ function restore(items: PlaylistItem[] | undefined) {
 
 function clipboardShortcut(event: KeyboardEvent) {
     if (playlistStore.isLoading || event.defaultPrevented || event.altKey || event.repeat) return
+    if (!playlistStore.canEdit && (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'c')) return
     if ((event.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable]')) return
 
     if (event.key === 'Escape' && selectedItems.value.length) {
@@ -303,6 +310,7 @@ function clipboardShortcut(event: KeyboardEvent) {
 }
 
 function dragRows(uid: string, event: DragEvent) {
+    if (!playlistStore.canEdit) return
     const transfer = event.dataTransfer
     if (playlistStore.isLoading || !transfer) return
     const keys = selection.value.keys
@@ -346,6 +354,7 @@ function clearDrop() {
 }
 
 function allowDrop(event: DragEvent) {
+    if (!playlistStore.canEdit) return
     const transfer = event.dataTransfer
     if (playlistStore.isLoading || !transfer) return
     const move = transfer.types.includes(playlistRowsDragType)
@@ -363,6 +372,7 @@ function leaveDropTarget(event: DragEvent) {
 }
 
 function receiveDrop(event: DragEvent) {
+    if (!playlistStore.canEdit) return
     clearDrop()
     // A drag ends without a click, so the editor would otherwise miss the next shortcut.
     editor.value?.focus({ preventScroll: true })
@@ -402,12 +412,14 @@ function receiveDrop(event: DragEvent) {
 }
 
 function moveRows(keys: ReadonlySet<string>, gap: number) {
+    if (!playlistStore.canEdit) return
     const list = playlistStore.playlist
     const reordered = movePlaylistRows(list, keys, gap)
     if (reordered.some((item, position) => item !== list[position])) replaceDraft(reordered)
 }
 
 function insertMediaRows(names: ReadonlySet<string>, index: number) {
+    if (!playlistStore.canEdit) return
     const channel = configStore.channels[configStore.i]
     if (!channel?.storage || mediaStore.isLoading || mediaStore.folderTreeChannel !== channel.id) return
 
@@ -533,7 +545,7 @@ onBeforeUnmount(() => {
                 <button
                     type="button"
                     class="btn btn-xs btn-ghost join-item"
-                    :disabled="!selectedItems.length"
+                    :disabled="!playlistStore.canEdit || !selectedItems.length"
                     :title="`${t('player.cutSelected')} (Ctrl+X)`"
                     :aria-label="t('player.cutSelected')"
                     @click="copySelected(true)"
@@ -543,7 +555,7 @@ onBeforeUnmount(() => {
                 <button
                     type="button"
                     class="btn btn-xs btn-ghost join-item"
-                    :disabled="!clipboard.length"
+                    :disabled="!playlistStore.canEdit || !clipboard.length"
                     :title="`${t('player.pasteSelected')} (Ctrl+V)`"
                     :aria-label="t('player.pasteSelected')"
                     @click="pasteItems"
@@ -553,7 +565,7 @@ onBeforeUnmount(() => {
                 <button
                     type="button"
                     class="btn btn-xs btn-ghost join-item"
-                    :disabled="!selectedItems.length"
+                    :disabled="!playlistStore.canEdit || !selectedItems.length"
                     :title="`${t('player.delete')} (Del / ⌘⌫)`"
                     :aria-label="t('player.delete')"
                     aria-keyshortcuts="Delete Meta+Backspace"
@@ -615,7 +627,7 @@ onBeforeUnmount(() => {
                         :id="item.uid"
                         :key="item.uid"
                         :data-playlist-index="index"
-                        :draggable="!touch && width > 768 && !playlistStore.isLoading"
+                        :draggable="!touch && width > 768 && !playlistStore.isLoading && playlistStore.canEdit"
                         class="odd:bg-base-200 border-b border-base-content/20 py-2 select-none"
                         :class="[
                             playlistColumns,
@@ -672,7 +684,7 @@ onBeforeUnmount(() => {
                                 v-model="item.ad"
                                 class="checkbox checkbox-xs rounded"
                                 type="checkbox"
-                                :disabled="playlistStore.isLoading"
+                                :disabled="playlistStore.isLoading || !playlistStore.canEdit"
                                 @click.stop
                             />
                         </div>
@@ -686,7 +698,12 @@ onBeforeUnmount(() => {
                             </button>
                         </div>
                         <div class="text-center hover:text-base-content/70">
-                            <button class="cursor-pointer" :aria-label="t('player.edit')" @click.stop="editItem(index)">
+                            <button
+                                class="cursor-pointer"
+                                :aria-label="t('player.edit')"
+                                :disabled="!playlistStore.canEdit"
+                                @click.stop="editItem(index)"
+                            >
                                 <i class="bi-pencil-square" />
                             </button>
                         </div>

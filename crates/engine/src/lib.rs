@@ -45,7 +45,10 @@ pub use control_live::{
 };
 pub use control_playback::{LiveSession, NavigationBlocked, PlaybackControl, PlaylistNavigation};
 pub use ff_devices::capture::discover as discover_capture_devices;
-pub use ff_devices::{DeckLinkDevice, decklink_devices, decklink_supports_rate};
+pub use ff_devices::{
+    DeckLinkDevice, DeviceRuntimePaths, configure_device_runtimes, decklink_devices,
+    decklink_supports_rate,
+};
 pub use ff_hls::SHARED_AUDIO_NAME as HLS_SHARED_AUDIO_NAME;
 pub use ff_hls::SURROUND_AUDIO_NAME as HLS_SURROUND_AUDIO_NAME;
 pub use graphics::clip::{ClipGraphics, ClipGraphicsPreparation};

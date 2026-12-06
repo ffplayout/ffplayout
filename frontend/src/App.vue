@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, onBeforeMount } from 'vue'
+import { computed, ref, onBeforeMount, onMounted, onUnmounted } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useHead } from '@unhead/vue'
 
 import { useIndex } from '@/stores/index'
+import { useConfig } from '@/stores/config'
 
 import AlertMsg from '@/components/utils/AlertMsg.vue'
 import HeaderMenu from '@/components/HeaderMenu.vue'
@@ -43,6 +44,26 @@ useHead({
 })
 
 const showHeader = computed(() => route.meta.showHeader === true)
+const configStore = useConfig()
+let refreshTimer: ReturnType<typeof setInterval> | undefined
+
+function refreshPermissions() {
+    if (showHeader.value && !document.hidden) {
+        void configStore.refreshPermissions().catch(() => {
+            // The API still enforces the active permissions if refreshing fails.
+        })
+    }
+}
+
+onMounted(() => {
+    window.addEventListener('focus', refreshPermissions)
+    refreshTimer = setInterval(refreshPermissions, 30_000)
+})
+onUnmounted(() => {
+    window.removeEventListener('focus', refreshPermissions)
+    clearInterval(refreshTimer)
+})
+
 const mainClass = computed(() => (showHeader.value ? 'h-[calc(100%-52px)]' : 'h-full'))
 </script>
 <template>

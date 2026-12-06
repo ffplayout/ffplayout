@@ -37,10 +37,18 @@ impl Server {
     ) -> Result<Self> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let bind: SocketAddr = env::var("FFPLAYOUT_MOQ_BIND")
-            .unwrap_or_else(|_| "0.0.0.0:8089".into())
+            .unwrap_or_else(|_| {
+                crate::ARGS
+                    .host
+                    .moq
+                    .bind
+                    .map_or_else(|| "0.0.0.0:8089".into(), |bind| bind.to_string())
+            })
             .parse()
             .context("invalid FFPLAYOUT_MOQ_BIND")?;
-        let public_url = env::var("FFPLAYOUT_MOQ_PUBLIC_URL").ok();
+        let public_url = env::var("FFPLAYOUT_MOQ_PUBLIC_URL")
+            .ok()
+            .or_else(|| crate::ARGS.host.moq.public_url.clone());
         let mut config = Config::default();
         config.listen.bind = Some(bind.to_string().parse()?);
         config.listen.tls.generate = vec!["localhost".into(), "127.0.0.1".into()];

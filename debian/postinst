@@ -38,7 +38,9 @@ if [ "$new_install" = true ]; then
     cat <<'EOF'
 
 ffplayout was installed successfully.
-Open http://{IP/Domain}:8787/ in a browser and complete the initial setup.
+Complete initial setup at http://127.0.0.1:8787/ on the server.
+For remote access, configure a reverse proxy or set server.listen in
+/etc/ffplayout/ffplayout.toml.
 The setup asks for a one-time token, shown by:
     journalctl -u ffplayout | grep 'Setup token'
 EOF

@@ -19,6 +19,20 @@ use crate::{ProgramFormat, entirely_stereo};
 
 use self::name::NdiName;
 
+fn open_runtime() -> Result<Ndi> {
+    if std::env::var_os("NDI_RUNTIME_DIR_V6").is_none()
+        && let Some(path) = crate::RUNTIME_PATHS
+            .get()
+            .and_then(|paths| paths.ndi_library.as_ref())
+    {
+        return Ok(Ndi::with_options(
+            &grafton_ndi::RuntimeOptions::new().library_path(path),
+        )?);
+    }
+
+    Ok(Ndi::new()?)
+}
+
 pub(super) struct NdiOutput {
     // Fields drop in order; the SDK must release the name before another worker can claim it.
     sender: Sender,
@@ -49,7 +63,7 @@ impl NdiOutput {
         Self::validate_size(size)?;
 
         let lease = NdiName::acquire(name, check)?;
-        let ndi = Ndi::new().context("loading the NDI 6 runtime")?;
+        let ndi = open_runtime().context("loading the NDI 6 runtime")?;
         // The program clock already paces the raw queue and supplies both timecodes.
         let sender = Sender::new(
             &ndi,

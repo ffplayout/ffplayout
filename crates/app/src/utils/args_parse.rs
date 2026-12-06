@@ -6,7 +6,7 @@ use std::{
 #[cfg(target_family = "unix")]
 use std::os::unix::fs::MetadataExt;
 
-use clap::{Parser, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum, parser::ValueSource};
 use inquire::{Confirm, CustomType, Password, PasswordDisplayMode, Text};
 use sqlx::{Pool, Sqlite};
 
@@ -20,7 +20,7 @@ use crate::{
         models::{Channel, User},
     },
     middleware::client_ip::TrustedProxy,
-    utils::{config::OutputMode, config_dump, errors::ProcessError},
+    utils::{config::OutputMode, config_dump, errors::ProcessError, host_config::HostConfig},
 };
 
 const DEFAULT_LISTEN_ADDRESS: &str = "127.0.0.1:8787";
@@ -56,6 +56,16 @@ manage config, files, text overlay, etc."),
 next_line_help = false,
 )]
 pub struct Args {
+    #[clap(
+        long,
+        help_heading = "General",
+        help = "Load host settings from this TOML file"
+    )]
+    pub config: Option<PathBuf>,
+
+    #[clap(skip)]
+    pub host: HostConfig,
+
     #[clap(
         short,
         long,
@@ -272,15 +282,96 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString>,
 {
-    let args = args.into_iter().map(Into::into).collect::<Vec<_>>();
-    let use_default_listen = args.len() == 1;
-    let mut parsed = Args::try_parse_from(args)?;
+    parse_with_host_path(args, None)
+}
 
-    if use_default_listen {
-        parsed
-            .listen
-            .get_or_insert_with(|| DEFAULT_LISTEN_ADDRESS.to_string());
+pub fn reload_args(path: Option<&Path>) -> Result<Args, clap::Error> {
+    parse_with_host_path(std::env::args_os(), path)
+}
+
+fn parse_with_host_path<I, T>(args: I, pinned: Option<&Path>) -> Result<Args, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString>,
+{
+    let args = args.into_iter().map(Into::into).collect::<Vec<_>>();
+    let bare = args.len() == 1;
+    let matches = Args::command().try_get_matches_from(args)?;
+    let mut parsed = Args::from_arg_matches(&matches)?;
+    let host = HostConfig::load(pinned.or(parsed.config.as_deref()))
+        .map_err(|error| clap::Error::raw(clap::error::ErrorKind::InvalidValue, error))?;
+    let explicit = |id| {
+        matches!(
+            matches.value_source(id),
+            Some(ValueSource::CommandLine | ValueSource::EnvVariable)
+        )
+    };
+    let maintenance = parsed.init
+        || parsed.dump_config
+        || parsed.import_config.is_some()
+        || parsed.drop_db
+        || parsed.user_set
+        || parsed.list_channels
+        || parsed.foreground
+        || parsed.generate.is_some()
+        || parsed.validate
+        || parsed.channel.is_some();
+
+    if !explicit("listen")
+        && !maintenance
+        && (bare || parsed.config.is_some() || host.server.listen.is_some())
+    {
+        parsed.listen = Some(host.server.listen.map_or_else(
+            || DEFAULT_LISTEN_ADDRESS.to_owned(),
+            |address| address.to_string(),
+        ));
     }
+
+    if matches.value_source("listen") == Some(ValueSource::EnvVariable) && maintenance {
+        parsed.listen = None;
+    }
+
+    if !explicit("trusted_proxy") {
+        parsed.trusted_proxy = host
+            .server
+            .trusted_proxies
+            .iter()
+            .map(|proxy| TrustedProxy::parse(proxy))
+            .collect::<Result<_, _>>()
+            .map_err(|error| clap::Error::raw(clap::error::ErrorKind::InvalidValue, error))?;
+    }
+
+    parsed.db = parsed.db.or_else(|| host.database.path.clone());
+    parsed.logs = parsed.logs.or_else(|| host.logging.directory.clone());
+    parsed.log_level = parsed.log_level.or_else(|| host.logging.level.clone());
+    parsed.log_backup_count = parsed.log_backup_count.or(host.logging.backup_count);
+
+    if !explicit("log_to_console") {
+        parsed.log_to_console = host.logging.to_console.unwrap_or_default();
+    }
+
+    if !explicit("log_timestamp") {
+        parsed.log_timestamp = host.logging.timestamp.unwrap_or_default();
+    }
+
+    if !explicit("process_diagnostics") {
+        parsed.process_diagnostics = host.diagnostics.process.unwrap_or_default();
+    }
+
+    if !explicit("timing_diagnostics") {
+        parsed.timing_diagnostics = host.diagnostics.timing.unwrap_or_default();
+    }
+
+    #[cfg(feature = "processing-bench")]
+    {
+        parsed.processing_bench_interval = parsed.processing_bench_interval.or_else(|| {
+            host.diagnostics
+                .processing_bench_interval
+                .map(std::num::NonZeroU64::get)
+        });
+    }
+
+    parsed.host = host;
 
     Ok(parsed)
 }
@@ -654,6 +745,39 @@ mod tests {
                 .get_env(),
             Some(std::ffi::OsStr::new("FFPLAYOUT_PROCESS_DIAGNOSTICS"))
         );
+    }
+
+    #[test]
+    fn host_config_listener_yields_to_cli_and_never_starts_maintenance_server() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("ffplayout.toml");
+        let file = file.to_str().unwrap();
+
+        std::fs::write(
+            file,
+            "[server]\nlisten = '127.0.0.1:8940'\n[logging]\nto_console = true",
+        )
+        .unwrap();
+
+        let server = try_parse_args_from(["ffplayout", "--config", file]).unwrap();
+        let override_address =
+            try_parse_args_from(["ffplayout", "--config", file, "--listen", "127.0.0.1:8941"])
+                .unwrap();
+        let maintenance = try_parse_args_from([
+            "ffplayout",
+            "--config",
+            file,
+            "--channel",
+            "1",
+            "--generate",
+            "2026-12-06",
+        ])
+        .unwrap();
+
+        assert_eq!(server.listen.as_deref(), Some("127.0.0.1:8940"));
+        assert!(server.log_to_console);
+        assert_eq!(override_address.listen.as_deref(), Some("127.0.0.1:8941"));
+        assert!(maintenance.listen.is_none());
     }
 
     #[test]

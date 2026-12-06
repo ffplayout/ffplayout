@@ -312,7 +312,8 @@ async fn playlist_symlinks_outside_the_root_are_rejected_before_access() {
 
         manager.config.write().await.general.generate = Some(vec![date.into()]);
         assert!(matches!(
-            ffplayout::utils::generator::playlist_generator(&manager, None).await,
+            ffplayout::utils::generator::playlist_generator(&manager, None, Default::default())
+                .await,
             Err(ffplayout::utils::errors::ServiceError::Forbidden(_))
         ));
 
@@ -687,4 +688,320 @@ async fn malformed_clip_options_do_not_hide_the_rest_of_a_playlist() {
         .remove("input_options");
 
     assert_eq!(save(loaded).await.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
+#[serial]
+async fn host_permission_denials_apply_to_media_and_playlist_mutations_for_every_role() {
+    use ffplayout::utils::host_config::{MediaPermissions, Permissions, PlaylistPermissions};
+
+    let fixture = security_fixture_with_permissions(Permissions {
+        media: MediaPermissions {
+            upload: false,
+            delete: false,
+            ..Default::default()
+        },
+        playlists: PlaylistPermissions {
+            write: true,
+            update: false,
+            delete: false,
+        },
+    })
+    .await;
+    sqlx::query("INSERT INTO auth_user (id, mail, username, password, role_id) VALUES (3, 'channel@example.org', 'channel', 'unchanged', 2); INSERT INTO auth_user_channels (channel_id, user_id) VALUES (1, 3)")
+        .execute(&fixture.state.pool).await.unwrap();
+    let admin = access_token(&fixture.state, 2).await;
+    let date = "2026-12-06";
+    let save = |token: &str, source: &str| {
+        json_request(
+            "POST",
+            "/api/playlist/1",
+            Some(token),
+            json!({"date": date, "program": [{"source": source, "in": 0.0, "out": 30.0, "duration": 30.0}]}),
+        )
+    };
+
+    assert_eq!(
+        fixture
+            .app
+            .clone()
+            .oneshot(save(&admin, "original.mp4"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    for id in [1, 2, 3] {
+        let token = access_token(&fixture.state, id).await;
+        let requests = [
+            save(&token, "replacement.mp4"),
+            json_request(
+                "DELETE",
+                "/api/playlist/1/2026-12-06",
+                Some(&token),
+                json!(null),
+            ),
+            json_request(
+                "POST",
+                "/api/file/1/remove",
+                Some(&token),
+                json!({"source": "media.mp4"}),
+            ),
+            Request::put("/api/file/1/upload?path=/")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "multipart/form-data; boundary=example")
+                .body(Body::from("invalid multipart body"))
+                .unwrap(),
+            Request::get("/api/file/1/upload?path=/&file_name=media.mp4&size=1&batch_id=example")
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        ];
+
+        for request in requests {
+            let uri = request.uri().clone();
+            let response = fixture.app.clone().oneshot(request).await.unwrap();
+
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
+        }
+    }
+
+    let response = fixture
+        .app
+        .clone()
+        .oneshot(json_request(
+            "GET",
+            "/api/playlist/1?date=2026-12-06",
+            Some(&admin),
+            json!(null),
+        ))
+        .await
+        .unwrap();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+    assert!(String::from_utf8_lossy(&body).contains("original.mp4"));
+}
+
+#[tokio::test]
+#[serial]
+async fn host_permission_protects_playlist_paths_from_media_moves_and_deletes() {
+    use ffplayout::utils::host_config::{Permissions, PlaylistPermissions};
+
+    let fixture = security_fixture_with_permissions(Permissions {
+        playlists: PlaylistPermissions {
+            write: false,
+            delete: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .await;
+    let token = access_token(&fixture.state, 2).await;
+    let nested = fixture.root.join("storage/schedules/playlists");
+    let overridden = fixture.root.join("storage/overridden-playlists");
+    let manager = fixture.state.controller.read().await.get(2).unwrap();
+
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("keep.json"), b"{}").unwrap();
+    std::fs::create_dir_all(&overridden).unwrap();
+    std::fs::write(overridden.join("keep.json"), b"{}").unwrap();
+    std::fs::write(fixture.root.join("storage/discard.mp4"), b"media").unwrap();
+    sqlx::query("UPDATE channels SET playlists = $1 WHERE id = 2")
+        .bind(nested.to_str().unwrap())
+        .execute(&fixture.state.pool)
+        .await
+        .unwrap();
+    manager.config.write().await.channel.playlists = overridden.clone();
+
+    for (endpoint, data) in [
+        ("remove", json!({"source": "schedules", "recursive": true})),
+        ("rename", json!({"source": "schedules", "target": "moved"})),
+        (
+            "rename",
+            json!({"source": "discard.mp4", "target": "schedules/playlists"}),
+        ),
+        (
+            "remove",
+            json!({"source": "overridden-playlists/keep.json"}),
+        ),
+        (
+            "rename",
+            json!({"source": "overridden-playlists", "target": "moved"}),
+        ),
+    ] {
+        let response = fixture
+            .app
+            .clone()
+            .oneshot(json_request(
+                "POST",
+                &format!("/api/file/1/{endpoint}"),
+                Some(&token),
+                data,
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{endpoint}");
+    }
+
+    for request in [
+        json_request(
+            "POST",
+            "/api/playlist/1/generate/2026-12-06",
+            Some(&token),
+            json!({}),
+        ),
+        Request::put("/api/file/1/import?file=list.m3u&date=2026-12-06")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "multipart/form-data; boundary=example")
+            .body(Body::from("invalid multipart body"))
+            .unwrap(),
+    ] {
+        let response = fixture.app.clone().oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    let response = fixture
+        .app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            "/api/file/1/remove",
+            Some(&token),
+            json!({"source": "discard.mp4"}),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(nested.join("keep.json").is_file());
+    assert!(overridden.join("keep.json").is_file());
+}
+
+#[tokio::test]
+#[serial]
+async fn existing_router_reads_reloaded_host_permissions_and_proxies() {
+    use std::net::{IpAddr, SocketAddr};
+
+    use axum::{Extension, extract::ConnectInfo, middleware, routing::get};
+    use ffplayout::{
+        middleware::client_ip::{TrustedProxy, client_ip},
+        utils::host_config::{LiveHostConfig, LiveHostSettings, Permissions},
+    };
+
+    let fixture = security_fixture().await;
+    let token = access_token(&fixture.state, 2).await;
+    let settings = LiveHostSettings::new(LiveHostConfig {
+        permissions: Permissions::default(),
+        trusted_proxies: Vec::new(),
+        log_level: log::LevelFilter::Info,
+    });
+    let app = path::server_routes()
+        .with_state(fixture.state.clone())
+        .route(
+            "/client-ip",
+            get(|Extension(ip): Extension<real::RealIp>| async move { ip.ip().to_string() }),
+        )
+        .layer(GrantsLayer::with_extractor(extract))
+        .layer(Extension(fixture.state.pool.clone()))
+        .layer(middleware::from_fn_with_state(settings.clone(), client_ip));
+    let client_request = || {
+        Request::get("/client-ip")
+            .header("X-Forwarded-For", "192.0.2.18")
+            .extension(ConnectInfo(
+                "198.51.100.5:9999".parse::<SocketAddr>().unwrap(),
+            ))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let save = || {
+        json_request(
+            "POST",
+            "/api/playlist/1",
+            Some(&token),
+            json!({
+                "date": "2026-12-06", "program": [{"source": "media.mp4", "in": 0.0, "out": 30.0, "duration": 30.0}]
+            }),
+        )
+    };
+
+    let response = app.clone().oneshot(client_request()).await.unwrap();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+    assert_eq!(body.as_ref(), b"198.51.100.5");
+    assert_eq!(
+        app.clone().oneshot(save()).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let mut next = (*settings.snapshot()).clone();
+    next.permissions.playlists.update = false;
+    next.trusted_proxies
+        .push(TrustedProxy::parse("198.51.100.0/24").unwrap());
+
+    settings.replace(next);
+
+    let response = app.clone().oneshot(client_request()).await.unwrap();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+    assert_eq!(
+        String::from_utf8_lossy(&body).parse::<IpAddr>().unwrap(),
+        "192.0.2.18".parse::<IpAddr>().unwrap()
+    );
+    assert_eq!(
+        app.oneshot(save()).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn global_admin_cannot_remove_playlist_protection_through_channel_settings() {
+    use ffplayout::utils::host_config::{Permissions, PlaylistPermissions};
+
+    let fixture = security_fixture_with_permissions(Permissions {
+        playlists: PlaylistPermissions {
+            delete: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .await;
+    let token = access_token(&fixture.state, 2).await;
+    let original = fixture.root.join("storage/schedules");
+
+    std::fs::create_dir_all(&original).unwrap();
+    sqlx::query("UPDATE channels SET playlists = $1 WHERE id = 2")
+        .bind(original.to_str().unwrap())
+        .execute(&fixture.state.pool)
+        .await
+        .unwrap();
+
+    let mut channel = handles::select_channel(&fixture.state.pool, &2)
+        .await
+        .unwrap();
+    channel.playlists = fixture
+        .root
+        .join("other-schedules")
+        .to_string_lossy()
+        .into_owned();
+
+    for request in [
+        json_request("PATCH", "/api/channel/2", Some(&token), json!(channel)),
+        json_request("DELETE", "/api/channel/2", Some(&token), json!(null)),
+        json_request(
+            "POST",
+            "/api/file/1/remove",
+            Some(&token),
+            json!({"source": "schedules", "recursive": true}),
+        ),
+    ] {
+        let response = fixture.app.clone().oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    assert!(original.is_dir());
 }

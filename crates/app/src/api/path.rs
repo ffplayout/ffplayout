@@ -1,5 +1,5 @@
 use axum::{
-    Router,
+    Extension, Router,
     extract::DefaultBodyLimit,
     routing::{delete, get, patch, post, put},
 };
@@ -18,7 +18,17 @@ fn auth_routes() -> Router<AppState> {
         .route("/verify", post(auth::verify))
 }
 
+pub fn routes_with_permissions(
+    permissions: crate::utils::host_config::Permissions,
+) -> Router<AppState> {
+    server_routes().layer(Extension(permissions))
+}
+
 pub fn routes() -> Router<AppState> {
+    routes_with_permissions(Default::default())
+}
+
+pub fn server_routes() -> Router<AppState> {
     let routes = Router::new()
         .route(
             "/api/moq/capabilities",
@@ -91,6 +101,7 @@ pub fn routes() -> Router<AppState> {
                 .route("/program/{id}", get(get_program))
                 .route("/setup", get(get_setup_status).post(complete_setup))
                 .route("/system/{id}", get(get_system_stat))
+                .route("/permissions", get(get_permissions))
                 .route("/user", get(get_user))
                 .route(
                     "/user/{id}",

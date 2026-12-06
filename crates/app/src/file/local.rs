@@ -37,6 +37,32 @@ pub struct LocalStorage {
     pub watch_handler: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
+fn protect_playlist_paths(path: &Path, protected: &[PathBuf]) -> Result<(), ServiceError> {
+    if protected.is_empty() {
+        return Ok(());
+    }
+
+    let resolved = crate::utils::paths::resolve_existing_ancestor(path)?;
+    let lexical = std::path::absolute(path)?.clean();
+
+    for root in protected {
+        let root_path = std::path::absolute(root)?.clean();
+        let resolved_root = crate::utils::paths::resolve_existing_ancestor(root)?;
+
+        if lexical.starts_with(&root_path)
+            || root_path.starts_with(&lexical)
+            || resolved.starts_with(&resolved_root)
+            || resolved_root.starts_with(&resolved)
+        {
+            return Err(ServiceError::Forbidden(
+                "Media operations cannot modify a protected playlist path".into(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 impl LocalStorage {
     pub async fn new(root: PathBuf, extensions: Vec<String>) -> Result<Self, ServiceError> {
         if !root.is_dir() {
@@ -152,8 +178,14 @@ impl LocalStorage {
         Ok(obj)
     }
 
-    pub async fn mkdir(&self, path_obj: &PathObject) -> Result<(), ServiceError> {
+    pub async fn mkdir(
+        &self,
+        path_obj: &PathObject,
+        protected: &[PathBuf],
+    ) -> Result<(), ServiceError> {
         let (path, _, _) = norm_abs_path(&self.root.read().await, &path_obj.source)?;
+
+        protect_playlist_paths(&path, protected)?;
 
         if let Err(e) = fs::create_dir_all(&path).await {
             return Err(ServiceError::BadRequest(e.to_string()));
@@ -167,7 +199,11 @@ impl LocalStorage {
         Ok(())
     }
 
-    pub async fn rename(&self, move_object: &MoveObject) -> Result<MoveObject, ServiceError> {
+    pub async fn rename(
+        &self,
+        move_object: &MoveObject,
+        protected: &[PathBuf],
+    ) -> Result<MoveObject, ServiceError> {
         let root = self.root.read().await.clone();
         let (source_path, _, _) = norm_abs_path(&root, &move_object.source)?;
         let (mut target_path, _, _) = norm_abs_path(&root, &move_object.target)?;
@@ -205,14 +241,23 @@ impl LocalStorage {
             ));
         }
 
+        protect_playlist_paths(&source_path, protected)?;
+        protect_playlist_paths(&target_path, protected)?;
+
         rename_only(&source_path, &target_path).await
     }
 
-    pub async fn remove(&self, source_path: &str, recursive: bool) -> Result<(), ServiceError> {
+    pub async fn remove(
+        &self,
+        source_path: &str,
+        recursive: bool,
+        protected: &[PathBuf],
+    ) -> Result<(), ServiceError> {
         let root = self.root.read().await.clone();
         let (source, _, _) = norm_abs_path(&root, source_path)?;
 
         ensure_not_root(&root, &source)?;
+        protect_playlist_paths(&source, protected)?;
 
         if !source.exists() {
             return Err(ServiceError::BadRequest("Source does not exists!".into()));
@@ -271,10 +316,12 @@ impl LocalStorage {
         &self,
         query: &UploadStatusQuery,
         user_id: i32,
+        protected: &[PathBuf],
     ) -> Result<UploadStatus, ServiceError> {
         let file_name = sanitize_upload_filename(&query.file_name)?;
         validate_upload_metadata(query.size, &query.batch_id)?;
         let output_file = self.upload_output_file(&query.path, &file_name).await?;
+        protect_playlist_paths(&output_file, protected)?;
         let upload =
             get_or_create_upload(query.size, &output_file, &query.batch_id, user_id).await?;
 
@@ -288,6 +335,7 @@ impl LocalStorage {
         mut data: Multipart,
         path: &Path,
         user_id: i32,
+        protected: &[PathBuf],
     ) -> Result<(), ServiceError> {
         let mut file_name: Option<String> = None;
         let mut start: Option<u64> = None;
@@ -323,6 +371,7 @@ impl LocalStorage {
         validate_chunk(start, end, size, chunk_data.len())?;
 
         let output_file = self.upload_output_file(path, &file_name).await?;
+        protect_playlist_paths(&output_file, protected)?;
         let upload = get_or_create_upload(size, &output_file, &batch_id, user_id).await?;
         if write_upload_chunk(&upload, start, end, &chunk_data).await? {
             finalize_upload(&output_file, &upload).await?;
@@ -572,10 +621,13 @@ mod tests {
         fs::create_dir(base.join("old-name")).await.unwrap();
 
         storage
-            .rename(&MoveObject {
-                source: "old-name".to_string(),
-                target: "new-name".to_string(),
-            })
+            .rename(
+                &MoveObject {
+                    source: "old-name".to_string(),
+                    target: "new-name".to_string(),
+                },
+                &[],
+            )
             .await
             .unwrap();
 
@@ -596,12 +648,15 @@ mod tests {
         fs::write(base.join("clip.mp4"), b"media").await.unwrap();
 
         for source in ["", "/", "."] {
-            let removed = storage.remove(source, true).await;
+            let removed = storage.remove(source, true, &[]).await;
             let renamed = storage
-                .rename(&MoveObject {
-                    source: source.to_string(),
-                    target: "moved".to_string(),
-                })
+                .rename(
+                    &MoveObject {
+                        source: source.to_string(),
+                        target: "moved".to_string(),
+                    },
+                    &[],
+                )
                 .await;
 
             assert!(matches!(removed, Err(ServiceError::Forbidden(_))));
