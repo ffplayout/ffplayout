@@ -1,5 +1,4 @@
 #!/bin/sh
-#DEBHELPER#
 
 sysUser="ffpu"
 new_install=false
@@ -34,6 +33,29 @@ if [ ! -d "/var/log/ffplayout" ]; then
     chown ${sysUser}: "/var/log/ffplayout"
 fi
 
+# TODO: Remove this import hook after the host-config transition release.
+migration_dir=/var/lib/ffplayout-host-config-migration
+if { [ "$1" = "configure" ] || [ "$1" = "1" ] || [ "$1" = "2" ]; } && [ -d "$migration_dir" ]; then
+    migration_user=$(cat "$migration_dir/user" 2>/dev/null)
+    migration_group=$(cat "$migration_dir/group" 2>/dev/null)
+    migration_gid=
+    if [ -n "$migration_group" ]; then
+        migration_gid=$(getent group -- "$migration_group" | cut -d: -f3)
+    fi
+    if [ -z "$migration_gid" ]; then
+        migration_gid=$(id -g -- "${migration_user:-$sysUser}")
+    fi
+    if /usr/bin/ffplayout --migrate-systemd-host-config "$migration_dir" "$migration_gid"; then
+        if [ "$1" != "configure" ] && [ -d /run/systemd/system ]; then
+            systemctl daemon-reload || exit 1
+        fi
+        rm -rf -- "$migration_dir"
+    else
+        echo "ffplayout: previous host settings could not be migrated. The private snapshot remains at $migration_dir for retry." >&2
+        exit 1
+    fi
+fi
+
 if [ "$new_install" = true ]; then
     cat <<'EOF'
 
@@ -45,3 +67,5 @@ The setup asks for a one-time token, shown by:
     journalctl -u ffplayout | grep 'Setup token'
 EOF
 fi
+
+#DEBHELPER#

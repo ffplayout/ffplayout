@@ -91,6 +91,36 @@ pub static MAX_BLOCKING_THREADS: LazyLock<usize> = LazyLock::new(|| {
 });
 
 fn main() -> Result<(), ProcessError> {
+    // TODO: Remove this private entry point after the host-config transition release.
+    #[cfg(target_os = "linux")]
+    {
+        let mut args = env::args_os().skip(1);
+
+        if args
+            .next()
+            .is_some_and(|arg| arg == "--migrate-systemd-host-config")
+        {
+            let (Some(snapshot), Some(group), None) = (args.next(), args.next(), args.next())
+            else {
+                return Err(ProcessError::Custom(
+                    "Expected a systemd snapshot and group ID".into(),
+                ));
+            };
+            let group = group
+                .to_str()
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(|| {
+                    ProcessError::Custom("Invalid group ID for the host configuration".into())
+                })?;
+
+            return ffplayout::utils::host_config::legacy_systemd::migrate(
+                std::path::Path::new(&snapshot),
+                group,
+            )
+            .map_err(ProcessError::Custom);
+        }
+    }
+
     ff_engine::configure_device_runtimes(ff_engine::DeviceRuntimePaths {
         ndi_library: ARGS.host.devices.ndi_library.clone(),
         decklink_library: ARGS.host.devices.decklink_library.clone(),

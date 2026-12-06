@@ -245,6 +245,6 @@ assets = [
     { source = "../../assets/logo.png", dest = "/usr/share/ffplayout/logo.png", mode = "644" },
     { source = "../../assets/ffplayout.conf", dest = "/usr/share/ffplayout/ffplayout.conf.example", mode = "644" },
     { source = "../../assets/ffplayout.toml.example", dest = "/usr/share/ffplayout/ffplayout.toml.example", mode = "644" },
-    { source = "../../debian/postinst", dest = "/usr/share/ffplayout/postinst", mode = "755" },
 ]
-post_install_script = "/usr/share/ffplayout/postinst"
+pre_install_script = "../../debian/preinst"
+post_install_script = "../../debian/postinst"

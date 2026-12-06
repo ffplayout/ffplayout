@@ -6,6 +6,8 @@ sysUser="ffpu"
 case "$1" in
     purge)
         deluser $sysUser
+        # TODO: Remove this cleanup after the host-config transition release.
+        rm -rf -- /var/lib/ffplayout-host-config-migration
         # Database, frontend assets and logs belong to the package.
         rm -rf /usr/share/ffplayout /var/log/ffplayout
 

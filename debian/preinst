@@ -1,0 +1,104 @@
+#!/bin/sh
+
+# TODO: Remove this snapshot hook after the host-config transition release.
+capture_ffplayout_settings() (
+    case "$1" in
+        upgrade|2) ;;
+        *) return ;;
+    esac
+
+    config=/etc/ffplayout/ffplayout.toml
+    [ ! -e "$config" ] && [ ! -L "$config" ] && [ ! -e /usr/bin/ffplayout.toml ] || return 0
+
+    unit=ffplayout.service
+    working_dir=$(systemctl show "$unit" -p WorkingDirectory --value 2>/dev/null) || working_dir=
+    [ ! -e "${working_dir%/}/ffplayout.toml" ] && [ ! -L "${working_dir%/}/ffplayout.toml" ] || return 0
+
+    umask 077
+    pending=/var/lib/ffplayout-host-config-migration
+    [ ! -d "$pending" ] || return 0
+    dir=$(mktemp -d "$pending.XXXXXXXX") || return 1
+    trap 'rm -rf -- "$dir"' EXIT
+
+    save_snapshot() {
+        mv -T -- "$dir" "$pending"
+    }
+
+    : > "$dir/environment"
+    fragment=$(systemctl show "$unit" -p FragmentPath --value 2>/dev/null) || fragment=
+    case "$fragment" in
+        /lib/systemd/system/ffplayout.service|/usr/lib/systemd/system/ffplayout.service)
+            touch "$dir/vendor-unit"
+            ;;
+    esac
+    systemctl show "$unit" -p User --value > "$dir/user" 2>/dev/null || :
+    systemctl show "$unit" -p Group --value > "$dir/group" 2>/dev/null || :
+
+    pid=$(systemctl show "$unit" -p MainPID --value 2>/dev/null) || pid=
+    case "$pid" in
+        ''|0|*[!0-9]*) pid= ;;
+    esac
+
+    if [ -n "$pid" ] && [ "$(readlink "/proc/$pid/exe")" = /usr/bin/ffplayout ] &&
+        cat "/proc/$pid/cmdline" > "$dir/argv" && [ -s "$dir/argv" ]; then
+        # Capture only host settings. The live process also includes EnvironmentFile values.
+        if LC_ALL=C grep -azE '^(LISTEN|TRUSTED_PROXY|DB|LOGS|LOG_LEVEL|LOG_BACKUP_COUNT|LOG_TO_CONSOLE|LOG_TIMESTAMP|FFPLAYOUT_MOQ_BIND|FFPLAYOUT_MOQ_PUBLIC_URL|MAX_BLOCKING_THREADS|FFPLAYOUT_PROCESS_DIAGNOSTICS|FFPLAYOUT_TIMING_DIAGNOSTICS|FFPLAYOUT_PROCESSING_BENCH_INTERVAL|FFPLAYOUT_DECKLINK_LIBRARY)=' \
+            "/proc/$pid/environ" > "$dir/environment" || [ "$?" -eq 1 ]; then
+            save_snapshot
+            return
+        fi
+        : > "$dir/environment"
+        touch "$dir/environment-incomplete"
+        save_snapshot
+        return
+    fi
+
+    rm -f "$dir/argv"
+
+    service_property() {
+        busctl --json=short get-property org.freedesktop.systemd1 \
+            /org/freedesktop/systemd1/unit/ffplayout_2eservice \
+            org.freedesktop.systemd1.Service "$1" 2>/dev/null
+    }
+
+    if service_property ExecStart > "$dir/unit"; then
+        # Inline assignments are usable when there are no other per-unit
+        # environment sources or filters that could change their meaning.
+        touch "$dir/environment-incomplete"
+        for property in EnvironmentFiles PassEnvironment UnsetEnvironment; do
+            if ! service_property "$property" | grep -q '"data":\[\]}$'; then
+                save_snapshot
+                return
+            fi
+        done
+        if service_property Environment > "$dir/inline-environment"; then
+            rm -f "$dir/environment-incomplete"
+        else
+            rm -f "$dir/inline-environment"
+        fi
+        save_snapshot
+        return
+    fi
+
+    # Without a running systemd manager, only recognise the exact old package default.
+    for vendor_unit in /usr/lib/systemd/system/ffplayout.service /lib/systemd/system/ffplayout.service; do
+        local_unit=/etc/systemd/system/ffplayout.service
+        if { [ -e "$local_unit" ] || [ -L "$local_unit" ]; } && [ ! "$local_unit" -ef "$vendor_unit" ]; then
+            continue
+        fi
+        if grep -qxF 'ExecStart=/usr/bin/ffplayout -l 0.0.0.0:8787' "$vendor_unit" 2>/dev/null; then
+            printf '%s\0' /usr/bin/ffplayout -l 0.0.0.0:8787 > "$dir/argv"
+            touch "$dir/vendor-unit" "$dir/environment-incomplete"
+            save_snapshot
+            return
+        fi
+    done
+
+    return 0
+)
+if ! capture_ffplayout_settings "$@"; then
+    echo "ffplayout: could not save the previous host settings" >&2
+    exit 1
+fi
+
+#DEBHELPER#

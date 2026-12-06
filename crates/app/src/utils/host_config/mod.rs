@@ -7,11 +7,14 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(target_os = "linux", all(unix, test)))]
+pub mod legacy_systemd;
+
 use crate::middleware::client_ip::TrustedProxy;
 
 const FILE_NAME: &str = "ffplayout.toml";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HostConfig {
     #[serde(skip)]
@@ -26,20 +29,20 @@ pub struct HostConfig {
     pub permissions: Permissions,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Server {
     pub listen: Option<SocketAddr>,
     pub trusted_proxies: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Database {
     pub path: Option<PathBuf>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Logging {
     pub level: Option<String>,
@@ -49,20 +52,20 @@ pub struct Logging {
     pub directory: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Moq {
     pub bind: Option<SocketAddr>,
     pub public_url: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Runtime {
     pub max_blocking_threads: Option<std::num::NonZeroUsize>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Diagnostics {
     pub process: Option<bool>,
@@ -70,7 +73,7 @@ pub struct Diagnostics {
     pub processing_bench_interval: Option<std::num::NonZeroU64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Devices {
     pub ndi_library: Option<PathBuf>,
@@ -210,16 +213,22 @@ impl HostConfig {
         }
 
         if let Some(url) = &config.moq.public_url {
-            let url = reqwest::Url::parse(url)
-                .map_err(|error| format!("invalid moq.public_url: {error}"))?;
-
-            if !matches!(url.scheme(), "https" | "http" | "wss" | "ws") || url.host().is_none() {
-                return Err("moq.public_url requires an HTTP or WebSocket URL with a host".into());
-            }
+            validate_moq_url(url)?;
         }
 
         Ok(config)
     }
+}
+
+fn validate_moq_url(url: &str) -> Result<(), String> {
+    let url =
+        reqwest::Url::parse(url).map_err(|error| format!("invalid moq.public_url: {error}"))?;
+
+    if !matches!(url.scheme(), "https" | "http" | "wss" | "ws") || url.host().is_none() {
+        return Err("moq.public_url requires an HTTP or WebSocket URL with a host".into());
+    }
+
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

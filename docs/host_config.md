@@ -30,6 +30,40 @@ DEB and RPM packages install `/usr/share/ffplayout/ffplayout.toml.example`.
 Copy it to `/etc/ffplayout/ffplayout.toml` to enable it. The nginx example
 remains available as `ffplayout.conf.example` in the same directory.
 
+## Upgrade from a release without host configuration
+
+The transition DEB and RPM packages create
+`/etc/ffplayout/ffplayout.toml` once if a previous packaged service supplies
+host settings and no host configuration already exists. This preserves the
+old packaged HTTP bind address. With a running service, the migration also
+reads supported settings from its effective environment, including values
+from systemd environment files. When the service is stopped, the installer
+can migrate its configured command line and plain `Environment=`
+assignments. If the stopped service uses environment files or additional
+systemd environment directives, those values continue to come from the
+existing unit and drop-ins.
+
+The generated file is readable by root and the service group. Setup tokens,
+SMTP settings, allocator variables and `NDI_RUNTIME_DIR_V6` remain in their
+existing locations. Existing CLI and environment overrides retain priority
+after migration. Remove them individually when you want the TOML to control
+those settings.
+
+The old packaged `ExecStart` set the HTTP bind address explicitly and took
+precedence over `LISTEN`. If a different `LISTEN` is present, the upgrade
+writes `/etc/systemd/system/ffplayout.service.d/99-ffplayout-listen-migration.conf`
+to suppress that value. If the installer cannot determine the old environment,
+the drop-in suppresses `LISTEN` until you remove it. In both cases
+`server.listen` in the TOML preserves the old bind address. Remove the drop-in
+and run `systemctl daemon-reload` before restarting if you want to configure
+the listener through `LISTEN`.
+
+If migration fails, the package reports an error and keeps a root-only
+snapshot in `/var/lib/ffplayout-host-config-migration` for retry, including
+after a reboot. After resolving the reported error, retry with
+`dpkg --configure ffplayout` or reinstall the same RPM. Successful migration
+removes the snapshot.
+
 ## Reload during playout
 
 On systemd, run `sudo systemctl reload ffplayout` after saving your changes.
