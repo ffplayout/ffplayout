@@ -1,4 +1,4 @@
-# Copy to /etc/ffplayout/ffplayout.toml and uncomment settings as needed.
+# Uncomment settings as needed.
 # CLI flags and environment variables take precedence.
 
 [server]
