@@ -383,9 +383,6 @@ pub struct Media {
     )]
     pub audio: String,
 
-    #[serde(default, skip_serializing_if = "is_empty_string")]
-    pub custom_filter: String,
-
     /// Preserve optional/invalid graphics JSON so a malformed graphic cannot
     /// prevent media playback or disappear when an existing playlist is saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -461,7 +458,6 @@ impl Media {
             ad: false,
             source: src.to_string(),
             audio: String::new(),
-            custom_filter: String::new(),
             input_options: Default::default(),
             effective_input_options: Default::default(),
             graphics: None,
@@ -569,7 +565,6 @@ impl Default for Media {
             ad: false,
             source: String::new(),
             audio: String::new(),
-            custom_filter: String::new(),
             input_options: Default::default(),
             effective_input_options: Default::default(),
             graphics: None,
@@ -595,7 +590,6 @@ impl PartialEq for Media {
             && self.input_options == other.input_options
             && self.ad == other.ad
             && self.audio == other.audio
-            && self.custom_filter == other.custom_filter
             && self.graphics == other.graphics
     }
 }
@@ -1287,6 +1281,22 @@ mod tests {
         let serialized = serde_json::to_value(media).unwrap();
         assert!(serialized.get("ad").is_none());
         assert!(serialized.get("category").is_none());
+    }
+
+    #[test]
+    fn legacy_custom_filter_is_ignored_when_resaving_a_clip() {
+        let media: Media = serde_json::from_value(json!({
+            "in": 0.0,
+            "out": 10.0,
+            "duration": 10.0,
+            "source": "program.mp4",
+            "custom_filter": "hflip"
+        }))
+        .unwrap();
+        let serialized = serde_json::to_value(media).unwrap();
+
+        assert_eq!(serialized["source"], "program.mp4");
+        assert!(serialized.get("custom_filter").is_none());
     }
 
     #[test]

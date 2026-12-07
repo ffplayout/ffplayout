@@ -115,6 +115,9 @@ HLS is the default output mode. For production delivery, serve the generated HLS
     ]
 }
 ```
+
+For graphics scheduled within a playlist clip, see [Playlist graphics](docs/playlist_graphics.md).
+
 If you are in playlist mode and move backwards or forwards in time, the time shift is saved so the playlist is still in sync. Bear in mind, however, that this may make your playlist too short. If you do not reset it, it will automatically reset the next day.
 
 ## Day-Long Playlists
