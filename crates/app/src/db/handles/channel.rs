@@ -82,7 +82,14 @@ pub async fn insert_channel<'e, E>(executor: E, channel: Channel) -> Result<Chan
 where
     E: Executor<'e, Database = Sqlite>,
 {
-    const QUERY: &str = "INSERT INTO channels (name, preview_url, extra_extensions, public, playlists, storage) VALUES($1, $2, $3, $4, $5, $6) RETURNING *";
+    const QUERY: &str = "INSERT INTO channels (name, preview_url, extra_extensions, public, playlists, storage, timezone) VALUES($1, $2, $3, $4, $5, $6, $7) RETURNING *";
+    let timezone = channel
+        .timezone
+        .as_ref()
+        .map(|tz| tz.iana_name().ok_or("Expected an IANA channel time zone"))
+        .transpose()
+        .map_err(|err| ProcessError::Input(err.into()))?;
+
     let result = sqlx::query_as::<_, Channel>(QUERY)
         .bind(channel.name)
         .bind(channel.preview_url)
@@ -90,6 +97,7 @@ where
         .bind(channel.public)
         .bind(channel.playlists)
         .bind(channel.storage)
+        .bind(timezone)
         .fetch_one(executor)
         .await?;
 
@@ -197,6 +205,31 @@ mod tests {
     use sqlx::sqlite::SqlitePoolOptions;
 
     use super::*;
+
+    #[tokio::test]
+    async fn new_channel_preserves_its_selected_timezone() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+
+        handles::db_migrate(&pool).await.unwrap();
+
+        let timezone = jiff::tz::TimeZone::get("Pacific/Auckland").unwrap();
+        let channel = create_channel_records(
+            &pool,
+            Channel {
+                name: "timezone-test".into(),
+                timezone: Some(timezone.clone()),
+                ..Channel::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(channel.timezone, Some(timezone));
+    }
 
     #[tokio::test]
     async fn channel_creation_rolls_back_all_records_on_failure() {

@@ -202,6 +202,7 @@ export default {
         wrongCode: 'Falscher Verifizierungscode!',
     },
     system: {
+        stale: 'Keine aktuellen Systemdaten. Die zuletzt empfangenen Werte werden angezeigt.',
         cpu: 'CPU',
         cores: 'Kerne',
         load: 'Auslastung',
@@ -530,6 +531,7 @@ export default {
         addChannel: 'Neuen Kanal hinzufügen',
         name: 'Name',
         previewUrl: 'Vorschau-URL',
+        previewUrlAuto: 'Automatische HLS-Vorschau',
         extensions: 'Zusätzliche Erweiterungen',
         save: 'Speichern',
         delete: 'Löschen',

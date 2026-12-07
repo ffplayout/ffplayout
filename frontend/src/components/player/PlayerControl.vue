@@ -8,11 +8,11 @@ import utc from 'dayjs/plugin/utc.js'
 import { computed, ref, onMounted, onBeforeUnmount, watch, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { throttle } from 'es-toolkit/function'
-import { storeToRefs } from 'pinia'
 import { useEventSource, useElementSize } from '@vueuse/core'
 
 import { authFetch } from '@/composables/authFetch'
 import { stringFormatter } from '@/composables/helper'
+import { hlsPreviewUrl } from '@/composables/hlsPreviewUrl'
 import { useLivePlaylistSchedule } from '@/composables/useLivePlaylistSchedule'
 import { playoutDisplay } from '@/composables/livePlaylistSchedule'
 import { useAuth } from '@/stores/auth'
@@ -40,7 +40,6 @@ const configStore = useConfig()
 const indexStore = useIndex()
 const playlistStore = usePlaylist()
 const { filename, secToHMS } = stringFormatter()
-const { i } = storeToRefs(useConfig())
 
 const currentDefault = {
     uid: '',
@@ -127,6 +126,18 @@ const useMoqPreview = computed(() =>
         (output) => output?.enabled && output.mode === 'moq',
     ),
 )
+const previewUrl = computed(() => {
+    const channel = configStore.channels[configStore.i]
+    if (!channel) return ''
+
+    const saved = configStore.playoutSaved
+    const output =
+        configStore.playoutConfigChannel === channel.id
+            ? [saved.output, ...(saved.outputs ?? [])].find((item) => item?.enabled && item.mode === 'hls')
+            : undefined
+
+    return hlsPreviewUrl(channel.id, channel.preview_url, window.location.origin, output, saved.processing?.vtt_enable)
+})
 const timeDiv = useTemplateRef('timeDiv')
 const { width } = useElementSize(timeDiv)
 
@@ -283,7 +294,7 @@ watch([data], () => {
     }
 })
 
-watch([i], () => {
+watch(volumeChannel, () => {
     controlsUnlocked.value = false
     applyVolumeControl.cancel()
     volumeSync = { waiting: false, resumeAt: 0 }
@@ -292,10 +303,6 @@ watch([i], () => {
     volumeLevel.value = configStore.playout.audio?.volume ?? 1
 
     streamUrl.value = `/data/event/${configStore.channels[configStore.i]?.id}?endpoint=playout&uuid=${authStore.uuid}`
-
-    if (timer.value) {
-        clearTimeout(timer.value)
-    }
 })
 
 const scheduled = useLivePlaylistSchedule(() => ({
@@ -401,12 +408,9 @@ function muteAudio() {
     queueVolumeControl()
 }
 
-async function clock() {
-    async function setTime(resolve: any) {
-        timeStr.value = dayjs().tz(configStore.timezone).format('HH:mm:ss')
-        timer.value = setTimeout(() => setTime(resolve), 1000)
-    }
-    return new Promise((resolve) => setTime(resolve))
+function clock() {
+    timeStr.value = dayjs().tz(configStore.timezone).format('HH:mm:ss')
+    timer.value = setTimeout(clock, 1000)
 }
 
 function resetIngestStatus() {
@@ -510,11 +514,11 @@ function runControl(button: PlayerControlButton) {
                             :channel="configStore.channels[configStore.i]?.id"
                         />
                         <VideoPlayer
-                            v-else-if="configStore.showPlayer && configStore.channels[configStore.i]"
-                            :key="configStore.i"
+                            v-else-if="configStore.showPlayer && previewUrl"
+                            :key="volumeChannel"
                             class="live-player"
                             live
-                            :src="configStore.channels[configStore.i]?.preview_url ?? ''"
+                            :src="previewUrl"
                             type="application/x-mpegURL"
                         />
                     </div>
@@ -532,6 +536,7 @@ function runControl(button: PlayerControlButton) {
                     >
                         {{ timeStr }}
                     </div>
+                    <p class="text-sm text-base-content/70 text-center mt-1">{{ configStore.timezone }}</p>
                 </div>
 
                 <div class="col-span-1 p-1 min-h-[50%]">

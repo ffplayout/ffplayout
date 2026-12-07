@@ -62,6 +62,13 @@ impl Client {
             sender,
         }
     }
+
+    fn manager_key(&self) -> ManagerKey {
+        (
+            self.manager.id,
+            Arc::as_ptr(&self.manager.is_alive) as usize,
+        )
+    }
 }
 
 fn try_send_event(sender: &mpsc::Sender<Result<Event, Infallible>>, event: Event) -> bool {
@@ -79,45 +86,49 @@ struct BroadcasterInner {
     clients: Vec<Client>,
 }
 
-const SSE_INTERVAL: Duration = Duration::from_millis(250);
-// Keep the system-statistics cadence at one second while playout status is
-// broadcast four times per second.
-const SYSTEM_UPDATE_INTERVAL_TICKS: u64 = 4;
+const PLAYOUT_INTERVAL: Duration = Duration::from_millis(250);
+const SYSTEM_INTERVAL: Duration = Duration::from_secs(1);
 
-type PlayoutMessages = HashMap<(i32, usize), String>;
+type ManagerKey = (i32, usize);
+type PlayoutMessages = HashMap<ManagerKey, String>;
 
 impl Broadcaster {
-    /// Constructs new broadcaster and spawns ping loop.
+    /// Constructs a broadcaster and starts both update loops.
     pub fn create(system: SystemStat) -> Arc<Self> {
         let this = Arc::new(Self {
             inner: Arc::new(Mutex::new(BroadcasterInner::default())),
             system,
         });
 
-        Self::spawn_ping(Arc::clone(&this));
+        let playout = Arc::clone(&this);
+        let system = Arc::clone(&this);
 
-        this
-    }
-
-    /// Broadcasts updates and removes clients that no longer consume them.
-    fn spawn_ping(this: Arc<Self>) {
         tokio::spawn(Box::pin(async move {
-            let mut interval = interval(SSE_INTERVAL);
+            let mut interval = interval(PLAYOUT_INTERVAL);
+            let mut messages = PlayoutMessages::new();
+
             interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-            let mut tick = 0_u64;
-            let mut playout_messages = PlayoutMessages::new();
 
             loop {
                 interval.tick().await;
-                tick = tick.wrapping_add(1);
-
-                this.broadcast(
-                    tick.is_multiple_of(SYSTEM_UPDATE_INTERVAL_TICKS),
-                    &mut playout_messages,
-                )
-                .await;
+                playout.broadcast_playout(&mut messages).await;
             }
         }));
+
+        // Filesystem queries can block on remote mounts. Keep them out of the
+        // playout loop and let at most one system sample run at a time.
+        tokio::spawn(Box::pin(async move {
+            let mut interval = interval(SYSTEM_INTERVAL);
+
+            interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+            loop {
+                interval.tick().await;
+                system.broadcast_system().await;
+            }
+        }));
+
+        this
     }
 
     /// Registers client with broadcaster, returning an SSE response body.
@@ -142,50 +153,83 @@ impl Broadcaster {
         Sse::new(ReceiverStream::new(rx)).keep_alive(KeepAlive::default())
     }
 
-    async fn broadcast(&self, include_system: bool, playout_messages: &mut PlayoutMessages) {
-        let clients = {
-            let inner = self.inner.lock().await;
-            inner.clients.clone()
-        };
+    async fn clients_for(&self, endpoint: Endpoint) -> Vec<Client> {
+        self.inner
+            .lock()
+            .await
+            .clients
+            .iter()
+            .filter(|client| client.endpoint == endpoint)
+            .cloned()
+            .collect()
+    }
+
+    async fn broadcast_playout(&self, messages: &mut PlayoutMessages) {
+        let clients = self.clients_for(Endpoint::Playout).await;
         let mut failed_clients = Vec::new();
 
-        // Viewers of the same channel share one status snapshot per tick.
-        for client in &clients {
-            match client.endpoint {
-                Endpoint::Playout => {
-                    // Distinguish an old subscription from a replacement manager
-                    // that happens to have the same channel ID.
-                    let message = match playout_messages.entry((
-                        client.manager.id,
-                        Arc::as_ptr(&client.manager.is_alive) as usize,
-                    )) {
-                        Entry::Occupied(entry) => entry.into_mut(),
-                        Entry::Vacant(entry) => {
-                            let media = get_data_map(&client.manager).await;
-                            let running = client.manager.is_alive.load(Ordering::SeqCst);
+        for client in clients {
+            // Distinguish an old subscription from a replacement manager
+            // that happens to have the same channel ID.
+            let message = match messages.entry(client.manager_key()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let media = get_data_map(&client.manager).await;
+                    let running = client.manager.is_alive.load(Ordering::SeqCst);
 
-                            entry.insert(playout_status_message(media, running))
-                        }
-                    };
-
-                    if !try_send_event(&client.sender, Event::default().data(message)) {
-                        failed_clients.push(client.sender.clone());
-                    };
+                    entry.insert(playout_status_message(media, running))
                 }
-                Endpoint::System if include_system => {
-                    let config = client.manager.config.read().await.clone();
-                    let stat = self.system.stat(&config).await;
+            };
 
-                    if !try_send_event(&client.sender, Event::default().data(stat.to_string())) {
-                        failed_clients.push(client.sender.clone());
-                    };
-                }
-                Endpoint::System => {}
+            if !try_send_event(&client.sender, Event::default().data(message)) {
+                failed_clients.push(client.sender);
             }
         }
 
-        playout_messages.clear();
+        messages.clear();
+        self.remove_failed_clients(failed_clients).await;
+    }
 
+    async fn broadcast_system(&self) {
+        let clients = self.clients_for(Endpoint::System).await;
+        let mut storage_paths = HashMap::new();
+        let mut failed_clients = Vec::new();
+
+        for client in &clients {
+            if let Entry::Vacant(entry) = storage_paths.entry(client.manager_key()) {
+                entry.insert(client.manager.config.read().await.channel.storage.clone());
+            }
+        }
+
+        let messages: HashMap<_, _> = self
+            .system
+            .stats_for_paths(storage_paths.values().cloned().collect())
+            .await
+            .into_iter()
+            .map(|(path, stat)| (path, stat.to_string()))
+            .collect();
+
+        for client in clients {
+            let message = storage_paths
+                .get(&client.manager_key())
+                .and_then(|path| messages.get(path));
+
+            if client.sender.is_closed()
+                || message.is_some_and(|message| {
+                    !try_send_event(&client.sender, Event::default().data(message))
+                })
+            {
+                failed_clients.push(client.sender);
+            }
+        }
+
+        self.remove_failed_clients(failed_clients).await;
+    }
+
+    async fn remove_failed_clients(
+        &self,
+        failed_clients: Vec<mpsc::Sender<Result<Event, Infallible>>>,
+    ) {
         if failed_clients.is_empty() {
             return;
         }
@@ -212,6 +256,50 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn system_tick_shares_host_measurements_across_subscribers() {
+        let (manager, _) = channel_manager().await;
+        let (other, _) = channel_manager().await;
+        let broadcaster = Broadcaster {
+            inner: Arc::new(Mutex::new(BroadcasterInner::default())),
+            system: SystemStat::new(),
+        };
+        let mut streams = Vec::new();
+
+        for viewer in [manager.clone(), manager, other] {
+            let response = broadcaster
+                .new_client(viewer, Endpoint::System, false)
+                .await;
+            let mut stream = response.into_response().into_body().into_data_stream();
+
+            assert_eq!(stream.next().await.unwrap().unwrap(), "data: connected\n\n");
+            streams.push(stream);
+        }
+
+        broadcaster.broadcast_system().await;
+
+        let mut stats = Vec::new();
+
+        for mut stream in streams {
+            let event = stream.next().await.unwrap().unwrap();
+            let data = std::str::from_utf8(&event)
+                .unwrap()
+                .strip_prefix("data: ")
+                .unwrap();
+            let stat: Value = serde_json::from_str(data.trim_end()).unwrap();
+
+            stats.push(stat);
+        }
+
+        assert_eq!(stats[0], stats[1]);
+        assert!(stats[0]["sample_time_ms"].as_u64().is_some());
+
+        for metric in ["sample_time_ms", "cpu", "load", "memory", "network", "swap"] {
+            assert!(stats[0].get(metric).is_some());
+            assert_eq!(stats[0][metric], stats[2][metric]);
+        }
+    }
+
+    #[tokio::test]
     async fn playout_tick_shares_status_for_viewers_of_the_same_manager() {
         let (manager, _) = channel_manager().await;
         let (replacement, _) = channel_manager().await;
@@ -235,7 +323,7 @@ mod tests {
 
         let mut messages = PlayoutMessages::new();
 
-        broadcaster.broadcast(false, &mut messages).await;
+        broadcaster.broadcast_playout(&mut messages).await;
 
         let first = streams[0].next().await.unwrap().unwrap();
         let second = streams[1].next().await.unwrap().unwrap();
@@ -249,6 +337,42 @@ mod tests {
                 .contains("\"running\":false")
         );
         assert!(messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn blocked_system_collection_does_not_delay_playout_updates() {
+        let (system_manager, _) = channel_manager().await;
+        let (playout_manager, _) = channel_manager().await;
+        let config = Arc::clone(&system_manager.config);
+        let _blocked = config.write().await;
+        let broadcaster = Broadcaster::create(SystemStat::new());
+        let system = broadcaster
+            .new_client(system_manager, Endpoint::System, false)
+            .await;
+        let playout = broadcaster
+            .new_client(playout_manager, Endpoint::Playout, false)
+            .await;
+        let mut stream = playout.into_response().into_body().into_data_stream();
+
+        assert_eq!(stream.next().await.unwrap().unwrap(), "data: connected\n\n");
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            // Keep reading past the first scheduled system tick with the system
+            // subscriber connected and its storage configuration still locked.
+            for _ in 0..6 {
+                let event = stream.next().await.unwrap().unwrap();
+
+                assert!(
+                    std::str::from_utf8(&event)
+                        .unwrap()
+                        .contains("\"running\":false")
+                );
+            }
+        })
+        .await
+        .expect("playout updates should continue during a stalled system sample");
+
+        drop(system);
     }
 
     #[test]

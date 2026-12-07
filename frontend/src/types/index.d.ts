@@ -254,6 +254,7 @@ declare global {
     }
 
     interface SystemStatistics {
+        sample_time_ms?: number
         cpu: { cores: number; usage: number }
         load: { one: number; five: number; fifteen: number }
         memory: { total: number; used: number; process: number }

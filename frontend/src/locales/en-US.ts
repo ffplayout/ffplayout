@@ -200,6 +200,7 @@ export default {
         wrongCode: 'Incorrect verification code!',
     },
     system: {
+        stale: 'No recent system data. Showing the last received values.',
         cpu: 'CPU',
         cores: 'Cores',
         load: 'Load',
@@ -521,6 +522,7 @@ export default {
         addChannel: 'Add new Channel',
         name: 'Name',
         previewUrl: 'Preview URL',
+        previewUrlAuto: 'Automatic HLS preview',
         extensions: 'Extra Extensions',
         save: 'Save',
         delete: 'Delete',

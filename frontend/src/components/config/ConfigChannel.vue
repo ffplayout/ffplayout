@@ -55,7 +55,7 @@ function rmId(path: string) {
 function newChannel() {
     channel.value.id = configStore.channels.length + 1
     channel.value.name = `Channel ${channel.value.id}`
-    channel.value.preview_url = `${window.location.protocol}//${window.location.host}/public/${channel.value.id}/live/master.m3u8`
+    channel.value.preview_url = ''
     channel.value.public = `${rmId(channel.value.public)}/${channel.value.id}`
     channel.value.playlists = `${rmId(channel.value.playlists)}/${channel.value.id}`
     channel.value.storage = `${rmId(channel.value.storage)}/${channel.value.id}`
@@ -74,7 +74,6 @@ async function addNewChannel() {
             configStore.channels.push(cloneDeep(chl as Channel))
             configStore.channelsRaw.push(chl as Channel)
             configStore.configCount = configStore.channels.length
-            configStore.timezone = channel.value.timezone || 'UTC'
             configStore.selectChannel(chl.id)
             void router.replace({ path: route.path, query: { ...route.query, channel: chl.id } })
 
@@ -92,13 +91,12 @@ async function updateChannel() {
         body: JSON.stringify(channel.value),
     })
         .then(() => {
-            const oldTimezone = configStore.timezone
+            const oldTimezone = channelOrig.value.timezone
             const currentTimezone = channel.value.timezone
 
             for (let i = 0; i < configStore.channels.length; i++) {
                 if (configStore.channels[i]?.id === channel.value.id) {
                     configStore.channels[i] = cloneDeep(channel.value)
-                    configStore.timezone = channel.value.timezone || 'UTC'
                     break
                 }
             }
@@ -209,6 +207,7 @@ async function deleteChannel() {
                     v-model="channel.preview_url"
                     type="text"
                     name="preview_url"
+                    :placeholder="t('config.previewUrlAuto')"
                     class="input w-full focus:border-base-content/30 focus:outline-base-content/30"
                     @keyup="isChanged"
                     :disabled="authStore.role === 'user'"

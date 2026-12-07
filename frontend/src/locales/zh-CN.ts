@@ -196,6 +196,7 @@ export default {
         wrongCode: '验证码不正确！',
     },
     system: {
+        stale: '暂未收到新的系统数据，当前显示上次收到的数值。',
         cpu: 'CPU',
         cores: '核心数',
         load: '负载',
@@ -515,6 +516,7 @@ export default {
         addChannel: '添加新频道',
         name: '名称',
         previewUrl: '预览 URL',
+        previewUrlAuto: '自动 HLS 预览',
         extensions: '附加扩展名',
         save: '保存',
         delete: '删除',

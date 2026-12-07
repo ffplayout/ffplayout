@@ -49,6 +49,7 @@ import { browseChannelPaths } from '@/composables/fileBrowser'
 import { evenlySpacedCuts, maxClipCuts, validClipCuts } from '@/composables/clipSplit'
 import { stringFormatter, playlistOperations } from '@/composables/helper'
 import { createFilePreviewUrl, storagePreviewPath } from '@/composables/fileAccess'
+import { broadcastPosition } from '@/composables/livePlaylistSchedule'
 import { hasPlaylistGraphics } from '@/composables/playlistGraphics'
 import { useAuth } from '@/stores/auth'
 import { useIndex } from '@/stores/index'
@@ -227,18 +228,28 @@ useHead({
     },
 })
 
-onBeforeMount(() => {
-    const currentTime = dayjs().tz(configStore.timezone)
+function selectBroadcastDate() {
+    const now = Date.now()
+    const start = configStore.playoutSaved.playlist?.startInSec ?? 0
+    const { date } = broadcastPosition(now, configStore.timezone, start)
 
-    if (
-        firstLoad.value &&
-        currentTime.format('YYYY-MM-DD') === playlistStore.listDate &&
-        currentTime.format('HH:mm:ss') > '00:00:00' &&
-        currentTime.format('HH:mm:ss') < configStore.playout.playlist.day_start
-    ) {
-        listDate.value = dayjs(playlistStore.listDate).subtract(1, 'day').format('YYYY-MM-DD')
-        beforeDayStart.value = true
-    }
+    targetDate.value = dayjs(now).tz(configStore.timezone).format('YYYY-MM-DD')
+    beforeDayStart.value = date !== targetDate.value
+    listDate.value = date
+}
+
+watch(
+    () => configStore.playoutConfigChannel,
+    (channel) => {
+        if (channel === undefined || channel !== configStore.channels[configStore.i]?.id) return
+
+        firstLoad.value = true
+        selectBroadcastDate()
+    },
+)
+
+onBeforeMount(() => {
+    if (firstLoad.value) selectBroadcastDate()
 
     if (configStore.onetimeInfo && configStore.playout.playlist.infinit) {
         indexStore.msgAlert('warning', t('player.infinitInfo'), 7)

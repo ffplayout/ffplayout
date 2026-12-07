@@ -316,6 +316,11 @@ to `live/` below the configured channel public directory. The built-in preview
 URL is `/public/{channel-id}/live/{playlist}`; for example,
 `/public/1/live/master.m3u8`.
 
+Leave the channel's **Preview URL** blank to use the built-in HLS preview
+automatically. The Player selects the base rendition playlist or the master
+playlist from the enabled HLS output. A custom URL can point to an external
+server or a specific rendition.
+
 The base stream is configured directly in the output settings. Additional HLS
 variants extend the base stream as adaptive renditions. A master playlist is
 generated when additional variants, WebVTT subtitles, or shared audio are enabled.

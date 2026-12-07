@@ -5,7 +5,6 @@ import LocalizedFormat from 'dayjs/plugin/localizedFormat.js'
 import timezone from 'dayjs/plugin/timezone.js'
 import utc from 'dayjs/plugin/utc.js'
 import { computed, nextTick, ref, onMounted, watch } from 'vue'
-import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useHead } from '@unhead/vue'
 import { VueDatePicker } from '@vuepic/vue-datepicker'
@@ -36,11 +35,12 @@ useHead({
     title: computed(() => t('button.logging')),
 })
 
-const { i } = storeToRefs(useConfig())
 const authStore = useAuth()
 const configStore = useConfig()
+const channelId = computed(() => configStore.channels[configStore.i]?.id)
 const currentLog = ref('')
 const listDate = ref(dayjs().tz(configStore.timezone).format('YYYY-MM-DD'))
+let logRequest = 0
 const lang = ref()
 
 const errorLevel = ref(localStorage.getItem('error_level') || 'INFO')
@@ -66,8 +66,16 @@ onMounted(async () => {
     await getLog()
 })
 
-watch([listDate, i], () => {
-    getLog()
+watch(
+    [channelId, () => configStore.timezone],
+    () => {
+        listDate.value = dayjs().tz(configStore.timezone).format('YYYY-MM-DD')
+        currentLog.value = ''
+    },
+    { flush: 'sync' },
+)
+watch([listDate, channelId, () => configStore.timezone], () => {
+    void getLog()
 })
 
 watch(errorLevel, (newValue) => {
@@ -103,23 +111,23 @@ function filterLogsBySeverity(logString: string, minSeverity: string): string {
 }
 
 async function getLog() {
+    const request = ++logRequest
+    const channel = channelId.value
+    const zone = configStore.timezone
     let date = listDate.value
 
-    if (date === dayjs().tz(configStore.timezone).format('YYYY-MM-DD')) {
+    if (channel === undefined) return
+    if (date === dayjs().tz(zone).format('YYYY-MM-DD')) {
         date = ''
     }
 
-    await authFetch<string>(
-        `/api/log/${configStore.channels[configStore.i]?.id}?date=${date}&timezone=${encodeURIComponent(
-            configStore.timezone,
-        )}`,
-        {
-            method: 'GET',
-            headers: authStore.authHeader,
-            responseType: 'text',
-        },
-    )
+    await authFetch<string>(`/api/log/${channel}?date=${date}&timezone=${encodeURIComponent(zone)}`, {
+        method: 'GET',
+        headers: authStore.authHeader,
+        responseType: 'text',
+    })
         .then((data) => {
+            if (request !== logRequest) return
             currentLog.value = data
 
             nextTick(() => {
@@ -127,7 +135,7 @@ async function getLog() {
             })
         })
         .catch(() => {
-            currentLog.value = ''
+            if (request === logRequest) currentLog.value = ''
         })
 }
 

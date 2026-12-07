@@ -74,7 +74,8 @@ export const usePlaylist = defineStore('playlist', {
                 !permissions ||
                 !target ||
                 target.date !== this.listDate ||
-                target.channel !== config.channels[config.i]?.id
+                target.channel !== config.channels[config.i]?.id ||
+                target.channel !== config.playoutConfigChannel
             )
                 return false
             return target.exists ? permissions.update : permissions.write
@@ -117,17 +118,20 @@ export const usePlaylist = defineStore('playlist', {
             const configStore = useConfig()
             const indexStore = useIndex()
             const channel = configStore.channels[configStore.i]?.id
+            if (channel === undefined || channel !== configStore.playoutConfigChannel) return
+
             const infinite = configStore.playoutSaved.playlist.infinit
             const query = infinite ? 'active=true' : `date=${date}`
             const requestId = ++this.playlistRequestId
             const isCurrentRequest = () =>
                 requestId === this.playlistRequestId &&
                 channel === configStore.channels[configStore.i]?.id &&
+                channel === configStore.playoutConfigChannel &&
                 (infinite || date === this.listDate)
             const isSameDraft = () => channel === this.last_channel && (infinite || this.playlist[0]?.date === date)
 
             // Returning to a channel must not reload a file that is still being deleted.
-            const pending = channel === undefined ? undefined : playlistDeletions.get(channel)
+            const pending = playlistDeletions.get(channel)
             if (pending?.size) {
                 await Promise.allSettled(pending)
                 if (!isCurrentRequest()) return
@@ -195,7 +199,7 @@ export const usePlaylist = defineStore('playlist', {
                     }
                 })
 
-            if (isCurrentRequest()) this.last_channel = channel ?? 0
+            if (isCurrentRequest()) this.last_channel = channel
         },
 
         setStatus(item: PlayoutStatus) {

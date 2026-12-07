@@ -1,9 +1,10 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::OsStr,
     fmt,
-    path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
+    time::Instant,
 };
 
 #[cfg(unix)]
@@ -17,10 +18,15 @@ use sysinfo::{
 
 use crate::utils::{config::PlayoutConfig, sizeof_fmt};
 
+static SAMPLE_CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
+
 const IGNORE_INTERFACES: [&str; 7] = ["docker", "lxdbr", "tab", "tun", "virbr", "veth", "vnet"];
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct SystemStat {
+    /// Monotonic milliseconds relative to this server's first system sample.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_time_ms: Option<u64>,
     pub cpu: Cpu,
     pub load: Load,
     pub memory: Memory,
@@ -148,132 +154,155 @@ impl SystemStat {
     }
 
     pub async fn stat(&self, config: &PlayoutConfig) -> Self {
+        let path = &config.channel.storage;
+        let mut stats = self.stats_for_paths(HashSet::from([path.clone()])).await;
+
+        stats.remove(path).unwrap_or_else(|| Self {
+            system: self.system.clone(),
+            ..Default::default()
+        })
+    }
+
+    pub(crate) async fn stats_for_paths(&self, paths: HashSet<PathBuf>) -> HashMap<PathBuf, Self> {
+        if paths.is_empty() {
+            return HashMap::new();
+        }
+
         let info_disks = Arc::clone(&self.info_disks);
         let info_net = Arc::clone(&self.info_net);
         let info_sys = Arc::clone(&self.info_sys);
-        let storage_path = config.channel.storage.clone();
         let system = self.system.clone();
 
-        let Ok((cpu, load, memory, network, storage, swap)) =
-            tokio::task::spawn_blocking(move || {
-                let mut disks = info_disks.lock().unwrap_or_else(PoisonError::into_inner);
-                let mut networks = info_net.lock().unwrap_or_else(PoisonError::into_inner);
-                let mut sys = info_sys.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ok(stats) = tokio::task::spawn_blocking(move || {
+            let mut disks = info_disks.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut networks = info_net.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut sys = info_sys.lock().unwrap_or_else(PoisonError::into_inner);
 
-                if let Some(disks) = disks.as_mut() {
-                    disks.refresh(true);
-                }
-                if let Some(networks) = networks.as_mut() {
-                    networks.refresh(true);
-                }
-                let Some(sys) = sys.as_mut() else {
-                    return (
-                        Cpu::default(),
-                        Load::default(),
-                        Memory::default(),
-                        Network::default(),
-                        Storage::default(),
-                        Swap::default(),
+            if let Some(disks) = disks.as_mut() {
+                disks.refresh(true);
+            }
+            if let Some(networks) = networks.as_mut() {
+                networks.refresh(true);
+            }
+            let sample_time_ms = Some(SAMPLE_CLOCK.elapsed().as_millis() as u64);
+            let storage = paths.into_iter().map(|path| {
+                let stat = storage_for_path(&path, disks.as_deref().unwrap_or_default());
+
+                (path, stat)
+            });
+            let Some(sys) = sys.as_mut() else {
+                return storage
+                    .map(|(path, storage)| {
+                        (
+                            path,
+                            Self {
+                                sample_time_ms,
+                                storage,
+                                system: system.clone(),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .collect();
+            };
+
+            sys.refresh_cpu_usage();
+            sys.refresh_memory();
+
+            let process_memory = get_current_pid()
+                .ok()
+                .and_then(|pid| {
+                    sys.refresh_processes_specifics(
+                        ProcessesToUpdate::Some(&[pid]),
+                        false,
+                        ProcessRefreshKind::nothing().with_memory(),
                     );
-                };
 
-                sys.refresh_cpu_usage();
-                sys.refresh_memory();
+                    sys.process(pid).map(Process::memory)
+                })
+                .unwrap_or_default();
 
-                let process_memory = get_current_pid()
-                    .ok()
-                    .and_then(|pid| {
-                        sys.refresh_processes_specifics(
-                            ProcessesToUpdate::Some(&[pid]),
-                            false,
-                            ProcessRefreshKind::nothing().with_memory(),
-                        );
+            let network_interfaces = list_afinet_netifas().unwrap_or_default();
+            let mut interfaces = vec![];
 
-                        sys.process(pid).map(Process::memory)
-                    })
-                    .unwrap_or_default();
-
-                let network_interfaces = list_afinet_netifas().unwrap_or_default();
-                let mut usage = 0.0;
-                let mut interfaces = vec![];
-
-                for (name, ip) in &network_interfaces {
-                    if !ip.is_loopback()
-                        && !IGNORE_INTERFACES
-                            .iter()
-                            .any(|&prefix| name.starts_with(prefix))
-                    {
-                        interfaces.push((name, ip));
-                    }
+            for (name, ip) in &network_interfaces {
+                if !ip.is_loopback()
+                    && !IGNORE_INTERFACES
+                        .iter()
+                        .any(|&prefix| name.starts_with(prefix))
+                {
+                    interfaces.push((name, ip));
                 }
+            }
 
-                interfaces.dedup_by(|a, b| a.0 == b.0);
+            interfaces.dedup_by(|a, b| a.0 == b.0);
 
-                let cores = sys.cpus().len() as f32;
+            let cpu = Cpu {
+                cores: sys.cpus().len() as f32,
+                usage: sys.global_cpu_usage(),
+            };
 
-                for cpu in sys.cpus() {
-                    usage += cpu.usage();
+            let load = System::load_average()
+                .map(|load| Load {
+                    one: load.one,
+                    five: load.five,
+                    fifteen: load.fifteen,
+                })
+                .unwrap_or_default();
+
+            let memory = Memory {
+                total: sys.total_memory(),
+                used: sys.used_memory(),
+                process: process_memory,
+            };
+
+            let mut network = Network::default();
+
+            for (interface_name, data) in networks.iter().flatten() {
+                if !interfaces.is_empty() && interface_name == OsStr::new(interfaces[0].0) {
+                    network.name = interface_name.to_string_lossy().into_owned();
+                    network.current_in = data.received();
+                    network.total_in = data.total_received();
+                    network.current_out = data.transmitted();
+                    network.total_out = data.total_transmitted();
                 }
+            }
 
-                let cpu = Cpu {
-                    cores,
-                    usage: usage * cores / 100.0,
-                };
+            let swap = Swap {
+                total: sys.total_swap(),
+                used: sys.used_swap(),
+                free: sys.free_swap(),
+            };
 
-                let storage = storage_for_path(&storage_path, disks.as_deref().unwrap_or_default());
-
-                let load = System::load_average()
-                    .map(|load| Load {
-                        one: load.one,
-                        five: load.five,
-                        fifteen: load.fifteen,
-                    })
-                    .unwrap_or_default();
-
-                let memory = Memory {
-                    total: sys.total_memory(),
-                    used: sys.used_memory(),
-                    process: process_memory,
-                };
-
-                let mut network = Network::default();
-
-                for (interface_name, data) in networks.iter().flatten() {
-                    if !interfaces.is_empty() && interface_name == OsStr::new(interfaces[0].0) {
-                        network.name = interface_name.to_string_lossy().into_owned();
-                        network.current_in = data.received();
-                        network.total_in = data.total_received();
-                        network.current_out = data.transmitted();
-                        network.total_out = data.total_transmitted();
-                    }
-                }
-
-                let swap = Swap {
-                    total: sys.total_swap(),
-                    used: sys.used_swap(),
-                    free: sys.free_swap(),
-                };
-
-                (cpu, load, memory, network, storage, swap)
-            })
-            .await
-        else {
-            return Self {
+            let snapshot = Self {
+                sample_time_ms,
+                cpu,
+                load,
+                memory,
+                network,
+                swap,
                 system,
                 ..Default::default()
             };
+
+            storage
+                .map(|(path, storage)| {
+                    (
+                        path,
+                        Self {
+                            storage,
+                            ..snapshot.clone()
+                        },
+                    )
+                })
+                .collect()
+        })
+        .await
+        else {
+            return HashMap::new();
         };
 
-        Self {
-            cpu,
-            load,
-            memory,
-            network,
-            storage,
-            swap,
-            system,
-            ..Default::default()
-        }
+        stats
     }
 }
 

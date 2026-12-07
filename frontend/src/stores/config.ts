@@ -47,13 +47,14 @@ export const useConfig = defineStore('config', {
         } as PlayoutCodecOptions,
         currentUser: 0,
         configUser: {} as User,
-        timezone: 'UTC',
         onetimeInfo: true,
         showPlayer: true,
         showRestartModal: false,
     }),
 
-    getters: {},
+    getters: {
+        timezone: (state) => state.channels[state.i]?.timezone || 'UTC',
+    },
     actions: {
         async configInit(channelId?: number) {
             const authStore = useAuth()
@@ -110,7 +111,6 @@ export const useConfig = defineStore('config', {
                         throw new Error('User not found')
                     }
 
-                    this.timezone = objs[0].timezone ?? 'UTC'
                     this.channels = objs
                     this.channelsRaw = cloneDeep(objs)
                     this.configCount = objs.length

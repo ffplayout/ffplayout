@@ -58,6 +58,9 @@ const editor = ref<HTMLElement>()
 const sortContainer = ref()
 const todayDate = ref(dayjs().tz(configStore.timezone).format('YYYY-MM-DD'))
 const channelId = computed(() => configStore.channels[configStore.i]?.id)
+const channelConfigReady = computed(
+    () => channelId.value !== undefined && channelId.value === configStore.playoutConfigChannel,
+)
 const { currentIndex, listDate, playoutIsRunning, scrollToItem } = storeToRefs(usePlaylist())
 
 const scrollPending = ref(false)
@@ -143,13 +146,14 @@ function trackDraft(list: PlaylistItem[]) {
 watch(() => playlistStore.playlist, trackDraft, { flush: 'sync' })
 watch(() => playlistStore.playlist, trackDraft, { deep: true })
 
-watch([listDate, channelId], ([, channel], [, previousChannel]) => {
+watch([listDate, channelId, channelConfigReady], ([, channel, ready], [, previousChannel, wasReady]) => {
+    const channelChanged = channel !== previousChannel
     history.reset()
     selection.value = emptySelection()
-    if (channel !== previousChannel) clipboard.value = []
-    if (configStore.playoutSaved.playlist.infinit && channel === previousChannel) return
+    if (channelChanged) clipboard.value = []
+    if (ready && wasReady && !channelChanged && configStore.playoutSaved.playlist.infinit) return
 
-    scheduleLoad(800)
+    scheduleLoad(ready && (!wasReady || channelChanged) ? 150 : 800)
 })
 
 watch([() => playlistStore.activePlaylistDate, () => playlistStore.hasUnsavedChanges], ([date, dirty]) => {
@@ -184,11 +188,13 @@ function scheduleLoad(delay: number) {
     clearDrop()
     loadGeneration++
     playlistStore.playlistRequestId++
-    playlistStore.isLoading = true
-    loadTimer = setTimeout(() => void getPlaylist(), delay)
+    playlistStore.isLoading = channelConfigReady.value
+    if (channelConfigReady.value) loadTimer = setTimeout(() => void getPlaylist(), delay)
 }
 
 async function getPlaylist(replaceDraft = false) {
+    if (!channelConfigReady.value) return
+
     clearTimeout(loadTimer)
     const generation = ++loadGeneration
     playlistStore.isLoading = true

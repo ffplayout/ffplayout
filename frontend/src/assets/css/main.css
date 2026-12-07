@@ -32,6 +32,14 @@
     --my-yellow: #bea203;
     --my-blue: #436e9c;
     --my-green: #68b31e;
+    --system-chart-cpu: #1d4ed8;
+    --system-chart-memory: #6d28d9;
+    --system-chart-process-memory: #166534;
+    --system-chart-received: #115e59;
+    --system-chart-sent: #92400e;
+    --system-chart-load-1: var(--system-chart-cpu);
+    --system-chart-load-5: var(--system-chart-memory);
+    --system-chart-load-15: var(--system-chart-sent);
 }
 
 @plugin "daisyui/theme" {
@@ -63,6 +71,14 @@
     --my-yellow: #e2c317;
     --my-blue: #6c95c2;
     --my-green: #8ae234;
+    --system-chart-cpu: #7dd3fc;
+    --system-chart-memory: #d8b4fe;
+    --system-chart-process-memory: #bef264;
+    --system-chart-received: #5eead4;
+    --system-chart-sent: #fdba74;
+    --system-chart-load-1: var(--system-chart-cpu);
+    --system-chart-load-5: var(--system-chart-memory);
+    --system-chart-load-15: var(--system-chart-sent);
 }
 
 @theme {
