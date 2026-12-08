@@ -422,6 +422,140 @@ fn hls_session_locks_are_released_on_drop_and_failed_acquisition() {
 }
 
 #[test]
+fn paced_hls_rollover_keeps_continuous_packets_after_a_delay_or_padding() {
+    use std::{path::Path, thread, time::Instant};
+
+    use crate::{ClipPlaybackOptions, ClipResult, Playout, output::FrameOutput};
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests_assets/storage/media_sorted/DarkGray_00-00-10.mp4");
+    let source = source.to_str().unwrap();
+
+    // A delayed source followed by an old separator, or a trimmed separator
+    // followed by a short dummy. Keep both runs short enough for routine CI.
+    for (separator, padding, stall) in [(0.36, 0.0, 0.30), (0.24, 0.12, 0.10)] {
+        let directory = tempfile::tempdir().unwrap();
+        let playlist = directory.path().join("stream.m3u8");
+        let mut config = OutputConfig::new(160, 90, 25, 48_000);
+
+        config
+            .video_options
+            .insert("preset".into(), "ultrafast".into());
+        config
+            .video_options
+            .insert("tune".into(), "zerolatency".into());
+
+        let mut playout =
+            Playout::open_hls(playlist.to_str().unwrap(), config, 1.0, &[], None, 1, 8).unwrap();
+        let clock = playout.output.playout_clock().expect("HLS must be paced");
+        let wall_start = Instant::now();
+
+        for (path, duration) in [
+            (source, 0.4),
+            (source, separator),
+            ("", padding),
+            (source, 1.2),
+        ] {
+            if duration == 0.0 {
+                continue;
+            }
+
+            let result = playout
+                .play_clip(
+                    path,
+                    ClipPlaybackOptions {
+                        duration_seconds: Some(duration),
+                        ..Default::default()
+                    },
+                    &mut None,
+                )
+                .unwrap();
+
+            if path.is_empty() {
+                assert!(matches!(result, ClipResult::Fallback { .. }));
+            } else {
+                assert!(matches!(result, ClipResult::Played), "{result:?}");
+            }
+
+            if duration == 0.4 {
+                thread::sleep(Duration::from_secs_f64(stall));
+            }
+        }
+
+        // Packet PTS for the second new clip must follow the actual program
+        // duration. Producer read-ahead may submit it before its mux deadline.
+        let second_clip_pts = (playout.timeline.video_pts() as f64) / 25.0;
+        let expected = 0.4 + separator + padding + 1.2;
+
+        assert!(
+            (second_clip_pts - expected).abs() <= 0.041,
+            "{second_clip_pts}"
+        );
+        let wall_at_second_clip = clock.lock().unwrap().media_time_us().unwrap() as f64 / 1e6;
+
+        // The HLS reader is allowed a 500 ms lead over the output clock.
+        assert!(
+            wall_at_second_clip >= expected - 0.65,
+            "{wall_at_second_clip}"
+        );
+        assert!(matches!(
+            playout
+                .play_clip(
+                    source,
+                    ClipPlaybackOptions {
+                        duration_seconds: Some(0.4),
+                        ..Default::default()
+                    },
+                    &mut None,
+                )
+                .unwrap(),
+            ClipResult::Played
+        ));
+
+        playout.finish().unwrap();
+
+        assert!(wall_start.elapsed().as_secs_f64() >= expected - 0.65);
+
+        let mut first = [None; 2];
+        let mut previous = [None; 2];
+        let mut packets_past_boundary = [false; 2];
+
+        for segment in fs::read_to_string(&playlist)
+            .unwrap()
+            .lines()
+            .filter(|line| line.ends_with(".ts"))
+        {
+            let mut input = format::input(&directory.path().join(segment)).unwrap();
+
+            for (stream, packet) in input.packets() {
+                let track = match stream.parameters().medium() {
+                    ffmpeg::media::Type::Video => 0,
+                    ffmpeg::media::Type::Audio => 1,
+                    _ => continue,
+                };
+                let pts = packet
+                    .pts()
+                    .unwrap()
+                    .rescale(stream.time_base(), ffmpeg::rescale::TIME_BASE);
+                let start = *first[track].get_or_insert(pts);
+
+                if let Some(last) = previous[track].replace(pts) {
+                    let step = pts - last;
+                    let nominal: i64 = if track == 0 { 40_000 } else { 21_333 };
+
+                    assert!((step - nominal).abs() <= 2, "track {track}: {step} µs");
+                }
+
+                packets_past_boundary[track] |= (pts - start) as f64 / 1e6 > second_clip_pts;
+            }
+        }
+
+        assert_eq!(packets_past_boundary, [true; 2]);
+        assert!((first[0].unwrap() - first[1].unwrap()).abs() < 45_000);
+    }
+}
+
+#[test]
 fn dropping_a_live_hls_muxer_releases_its_paths_for_resume() {
     let fixture = Fixture::new();
     let mut output = fixture.open();

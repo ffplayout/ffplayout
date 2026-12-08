@@ -556,6 +556,12 @@ impl CurrentProgram {
         self.gen_source(node, last_index).await;
     }
 
+    fn is_past_broadcast_day(&self) -> bool {
+        let current_day = get_date(true, self.start_sec, false, &self.config.channel.timezone);
+
+        self.json_playlist.date < current_day
+    }
+
     /// Trim the last clip or extend it by at most five seconds using available
     /// source material, avoiding a separate filler for a small day-end gap.
     async fn handle_list_end(&mut self, mut node: Media, total_delta: f64, last_index: usize) {
@@ -569,10 +575,12 @@ impl CurrentProgram {
                 info!(channel = self.channel_id; "Adjust clip duration from <span class=\"log-number\">{scheduled_duration:.2}</span> to <span class=\"log-number\">{total_delta:.2}</span>");
                 node.out = out;
             }
-            LastClipEnd::TooShort { missing_duration } => {
+            // After rollover, total_delta counts down to the end of the new
+            // day. It cannot describe a shortfall in the outgoing playlist.
+            LastClipEnd::TooShort { missing_duration } if !self.is_past_broadcast_day() => {
                 warn!(channel = self.channel_id; "Playlist is not long enough: <span class=\"log-number\">{missing_duration:.2}</span> seconds needed");
             }
-            LastClipEnd::Unchanged => {}
+            LastClipEnd::TooShort { .. } | LastClipEnd::Unchanged => {}
         }
 
         node.skip = false;
@@ -1094,6 +1102,307 @@ mod tests {
                 });
             });
         }
+    }
+
+    async fn rollover_program(
+        day: &str,
+        next_day: &str,
+        penultimate_duration: f64,
+        separator_duration: f64,
+        next_clip_duration: f64,
+    ) -> super::CurrentProgram {
+        use std::{path::Path, sync::atomic::Ordering};
+
+        use crate::test_support::channel_manager;
+
+        let (manager, _) = channel_manager().await;
+        let mut config = manager.config.write().await;
+
+        config.channel.timezone = Some(jiff::tz::TimeZone::get("Europe/Berlin").unwrap());
+        config.general.skip_validation = true;
+        config.general.stop_threshold = 11.0;
+        config.playlist.day_start = "05:59:25".into();
+        config.playlist.start_sec = Some(21_565.0);
+        config.playlist.length = "24:00:00".into();
+        config.playlist.length_sec = Some(86_400.0);
+        config.playlist.infinit = false;
+
+        let root = config.channel.playlists.join("2026/12");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests_assets/storage/media_sorted/DarkGray_00-00-10.mp4");
+        let next_playlist = serde_json::json!({
+            "date": next_day,
+            "program": [
+                {"source": fixture, "in": 0.0, "out": next_clip_duration, "duration": 10.0},
+                {"source": fixture, "in": 0.0, "out": 10.0, "duration": 10.0}
+            ]
+        });
+
+        drop(config);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join(format!("{next_day}.json")),
+            next_playlist.to_string(),
+        )
+        .unwrap();
+
+        let mut program = super::CurrentProgram::new(manager.clone()).await;
+        let early_duration = 86_400.0 - penultimate_duration - separator_duration;
+        let mut separator = media(0.0, separator_duration, 60.0);
+        separator.source = "separator.mp4".into();
+        separator.probe = Some(super::probe_media(&fixture).await.unwrap());
+
+        program.date = day.into();
+        program.json_playlist.date = day.into();
+        program.json_playlist.path =
+            Some(root.join(format!("{day}.json")).to_string_lossy().into());
+        program.json_playlist.program = vec![
+            media(0.0, early_duration, early_duration),
+            media(0.0, penultimate_duration, penultimate_duration),
+            separator,
+        ];
+
+        super::set_defaults(&program.config, &mut program.json_playlist);
+
+        program.current_node = program.json_playlist.program[1].clone();
+        *manager.current_list.lock().await = program.json_playlist.program.clone();
+        manager.current_index.store(2, Ordering::SeqCst);
+        manager.list_init.store(false, Ordering::SeqCst);
+
+        program
+    }
+
+    #[test]
+    fn rollover_after_deadline_plays_old_separator_without_warning_about_the_next_day() {
+        use super::get_delta;
+        use crate::utils::time_machine::with_mock_time;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut program = runtime.block_on(rollover_program(
+            "2026-12-07",
+            "2026-12-08",
+            18.52,
+            4.279,
+            218.152,
+        ));
+
+        assert_eq!(program.json_playlist.length, Some(86_400.0));
+
+        let separator = with_mock_time("2026-12-08T05:59:28.096+01:00", || {
+            let last = &program.json_playlist.program[2];
+            let (delta, remaining) = get_delta(&program.config, &last.begin.unwrap());
+            let LastClipEnd::TooShort { missing_duration } = last_clip_end(last, remaining) else {
+                panic!("expected the raw calculation to use the next day");
+            };
+
+            assert!((delta + 7.375).abs() < 0.1, "{delta}");
+            assert!(
+                (missing_duration - 86_392.62).abs() < 0.1,
+                "{missing_duration}"
+            );
+            assert!(program.is_past_broadcast_day());
+
+            runtime.block_on(program.next()).unwrap()
+        });
+
+        assert_eq!(program.json_playlist.date, "2026-12-07");
+        assert!(separator.source.ends_with("separator.mp4"));
+        assert!(!separator.skip);
+        assert_eq!(separator.out, 4.279);
+
+        let next = with_mock_time("2026-12-08T05:59:31.928+01:00", || {
+            runtime.block_on(program.next()).unwrap()
+        });
+
+        assert_eq!(program.json_playlist.date, "2026-12-08");
+        assert_eq!(next.index, Some(0));
+        assert_eq!(next.out, 218.152);
+
+        with_mock_time("2026-12-08T06:03:03.187+01:00", || {
+            let second = runtime.block_on(program.next()).unwrap();
+            let (delta, _) = get_delta(&program.config, &second.begin.unwrap());
+
+            assert_eq!(second.index, Some(1));
+            assert!(delta.abs() < 0.1, "{delta}");
+        });
+    }
+
+    #[test]
+    fn rollover_before_deadline_trims_separator_and_leaves_a_program_time_deficit() {
+        use super::get_delta;
+        use crate::utils::time_machine::with_mock_time;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut program = runtime.block_on(rollover_program(
+            "2026-12-05",
+            "2026-12-06",
+            27.32,
+            12.04,
+            548.2,
+        ));
+
+        let separator = with_mock_time("2026-12-06T05:59:16.180+01:00", || {
+            runtime.block_on(program.next()).unwrap()
+        });
+
+        assert_eq!(program.json_playlist.date, "2026-12-05");
+        assert!(separator.source.ends_with("separator.mp4"));
+        assert!((separator.out - 8.82).abs() < 0.1, "{}", separator.out);
+
+        let padding = with_mock_time("2026-12-06T05:59:24.215+01:00", || {
+            runtime.block_on(program.next()).unwrap()
+        });
+
+        assert!(padding.is_placeholder);
+        assert!(padding.source.is_empty());
+        assert!((padding.out - 0.785).abs() < 0.1, "{}", padding.out);
+
+        // Replay the observed return from the engine after roughly 4 ms,
+        // despite the requested 785 ms of padding.
+        let first = with_mock_time("2026-12-06T05:59:24.220+01:00", || {
+            runtime.block_on(program.next()).unwrap()
+        });
+
+        assert_eq!(program.json_playlist.date, "2026-12-06");
+        assert_eq!(first.index, Some(0));
+        assert_eq!(first.out, 548.2);
+
+        let removed_media_time = 12.04 - separator.out - padding.out;
+
+        assert!(
+            (removed_media_time - 2.435).abs() < 0.1,
+            "{removed_media_time}"
+        );
+
+        with_mock_time("2026-12-06T06:08:30.675+01:00", || {
+            let second = runtime.block_on(program.next()).unwrap();
+            let (delta, _) = get_delta(&program.config, &second.begin.unwrap());
+
+            assert_eq!(second.index, Some(1));
+            assert!((delta - 2.525).abs() < 0.1, "{delta}");
+            assert!((delta - removed_media_time).abs() < 0.2, "{delta}");
+        });
+    }
+
+    #[test]
+    fn scheduled_rollover_keeps_the_short_tail_and_switches_at_or_just_after_the_deadline() {
+        use crate::utils::time_machine::with_mock_time;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        for deadline in ["2026-12-08T05:59:25+01:00", "2026-12-08T05:59:25.500+01:00"] {
+            let mut program = runtime.block_on(rollover_program(
+                "2026-12-07",
+                "2026-12-08",
+                18.52,
+                4.279,
+                30.0,
+            ));
+            let separator = with_mock_time("2026-12-08T05:59:20.721+01:00", || {
+                runtime.block_on(program.next()).unwrap()
+            });
+
+            assert!(separator.source.ends_with("separator.mp4"));
+
+            let padding = with_mock_time("2026-12-08T05:59:24.500+01:00", || {
+                runtime.block_on(program.next()).unwrap()
+            });
+
+            assert!(padding.is_placeholder);
+            assert!((padding.out - 0.5).abs() < 0.1);
+            assert_eq!(program.json_playlist.date, "2026-12-07");
+
+            let first = with_mock_time(deadline, || runtime.block_on(program.next()).unwrap());
+
+            assert_eq!(program.json_playlist.date, "2026-12-08");
+            assert_eq!(first.index, Some(0));
+            assert_eq!(first.begin, Some(21_565.0));
+            assert!(!first.is_placeholder);
+        }
+    }
+
+    #[test]
+    fn scheduled_rollover_fills_a_real_gap_and_handles_a_missing_next_playlist() {
+        use std::{fs, path::Path};
+
+        use super::{get_delta, set_defaults};
+        use crate::utils::time_machine::with_mock_time;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut program = runtime.block_on(rollover_program(
+            "2026-12-07",
+            "2026-12-08",
+            18.52,
+            20.0,
+            30.0,
+        ));
+        let old_path = Path::new(program.json_playlist.path.as_deref().unwrap());
+        let next_path = old_path.with_file_name("2026-12-08.json");
+
+        fs::remove_file(next_path).unwrap();
+
+        let last = &mut program.json_playlist.program[2];
+        last.out = 10.0;
+        last.duration = 10.0;
+
+        set_defaults(&program.config, &mut program.json_playlist);
+        runtime.block_on(async {
+            *program.manager.current_list.lock().await = program.json_playlist.program.clone();
+        });
+
+        let separator = with_mock_time("2026-12-08T05:59:05+01:00", || {
+            let last = &program.json_playlist.program[2];
+            let (_, remaining) = get_delta(&program.config, &last.begin.unwrap());
+            let LastClipEnd::TooShort { missing_duration } = last_clip_end(last, remaining) else {
+                panic!("expected the existing warning for a genuinely short playlist");
+            };
+
+            assert!((missing_duration - 10.0).abs() < 0.1);
+            assert!(!program.is_past_broadcast_day());
+
+            runtime.block_on(program.next()).unwrap()
+        });
+
+        assert_eq!(separator.out, 10.0);
+        assert_eq!(program.json_playlist.length, Some(86_390.0));
+
+        let filler = with_mock_time("2026-12-08T05:59:15+01:00", || {
+            runtime.block_on(program.next()).unwrap()
+        });
+
+        assert!(filler.source.is_empty());
+        assert!((filler.out - 10.0).abs() < 0.1);
+        assert_eq!(program.json_playlist.date, "2026-12-07");
+
+        let fallback = with_mock_time("2026-12-08T05:59:25.500+01:00", || {
+            runtime.block_on(program.next()).unwrap()
+        });
+
+        assert_eq!(program.json_playlist.date, "2026-12-08");
+        assert!(program.json_playlist.path.is_none());
+        assert!(fallback.source.is_empty());
+        assert!(!fallback.skip);
+        assert!(fallback.out > 0.0);
+
+        let next_fallback = with_mock_time("2026-12-08T05:59:35.500+01:00", || {
+            runtime.block_on(program.next()).unwrap()
+        });
+
+        assert!(next_fallback.source.is_empty());
+        assert!(!next_fallback.skip);
+        assert_eq!(next_fallback.out, crate::utils::config::DUMMY_LEN);
     }
 
     #[test]
