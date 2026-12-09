@@ -12,7 +12,7 @@ import { useConfig } from '@/stores/config'
 
 const { fileSize } = stringFormatter()
 const { n, t } = useI18n()
-const loadFormat = { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+const measurementFormat = { minimumFractionDigits: 2, maximumFractionDigits: 2 }
 const authStore = useAuth()
 const configStore = useConfig()
 const indexStore = useIndex()
@@ -63,6 +63,11 @@ const latest = computed(() => history.value.at(-1))
 const sampleExpired = ref(false)
 const { start: restartSampleTimeout } = useTimeoutFn(() => (sampleExpired.value = true), 4000, { immediate: false })
 const stale = computed(() => latest.value !== undefined && (sampleExpired.value || status.value !== 'OPEN'))
+function formatSize(bytes: number | undefined) {
+    if (bytes === undefined) return '—'
+    return Math.abs(bytes) < 1024 ? `${n(bytes, measurementFormat)} B` : fileSize(bytes)
+}
+
 const loadMaximum = computed(() =>
     history.value.reduce(
         (maximum, sample) => Math.max(maximum, sample['load-1'], sample['load-5'], sample['load-15']),
@@ -110,7 +115,7 @@ watch(data, (sample) => {
 </script>
 <template>
     <div
-        class="grid grid-cols-1 xs:grid-cols-2 border-4 rounded-md border-primary text-left shadow-sm min-w-[320px] md:min-w-182 max-w-240"
+        class="grid grid-cols-1 xs:grid-cols-2 border-4 rounded-md border-primary text-left shadow-sm w-full max-w-3xl max-h-[80dvh] overflow-y-auto wrap-anywhere"
     >
         <p v-if="stale" class="xs:col-span-2 bg-warning px-4 py-2 text-sm text-warning-content" role="status">
             {{ t('system.stale') }}
@@ -135,7 +140,7 @@ watch(data, (sample) => {
                     <strong>{{ t('system.cores') }}:</strong> {{ sysStat.cpu.cores }}
                 </div>
                 <div>
-                    <strong>{{ t('system.usage') }}:</strong> {{ sysStat.cpu.usage.toFixed(2) }}%
+                    <strong>{{ t('system.usage') }}:</strong> {{ n(sysStat.cpu.usage, measurementFormat) }}%
                 </div>
             </div>
             <SystemHistoryChart :history="history" :series="['cpu']" :maximum="100" :label="t('system.cpu')" />
@@ -145,15 +150,15 @@ watch(data, (sample) => {
             <div class="grid grid-cols-3 gap-2">
                 <div>
                     <strong style="color: var(--system-chart-load-1)">1 min</strong>
-                    {{ n(sysStat.load.one, loadFormat) }}
+                    {{ n(sysStat.load.one, measurementFormat) }}
                 </div>
                 <div>
                     <strong style="color: var(--system-chart-load-5)">5 min</strong>
-                    {{ n(sysStat.load.five, loadFormat) }}
+                    {{ n(sysStat.load.five, measurementFormat) }}
                 </div>
                 <div>
                     <strong style="color: var(--system-chart-load-15)">15 min</strong>
-                    {{ n(sysStat.load.fifteen, loadFormat) }}
+                    {{ n(sysStat.load.fifteen, measurementFormat) }}
                 </div>
             </div>
             <SystemHistoryChart
@@ -167,15 +172,15 @@ watch(data, (sample) => {
             <div class="text-xl">{{ t('system.memory') }}</div>
             <div class="grid grid-cols-2 gap-2">
                 <div>
-                    <strong>{{ t('system.total') }}:</strong> {{ fileSize(sysStat.memory.total) }}
+                    <strong>{{ t('system.total') }}:</strong> {{ formatSize(sysStat.memory.total) }}
                 </div>
                 <div>
                     <strong style="color: var(--system-chart-memory)">{{ t('system.usage') }}:</strong>
-                    {{ fileSize(sysStat.memory.used) }}
+                    {{ formatSize(sysStat.memory.used) }}
                 </div>
                 <div>
                     <strong style="color: var(--system-chart-process-memory)">{{ t('system.process') }}:</strong>
-                    {{ fileSize(sysStat.memory.process) }}
+                    {{ formatSize(sysStat.memory.process) }}
                 </div>
             </div>
             <SystemHistoryChart
@@ -189,10 +194,10 @@ watch(data, (sample) => {
             <div class="text-xl">{{ t('system.swap') }}</div>
             <div class="grid grid-cols-2 gap-2">
                 <div>
-                    <strong>{{ t('system.total') }}:</strong> {{ fileSize(sysStat.swap.total) }}
+                    <strong>{{ t('system.total') }}:</strong> {{ formatSize(sysStat.swap.total) }}
                 </div>
                 <div>
-                    <strong>{{ t('system.usage') }}:</strong> {{ fileSize(sysStat.swap.used) }}
+                    <strong>{{ t('system.usage') }}:</strong> {{ formatSize(sysStat.swap.used) }}
                 </div>
             </div>
         </div>
@@ -203,14 +208,14 @@ watch(data, (sample) => {
             <div class="grid grid-cols-2 gap-2">
                 <div>
                     <strong style="color: var(--system-chart-received)">{{ t('system.in') }}:</strong>
-                    {{ latest?.received == null ? '—' : `${fileSize(latest.received)}/s` }}
+                    {{ latest?.received == null ? '—' : `${formatSize(latest.received)}/s` }}
                 </div>
                 <div>
                     <strong style="color: var(--system-chart-sent)">{{ t('system.out') }}:</strong>
-                    {{ latest?.sent == null ? '—' : `${fileSize(latest.sent)}/s` }}
+                    {{ latest?.sent == null ? '—' : `${formatSize(latest.sent)}/s` }}
                 </div>
-                <div>{{ fileSize(sysStat.network?.total_in) }}</div>
-                <div>{{ fileSize(sysStat.network?.total_out) }}</div>
+                <div>{{ formatSize(sysStat.network?.total_in) }}</div>
+                <div>{{ formatSize(sysStat.network?.total_out) }}</div>
             </div>
             <SystemHistoryChart
                 :history="history"
@@ -227,10 +232,10 @@ watch(data, (sample) => {
                     <strong>{{ t('system.device') }}:</strong> {{ sysStat.storage?.path }}
                 </div>
                 <div>
-                    <strong>{{ t('system.size') }}:</strong> {{ fileSize(sysStat.storage?.total) }}
+                    <strong>{{ t('system.size') }}:</strong> {{ formatSize(sysStat.storage?.total) }}
                 </div>
                 <div>
-                    <strong>{{ t('system.free') }}:</strong> {{ fileSize(sysStat.storage?.free) }}
+                    <strong>{{ t('system.free') }}:</strong> {{ formatSize(sysStat.storage?.free) }}
                 </div>
             </div>
         </div>

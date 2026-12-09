@@ -39,7 +39,7 @@ export const stringFormatter = () => {
         const thresh = 1024
 
         if (Math.abs(bytes) < thresh) {
-            return bytes + ' B'
+            return `${Number.isInteger(bytes) ? bytes : bytes.toFixed(dp)} B`
         }
 
         const units = ['KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB', 'ZiB', 'YiB']
