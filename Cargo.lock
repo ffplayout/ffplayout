@@ -2194,6 +2194,7 @@ dependencies = [
  "inquire",
  "jiff 1.1.1",
  "jsonwebtoken",
+ "kodecs-h265",
  "lazy-limit",
  "lettre",
  "lexical-sort",
@@ -3610,21 +3611,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "kodecs-h264"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4751688f590a949d19a09ab4509aa8c295e6937c2445a4fc704b103d6d3ca053"
-dependencies = [
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "kodecs-h265"
-version = "0.2.7"
+version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b89a6f11f708f330abb8082dc27be631dd34395efa1687de6ca65f17dbae2101"
+checksum = "2a3d9bc674117663951da81f3f531fd5cb9a898a6df330f09b3a33b46c635ca3"
 dependencies = [
- "kodecs-h264 0.4.1",
+ "kodecs-h264",
  "thiserror 2.0.21",
 ]
 
@@ -4148,7 +4140,7 @@ dependencies = [
  "ebml-iterable",
  "hang",
  "kio",
- "kodecs-h264 0.3.3",
+ "kodecs-h264",
  "kodecs-h265",
  "memchr",
  "moq-json",

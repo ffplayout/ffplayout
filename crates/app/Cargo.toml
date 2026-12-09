@@ -35,6 +35,10 @@ tokio-tungstenite = { version = "0.30" }
 anyhow = { version = "1" }
 hang = { version = "0.22" }
 moq-mux = { version = "0.22", features = ["async"] }
+# moq-mux 0.22 uses kodecs-h264 0.3. Starting with kodecs-h265 0.2.6,
+# its second H.264 dependency exports the same x86_64 assembly symbols.
+# Remove this pin when moq-mux and kodecs-h265 use the same H.264 series.
+kodecs-h265 = "=0.2.5"
 moq-net = "0.22"
 moq-relay = { version = "0.22", default-features = false }
 ff-engine = { path = "../engine", default-features = false, features = [
