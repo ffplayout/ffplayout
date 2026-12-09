@@ -15,7 +15,7 @@ use crate::{
     manifest::{Playlist, Segment, StagedFile, load_codecs, safe_name},
 };
 
-use super::{Config, Cue, MediaPacket, RenditionConfig, SegmentWriter, Subtitle};
+use super::{Config, Cue, MediaPacket, RenditionConfig, SegmentWriter, Subtitle, remote};
 
 const MIN_BUFFER_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_BUFFER_BYTES: u64 = 256 * 1024 * 1024;
@@ -81,6 +81,7 @@ pub struct Packager<T, W> {
     subtitles: Option<(Subtitle, Playlist)>,
     audio: Vec<SharedAudio>,
     master: Option<PathBuf>,
+    remote_generation: Option<u64>,
     packets: Vec<MediaPacket<T>>,
     completed: Vec<MediaPacket<T>>,
     bytes: usize,
@@ -121,6 +122,14 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
     }
 
     fn open(config: Config, writer: W, replacement_sequence: Option<(u64, u64)>) -> Result<Self> {
+        let remote = writer.is_remote();
+        let replacement_sequence = replacement_sequence.or_else(|| {
+            remote.then(|| {
+                let generation = writer.first_file_number();
+
+                (generation, generation)
+            })
+        });
         let replace = replacement_sequence.is_some();
         let extension = writer.extension();
         ensure!(
@@ -164,9 +173,40 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
 
         let buffer_budget = BufferBudget::from_config(&config);
         let parent = &config.directory;
-        let previous_codecs = config
+        // A master switches all tracks to a new timeline only after every
+        // media playlist of that timeline is available.
+        let remote_generation = replacement_sequence
+            .filter(|_| remote && config.master_playlist.is_some())
+            .map(|(sequence, _)| sequence);
+        let playlist_uri = |name: &str| remote::playlist_uri(name, remote_generation);
+        let mut history = if remote {
+            remote::load(&config, &writer)?
+        } else {
+            None
+        };
+        let remote_resumed = history.is_some();
+        let remote_file_number = history
+            .as_ref()
+            .map_or(0, |history| history.next_file_number);
+        let mut load_playlist = |name: &str| {
+            if let Some(history) = &mut history {
+                return history
+                    .playlists
+                    .remove(name)
+                    .context("missing remote HLS resume track");
+            }
+
+            let path = parent.join(playlist_uri(name));
+            if replace {
+                Ok(Playlist::empty(path))
+            } else {
+                Playlist::load(path)
+            }
+        };
+        let local_codecs = config
             .master_playlist
             .as_ref()
+            .filter(|_| !remote)
             .map(|name| load_codecs(&parent.join(name)))
             .unwrap_or_default();
         let mut renditions = Vec::new();
@@ -189,17 +229,16 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                 "invalid HLS codec declaration"
             );
 
-            let uri = format!("{name}.m3u8");
-            let path = parent.join(&uri);
-            let playlist = if replace {
-                Playlist::empty(path)
-            } else {
-                Playlist::load(path)?
-            };
+            let playlist = load_playlist(&name)?;
+            let uri = playlist
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("HLS playlist filename missing")?;
             let resumed_last_sequence = playlist.segments.back().map(|segment| segment.sequence);
 
             renditions.push(Rendition {
-                resumed_codecs: previous_codecs.get(&uri).cloned(),
+                resumed_codecs: local_codecs.get(uri).cloned(),
                 resumed_last_sequence,
                 playlist,
                 name,
@@ -233,30 +272,27 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             );
         }
 
-        for rendition in &mut renditions {
-            rendition.playlist.configure(
-                config.segment_seconds,
-                config.delete_threshold,
-                &format!("{}_", rendition.name),
-                extension,
-                replace,
-            )?;
+        if !remote_resumed {
+            for rendition in &mut renditions {
+                rendition.playlist.configure(
+                    config.segment_seconds,
+                    config.delete_threshold,
+                    &format!("{}_", rendition.name),
+                    extension,
+                    replace,
+                )?;
+            }
         }
 
         let mut subtitles = config
             .subtitle
             .map(|subtitle| {
-                Ok::<_, anyhow::Error>((subtitle, {
-                    let path = parent.join(format!("{}_vtt.m3u8", renditions[0].name));
-                    if replace {
-                        Playlist::empty(path)
-                    } else {
-                        Playlist::load(path)?
-                    }
-                }))
+                let playlist = load_playlist(&format!("{}_vtt", renditions[0].name))?;
+
+                Ok::<_, anyhow::Error>((subtitle, playlist))
             })
             .transpose()?;
-        if let Some((_, playlist)) = &mut subtitles {
+        if !remote_resumed && let Some((_, playlist)) = &mut subtitles {
             playlist.configure(
                 config.segment_seconds,
                 config.delete_threshold,
@@ -289,25 +325,34 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                 !names.contains(name) && config.master_playlist.as_deref() != Some(&filename),
                 "HLS audio and video playlist names collide"
             );
-            let path = parent.join(filename);
-            let mut playlist = if replace {
-                Playlist::empty(path)
-            } else {
-                Playlist::load(path)?
-            };
-            playlist.configure(
-                config.segment_seconds,
-                config.delete_threshold,
-                &format!("{name}_"),
-                extension,
-                replace,
-            )?;
+            let mut playlist = load_playlist(name)?;
+            if !remote_resumed {
+                playlist.configure(
+                    config.segment_seconds,
+                    config.delete_threshold,
+                    &format!("{name}_"),
+                    extension,
+                    replace,
+                )?;
+            }
             audio.push(SharedAudio {
                 playlist,
                 name,
                 stream,
                 latest_pts: None,
             });
+        }
+
+        if let Some(history) = history {
+            for rendition in &mut renditions {
+                rendition.resumed_codecs = rendition
+                    .playlist
+                    .path
+                    .file_name()
+                    .and_then(|uri| uri.to_str())
+                    .and_then(|uri| history.codecs.get(uri))
+                    .cloned();
+            }
         }
 
         // Native variants share one file counter. Two manifests assigning
@@ -331,7 +376,9 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             .chain(audio.iter().map(|track| &track.playlist));
         let mut latest = None;
         let mut missing_resources = false;
-        let (mut sequence, mut discontinuity_sequence) = replacement_sequence.unwrap_or_default();
+        let (mut sequence, mut discontinuity_sequence) = replacement_sequence
+            .filter(|_| !remote_resumed)
+            .unwrap_or_default();
         for playlist in histories {
             missing_resources |= playlist.missing_resources;
 
@@ -392,63 +439,70 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             }
         }
 
-        let mut file_number = if has_history {
+        let mut file_number = if remote {
+            writer
+                .first_file_number()
+                .max(sequence)
+                .max(remote_file_number)
+        } else if has_history {
             sequence
         } else {
             writer.first_file_number().max(sequence)
         };
 
-        // Orphaned files can remain after a crash, or numbering may differ from
-        // MEDIA-SEQUENCE in playlists produced by the FFmpeg backend.
-        let prefixes: Vec<_> = renditions
-            .iter()
-            .map(|rendition| format!("{}_", rendition.name))
-            .chain(audio.iter().map(|track| format!("{}_", track.name)))
-            .collect();
+        if !remote {
+            // Orphaned files can remain after a crash, or numbering may differ from
+            // MEDIA-SEQUENCE in playlists produced by the FFmpeg backend.
+            let prefixes: Vec<_> = renditions
+                .iter()
+                .map(|rendition| format!("{}_", rendition.name))
+                .chain(audio.iter().map(|track| format!("{}_", track.name)))
+                .collect();
 
-        for entry in fs::read_dir(parent)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-
-            for prefix in &prefixes {
-                if let Some(number) = name
-                    .strip_prefix(prefix)
-                    .and_then(|suffix| {
-                        suffix
-                            .strip_suffix(if extension == "m4s" { ".m4s" } else { ".ts" })
-                            .or_else(|| {
-                                (extension == "m4s")
-                                    .then(|| suffix.strip_suffix(".init.mp4"))
-                                    .flatten()
-                            })
-                    })
-                    .and_then(|number| number.parse::<u64>().ok())
-                {
-                    file_number = file_number.max(
-                        number
-                            .checked_add(1)
-                            .context("HLS filename sequence overflow")?,
-                    );
-                }
-            }
-        }
-
-        if subtitles.is_some() {
             for entry in fs::read_dir(parent)? {
-                let name = entry?.file_name();
+                let entry = entry?;
+                let name = entry.file_name();
                 let name = name.to_string_lossy();
 
-                if let Some(number) = name
-                    .strip_prefix(&renditions[0].name)
-                    .and_then(|value| value.strip_suffix(".vtt"))
-                    .and_then(|value| value.parse::<u64>().ok())
-                {
-                    file_number = file_number.max(
-                        number
-                            .checked_add(1)
-                            .context("HLS subtitle filename overflow")?,
-                    );
+                for prefix in &prefixes {
+                    if let Some(number) = name
+                        .strip_prefix(prefix)
+                        .and_then(|suffix| {
+                            suffix
+                                .strip_suffix(if extension == "m4s" { ".m4s" } else { ".ts" })
+                                .or_else(|| {
+                                    (extension == "m4s")
+                                        .then(|| suffix.strip_suffix(".init.mp4"))
+                                        .flatten()
+                                })
+                        })
+                        .and_then(|number| number.parse::<u64>().ok())
+                    {
+                        file_number = file_number.max(
+                            number
+                                .checked_add(1)
+                                .context("HLS filename sequence overflow")?,
+                        );
+                    }
+                }
+            }
+
+            if subtitles.is_some() {
+                for entry in fs::read_dir(parent)? {
+                    let name = entry?.file_name();
+                    let name = name.to_string_lossy();
+
+                    if let Some(number) = name
+                        .strip_prefix(&renditions[0].name)
+                        .and_then(|value| value.strip_suffix(".vtt"))
+                        .and_then(|value| value.parse::<u64>().ok())
+                    {
+                        file_number = file_number.max(
+                            number
+                                .checked_add(1)
+                                .context("HLS subtitle filename overflow")?,
+                        );
+                    }
                 }
             }
         }
@@ -459,6 +513,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             subtitles,
             audio,
             master: config.master_playlist.map(|name| parent.join(name)),
+            remote_generation,
             packets: Vec::new(),
             completed: Vec::new(),
             bytes: 0,
@@ -495,6 +550,14 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         rendition.codecs = codecs;
 
         Ok(())
+    }
+
+    pub fn is_remote(&self) -> bool {
+        self.writer.is_remote()
+    }
+
+    pub fn has_published(&self) -> bool {
+        self.published
     }
 
     pub fn write_cue(&mut self, cue: Cue) -> Result<()> {
@@ -554,6 +617,12 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         for rendition in &mut self.renditions {
             rendition.playlist.reset_history(sequence);
             rendition.resumed_last_sequence = None;
+            if let Some(generation) = self.remote_generation {
+                rendition
+                    .playlist
+                    .path
+                    .set_file_name(remote::playlist_uri(&rendition.name, Some(generation)));
+            }
         }
         for playlist in self
             .subtitles
@@ -562,6 +631,21 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             .chain(self.audio.iter_mut().map(|track| &mut track.playlist))
         {
             playlist.reset_history(sequence);
+        }
+        if let Some(generation) = self.remote_generation {
+            for track in &mut self.audio {
+                track
+                    .playlist
+                    .path
+                    .set_file_name(remote::playlist_uri(track.name, Some(generation)));
+            }
+            if let Some((_, playlist)) = &mut self.subtitles {
+                let name = format!("{}_vtt", self.renditions[0].name);
+
+                playlist
+                    .path
+                    .set_file_name(remote::playlist_uri(&name, Some(generation)));
+            }
         }
         self.discontinuity = true;
 
@@ -802,6 +886,9 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             audio_timing.push((duration, self.program_date(first.pts_us)?));
         }
 
+        // A failed cut can already have uploaded some resources under this number.
+        self.writer.reserve_file_number(self.file_number);
+
         // All media resources are complete before any playlist can expose them.
         let media_result = self
             .renditions
@@ -864,7 +951,11 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
 
             let path = playlist.parent().join(uri);
 
-            StagedFile::new(&path, text.as_bytes())?.publish(false)?;
+            if self.writer.is_remote() {
+                self.writer.publish_resource(&path, text)?;
+            } else {
+                StagedFile::new(&path, text.as_bytes())?.publish(false)?;
+            }
         }
 
         if !self.published {
@@ -957,6 +1048,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         } else {
             None
         };
+        let remote = self.writer.is_remote();
         let mut manifests = Vec::new();
 
         for playlist in self
@@ -971,12 +1063,23 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             )
         {
             if let Some(first) = common_start.or_else(|| playlist.trim_start(list_size)) {
-                playlist.trim_before(first);
+                playlist.trim_before(first, !remote);
             }
-            manifests.push(playlist.stage(shared_audio, surround_audio)?);
+            if remote {
+                let text = playlist.render(shared_audio, surround_audio)?;
+                self.writer.publish_resource(&playlist.path, text)?;
+            } else {
+                manifests.push(playlist.stage(shared_audio, surround_audio)?);
+            }
         }
 
-        manifests.extend(self.stage_master()?);
+        if let Some((path, text)) = self.render_master()? {
+            if remote {
+                self.writer.publish_resource(&path, text)?;
+            } else {
+                manifests.push(StagedFile::new(&path, text.as_bytes())?);
+            }
+        }
 
         for manifest in manifests {
             manifest.publish(true)?;
@@ -1014,7 +1117,9 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         {
             playlist.committed();
 
-            playlist.retire();
+            if !remote {
+                playlist.retire();
+            }
         }
 
         Ok(())
@@ -1030,7 +1135,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         Ok(Some(date.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()))
     }
 
-    fn stage_master(&self) -> Result<Option<StagedFile>> {
+    fn render_master(&self) -> Result<Option<(PathBuf, String)>> {
         let Some(path) = &self.master else {
             return Ok(None);
         };
@@ -1091,7 +1196,13 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             if !language.is_empty() {
                 write!(text, ",LANGUAGE=\"{language}\"")?;
             }
-            writeln!(text, ",URI=\"{}.m3u8\"", track.name)?;
+            let name = track
+                .playlist
+                .path
+                .file_name()
+                .context("audio playlist filename missing")?;
+
+            writeln!(text, ",URI=\"{}\"", name.to_string_lossy())?;
         }
 
         let audio_codecs: Vec<_> = (0..self.audio.len())
@@ -1144,10 +1255,16 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                 text.push_str(",SUBTITLES=\"subs\"");
             }
 
-            write!(text, "\n{}.m3u8\n", rendition.name)?;
+            let name = rendition
+                .playlist
+                .path
+                .file_name()
+                .context("video playlist filename missing")?;
+
+            write!(text, "\n{}\n", name.to_string_lossy())?;
         }
 
-        StagedFile::new(path, text.as_bytes()).map(Some)
+        Ok(Some((path.clone(), text)))
     }
 
     pub fn finish(&mut self) -> Result<()> {

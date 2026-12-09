@@ -1,4 +1,5 @@
 mod model;
+mod remote;
 mod segmenter;
 
 #[cfg(test)]

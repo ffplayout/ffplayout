@@ -16,6 +16,20 @@ pub struct MediaPacket<T> {
 }
 
 pub trait SegmentWriter<T> {
+    fn is_remote(&self) -> bool {
+        false
+    }
+
+    /// Fetch an existing media or master playlist. None permits a fresh window.
+    fn read_playlist(&self, _path: &Path) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    /// Publish a complete WebVTT segment or manifest to the remote destination.
+    fn publish_resource(&mut self, _path: &Path, _contents: String) -> Result<()> {
+        anyhow::bail!("remote HLS publication is unavailable")
+    }
+
     fn extension(&self) -> &'static str {
         "ts"
     }
@@ -23,6 +37,9 @@ pub trait SegmentWriter<T> {
     fn first_file_number(&self) -> u64 {
         0
     }
+
+    /// Reserve the number shared by all resources of an upcoming cut.
+    fn reserve_file_number(&mut self, _number: u64) {}
 
     fn initialization(&self, _rendition: usize) -> Option<&str> {
         None

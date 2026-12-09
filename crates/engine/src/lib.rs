@@ -51,6 +51,7 @@ pub use ff_devices::{
 };
 pub use ff_hls::SHARED_AUDIO_NAME as HLS_SHARED_AUDIO_NAME;
 pub use ff_hls::SURROUND_AUDIO_NAME as HLS_SURROUND_AUDIO_NAME;
+pub use ff_hls::http::{HlsHttpAuth, parse_hls_http_directory};
 pub use graphics::clip::{ClipGraphics, ClipGraphicsPreparation};
 pub use graphics::logo_control::LogoControl;
 pub use graphics::manual::{ManualChange, ManualGraphics};

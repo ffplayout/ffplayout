@@ -25,6 +25,7 @@ use crate::{
             HlsSubtitle, HlsVariant, OutputConfig, validate_output_metadata,
             validate_output_protocol_options,
         },
+        ffmpeg::unopened_output,
         ffmpeg_capabilities::validate_muxer_options,
         helper::{is_network_url, open_network_output_with_callback},
         pipeline_queue::PipelineActivity,
@@ -270,6 +271,14 @@ impl EncodedOutput {
                 .muxer_options
                 .get("ffplayout_packager")
                 .is_some_and(|value| value == "native");
+        let remote_hls = matches!(output_format, EncodedFormat::Hls { .. }) && is_network_url(path);
+        if remote_hls {
+            ensure!(native_hls, "HTTP upload requires the native HLS packager");
+            ensure!(
+                path.starts_with("http://") || path.starts_with("https://"),
+                "unsupported native HLS target"
+            );
+        }
         let native_format = if native_hls {
             let (video, audio) =
                 if let Some(rendition) = parameters.as_ref().and_then(|tracks| tracks.first()) {
@@ -359,6 +368,7 @@ impl EncodedOutput {
         };
 
         if matches!(output_format, EncodedFormat::Hls { .. })
+            && !remote_hls
             && let Some(parent) = Path::new(path).parent()
             && !parent.as_os_str().is_empty()
         {
@@ -366,7 +376,7 @@ impl EncodedOutput {
                 .with_context(|| format!("failed to create HLS directory {}", parent.display()))?;
         }
 
-        let hls_session = if matches!(output_format, EncodedFormat::Hls { .. }) {
+        let hls_session = if matches!(output_format, EncodedFormat::Hls { .. }) && !remote_hls {
             let mut resume_playlists =
                 hls_resume_playlist_paths(path, &hls_playlist_path, hls_variants)?;
             if shared_audio {
@@ -446,7 +456,7 @@ impl EncodedOutput {
                     || hls_output_path.clone(),
                     |staged| staged.path(&hls_output_path),
                 );
-                hls::output_context(&path)?
+                unopened_output(&path, c"hls")?
             }
             EncodedFormat::Stream { ref muxer } if is_network_url(path) => {
                 open_network(Some(muxer))?
@@ -693,7 +703,16 @@ impl EncodedOutput {
                 hls_variants,
                 hls_subtitle,
                 (*segment_seconds, *list_size),
-                replacement,
+                if remote_hls {
+                    super::hls_native::Resources::Http(
+                        network_shutdown
+                            .as_ref()
+                            .context("missing HLS HTTP shutdown state")?
+                            .clone(),
+                    )
+                } else {
+                    super::hls_native::Resources::Local(replacement)
+                },
             )?;
 
             MuxOutput::native_hls(octx, packager, threaded_output, hls_health, cfg.channel_id)?

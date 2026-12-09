@@ -192,6 +192,41 @@ pub async fn save_outputs_on(
         .execute(&mut *connection)
         .await?;
     // The update above acquires the SQLite write lock before checking other channels.
+    let mut directories = HashSet::new();
+    for output in config.active_outputs() {
+        if let Some(directory) = output.hls_http_url().map_err(ProcessError::Input)?
+            && !directories.insert(directory)
+        {
+            return Err(ProcessError::Input(
+                "HLS upload directory is already in use".into(),
+            ));
+        }
+    }
+    if !directories.is_empty() {
+        let occupied = sqlx::query_scalar::<_, String>(
+            "SELECT directory FROM (
+                SELECT json_extract(
+                    CASE WHEN json_valid(muxer_options) THEN muxer_options ELSE '{}' END,
+                    '$.hls_http_url'
+                ) AS directory
+                FROM config_output WHERE config_id != $1 AND active = 1 AND name = 'hls'
+             ) WHERE typeof(directory) = 'text'",
+        )
+        .bind(config_id)
+        .fetch_all(&mut *connection)
+        .await?;
+
+        if occupied
+            .iter()
+            .filter_map(|directory| ff_engine::parse_hls_http_directory(directory).ok())
+            .any(|directory| directories.contains(&directory))
+        {
+            return Err(ProcessError::Input(
+                "HLS upload directory is already in use by another channel".into(),
+            ));
+        }
+    }
+
     let names: Vec<_> = config
         .active_outputs()
         .filter_map(|output| output.ndi_source_name())
@@ -225,6 +260,9 @@ pub async fn save_outputs_on(
 
     for output in std::iter::once(&mut config.output).chain(config.outputs.iter_mut()) {
         output.apply_creation_defaults();
+        output
+            .hls_http_auth(channel_id)
+            .map_err(ProcessError::Input)?;
         output.share_encoding = output.encoding_source_id.is_some();
         let record = Output {
             id: output.id,
@@ -564,6 +602,85 @@ mod tests {
         assert_eq!(output.device_backend, "ndi");
         assert_eq!(output.device_identifier, "Studio");
         assert!(output.device_options.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejects_canonical_upload_directory_collisions_across_channels() {
+        use crate::{
+            db::{handles::create_channel_records, models::Channel},
+            utils::config::{Output as ConfigOutput, PlayoutConfig},
+        };
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+
+        db_migrate(&pool).await.unwrap();
+
+        let other_channel = create_channel_records(
+            &pool,
+            Channel {
+                name: "Second channel".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let other_id: i32 = sqlx::query_scalar("SELECT id FROM config WHERE channel_id = ?")
+            .bind(other_channel.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let config = |url: &str, name: &str| PlayoutConfig {
+            output: ConfigOutput {
+                enabled: true,
+                mode: OutputMode::HLS,
+                hls_playlist_name: name.into(),
+                muxer_options: [
+                    ("ffplayout_packager".into(), "native".into()),
+                    ("hls_http_url".into(), url.into()),
+                ]
+                .into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut transaction = pool.begin().await.unwrap();
+
+        save_outputs_on(
+            &mut transaction,
+            1,
+            &mut config("https://origin.example/live/", "first"),
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+
+        let mut transaction = pool.begin().await.unwrap();
+        let result = save_outputs_on(
+            &mut transaction,
+            other_id,
+            &mut config("https://ORIGIN.example:443/live/", "second"),
+        )
+        .await;
+
+        assert!(
+            matches!(result, Err(ProcessError::Input(error)) if error.contains("another channel"))
+        );
+        transaction.rollback().await.unwrap();
+
+        let mut transaction = pool.begin().await.unwrap();
+
+        save_outputs_on(
+            &mut transaction,
+            other_id,
+            &mut config("https://origin.example/other/", "second"),
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
     }
 
     #[tokio::test]

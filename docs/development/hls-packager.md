@@ -6,6 +6,11 @@ Keep encoding and MPEG-TS muxing in FFmpeg. Place HLS orchestration in the
 FFmpeg-independent `ff-hls` workspace crate. It receives owned encoded packet
 references with explicit PTS, DTS, duration, keyframe status and rendition
 identity. A caller-provided segment writer produces the container bytes.
+With the optional `ff-hls/http` feature, the same crate publishes complete
+resources via HTTP PUT and applies request authentication. The engine enables
+the feature, provides the FFmpeg memory muxer and supplies the cancellation
+check for queued and in-flight uploads. Only one uploader per directory can
+hold the destination open in the same process.
 
 The engine adapter preserves the presentation clock using `mpegts_copyts`,
 writes PAT/PMT and marks initial transport continuity counters for each fresh

@@ -2,6 +2,8 @@
 //! Callers supply encoded packets and a container writer. A single packager
 //! owns an output's manifests; the caller must enforce exclusive file ownership.
 mod durability;
+#[cfg(feature = "http")]
+pub mod http;
 mod manifest;
 mod packager;
 pub mod retention;

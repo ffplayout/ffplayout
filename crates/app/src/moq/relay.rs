@@ -6,7 +6,6 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use hang::moq_net;
 use moq_relay::{Config, Relay};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
@@ -30,6 +29,19 @@ pub struct Server {
     task: tokio::task::JoinHandle<()>,
 }
 
+fn relay_config(bind: SocketAddr) -> Result<Config> {
+    let mut config = Config::default();
+
+    config.listen.bind = Some(bind.to_string().parse()?);
+    config.listen.tls.generate = vec!["localhost".into(), "127.0.0.1".into()];
+    config.web.http.listen = Some(bind);
+    config.cache.capacity = Some((32_u64 * 1024 * 1024).into());
+    config.cache.duration = Some(RETENTION.into());
+    config.drain_timeout = Some(Duration::from_millis(500).into());
+
+    Ok(config)
+}
+
 impl Server {
     pub async fn start(
         pool: sqlx::SqlitePool,
@@ -49,14 +61,7 @@ impl Server {
         let public_url = env::var("FFPLAYOUT_MOQ_PUBLIC_URL")
             .ok()
             .or_else(|| crate::ARGS.host.moq.public_url.clone());
-        let mut config = Config::default();
-        config.listen.bind = Some(bind.to_string().parse()?);
-        config.listen.tls.generate = vec!["localhost".into(), "127.0.0.1".into()];
-        config.web.http.listen = Some(bind);
-        config.cache.capacity = Some("32MiB".into());
-        config.cache.duration = Some(RETENTION);
-        config.drain_timeout = Duration::from_millis(500);
-        let mut relay = Relay::load(config).await?;
+        let mut relay = Relay::load(relay_config(bind)?).await?;
         let stopped = CancellationToken::new();
         let tickets = Arc::new(Tickets::default());
         let admissions = relay.admissions().context("MoQ admissions unavailable")?;
@@ -106,5 +111,56 @@ impl Server {
         {
             task.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn relay_serves_the_tls_fingerprint_and_shuts_down() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let mut relay = Relay::load(relay_config(bind).unwrap()).await.unwrap();
+        let _admissions = relay.admissions().unwrap();
+        let ready = relay.ready();
+        let http = relay.web_addrs().http.unwrap();
+        let shutdown = relay.shutdown_trigger().clone();
+
+        assert_ne!(relay.quic_addr().unwrap().port(), 0);
+
+        let task = tokio::spawn(relay.with_signals(false).run());
+        tokio::time::timeout(Duration::from_secs(3), ready.wait())
+            .await
+            .unwrap()
+            .unwrap();
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let response = client
+            .get(format!("http://{http}/certificate.sha256"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let fingerprint = response.text().await.unwrap();
+
+        assert_eq!(fingerprint.trim().len(), 64);
+        assert!(
+            fingerprint
+                .trim()
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+        );
+        shutdown.start();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
     }
 }

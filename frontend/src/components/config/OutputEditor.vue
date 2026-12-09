@@ -4,7 +4,9 @@ import { useI18n } from 'vue-i18n'
 import { useOutputLabels } from '@/composables/useOutputLabels'
 import { useConfig } from '@/stores/config'
 import { encodingOwner, outputVariantNames, updateVideoOption, videoChoiceDisabled } from '@/composables/outputEncoding'
-import { selectHlsPackager } from '@/composables/outputHls'
+import HlsHttpAuthEditor from './HlsHttpAuthEditor.vue'
+import { changeHlsHttpUrl, dedicatedHlsOption, readHlsHttpAuth, selectHlsPackager } from '@/composables/outputHls'
+import type { HlsHttpAuth } from '@/composables/outputHls'
 import { supportsProgramFrameRate } from '@/composables/programFrameRate'
 import type { OutputAudioMode } from '@/types/playout_config'
 const props = defineProps<{ item: PlayoutConfigExt['output'] }>()
@@ -187,6 +189,19 @@ const hlsPackager = computed({
         editedOutput.value.muxer_options = selectHlsPackager(editedOutput.value.muxer_options, value)
     },
 })
+const hlsHttpUrl = computed({
+    get: () => editedOutput.value.muxer_options.hls_http_url ?? '',
+    set(value: string) {
+        editedOutput.value.muxer_options = changeHlsHttpUrl(editedOutput.value.muxer_options, value)
+    },
+})
+const hlsHttpAuth = computed({
+    get: () => readHlsHttpAuth(editedOutput.value.muxer_options.hls_http_auth),
+    set(value: HlsHttpAuth | null) {
+        if (value) setMuxerOption('hls_http_auth', JSON.stringify(value))
+        else removeMuxerOption('hls_http_auth')
+    },
+})
 const hlsSegmentType = computed({
     get: () => editedOutput.value.muxer_options.hls_segment_type ?? '',
     set(value: string) {
@@ -207,6 +222,7 @@ const visibleMuxerOptions = computed(() =>
     Object.entries(editedOutput.value.muxer_options).filter(
         ([key]) =>
             key !== 'ffplayout_packager' &&
+            !dedicatedHlsOption(key) &&
             !(hlsPackager.value === 'native' && (key === 'hls_segment_type' || key === 'hls_shared_audio')),
     ),
 )
@@ -337,7 +353,7 @@ function addMuxerOption() {
     const options = editedOutput.value.muxer_options
     const key = newMuxerOptionName.value.trim()
     const value = newMuxerOptionValue.value.trim()
-    if (!key || !value || key in options) {
+    if (!key || !value || dedicatedHlsOption(key) || key in options) {
         return
     }
     editedOutput.value.muxer_options = { ...options, [key]: value }
@@ -388,7 +404,7 @@ function renameMuxerOption(previousKey: string, event: Event) {
     const input = event.target as HTMLInputElement
     const key = input.value.trim()
     const options = { ...editedOutput.value.muxer_options }
-    if (!key || (key !== previousKey && key in options)) {
+    if (!key || dedicatedHlsOption(key) || (key !== previousKey && key in options)) {
         input.value = previousKey
         return
     }
@@ -511,7 +527,9 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             >
                 <option :value="null">{{ t('config.outputProgramMedia') }}</option>
                 <option
-                    v-for="listener in configStore.playout.ingest.listeners.filter((item) => item.id > 0 && (item.backend === 'rtmp' || item.backend === 'srt'))"
+                    v-for="listener in configStore.playout.ingest.listeners.filter(
+                        (item) => item.id > 0 && (item.backend === 'rtmp' || item.backend === 'srt'),
+                    )"
                     :key="listener.id"
                     :value="listener.id"
                 >
@@ -723,117 +741,6 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                         </option>
                     </select>
                 </label>
-                <fieldset v-for="layout in supportsAudioMode ? trackLayouts : []" :key="layout" class="fieldset">
-                    <legend class="fieldset-legend">{{ layout === 'stereo' ? 'Stereo' : '5.1' }}</legend>
-                    <label v-if="output === 'hls'" class="fieldset">
-                        <span class="fieldset-label">{{ t('config.audioTrackTitle') }}</span>
-                        <input
-                            :value="track(layout).title"
-                            class="input input-sm w-full"
-                            maxlength="128"
-                            @change="updateTrack(layout, { title: eventValue($event) })"
-                        />
-                    </label>
-                    <label class="fieldset">
-                        <span class="fieldset-label">{{ t('config.audioTrackLanguage') }}</span>
-                        <input
-                            :value="track(layout).language"
-                            class="input input-sm w-full"
-                            :placeholder="output === 'hls' ? 'de-DE' : 'deu'"
-                            @change="updateTrack(layout, { language: eventValue($event) })"
-                        />
-                    </label>
-                    <label class="fieldset">
-                        <span class="fieldset-label">{{ t('config.audioCodec') }}</span>
-                        <select
-                            :value="track(layout).codec ?? ''"
-                            class="select select-sm w-full"
-                            @change="updateTrack(layout, { codec: eventValue($event) || null, encoder_options: null })"
-                        >
-                            <option value="">{{ editedOutput.audio_codec }}</option>
-                            <option v-for="codec in codecOptions.audio" :key="codec.name" :value="codec.name">
-                                {{ codecLabel(codec) }}
-                            </option>
-                        </select>
-                    </label>
-                    <label class="fieldset">
-                        <span class="fieldset-label">{{ t('config.audioBitrate') }}</span>
-                        <input
-                            :value="track(layout).bitrate === null ? '' : track(layout).bitrate! / 1000"
-                            type="number"
-                            min="1"
-                            :placeholder="String(editedOutput.audio_bitrate)"
-                            class="input input-sm w-full"
-                            @change="updateTrack(layout, { bitrate: Number(eventValue($event)) * 1000 || null })"
-                        />
-                    </label>
-                    <details>
-                        <summary>{{ t('config.audioChannelMap') }}</summary>
-                        <p class="fieldset-label my-2 whitespace-normal">{{ t('config.audioChannelMapHelp') }}</p>
-                        <div class="grid grid-cols-2 gap-2">
-                            <label
-                                v-for="speaker in layout === 'stereo' ? stereoSpeakers : surroundSpeakers"
-                                :key="speaker"
-                                class="flex items-center gap-2"
-                            >
-                                <span class="w-8 shrink-0">{{ speaker }}</span>
-                                <select
-                                    :value="track(layout).channel_map?.[speaker] ?? ''"
-                                    class="select select-sm min-w-0"
-                                    @change="routeSpeaker(layout, speaker, eventValue($event))"
-                                >
-                                    <option value="">{{ t('config.audioChannelUnmapped') }}</option>
-                                    <option v-for="source in programSpeakers" :key="source" :value="source">
-                                        {{ source }}
-                                    </option>
-                                </select>
-                            </label>
-                        </div>
-                        <button
-                            v-if="Object.keys(track(layout).channel_map ?? {}).length"
-                            type="button"
-                            class="btn btn-ghost btn-sm mt-2"
-                            @click="updateTrack(layout, { channel_map: {} })"
-                        >
-                            {{ t('config.audioChannelMapReset') }}
-                        </button>
-                    </details>
-                    <details>
-                        <summary>{{ t('config.audioEncoderOptions') }}</summary>
-                        <div
-                            v-for="(value, name) in track(layout).encoder_options"
-                            :key="name"
-                            class="flex items-center gap-2"
-                        >
-                            <code>{{ name }}={{ value }}</code>
-                            <button
-                                type="button"
-                                class="btn btn-ghost btn-xs"
-                                :aria-label="String(name)"
-                                @click="removeTrackOption(layout, String(name))"
-                            >
-                                <i class="bi bi-x-lg" aria-hidden="true" />
-                            </button>
-                        </div>
-                        <div class="mt-2 flex gap-1">
-                            <input
-                                v-model="trackOptionDraft[layout].name"
-                                class="input input-sm min-w-0"
-                                :aria-label="t('config.audioOptionName')"
-                                :placeholder="t('config.audioOptionName')"
-                            />
-                            <input
-                                v-model="trackOptionDraft[layout].value"
-                                class="input input-sm min-w-0"
-                                :aria-label="t('config.audioOptionValue')"
-                                :placeholder="t('config.audioOptionValue')"
-                            />
-                            <button type="button" class="btn btn-sm" aria-label="+" @click="addTrackOption(layout)">
-                                +
-                            </button>
-                        </div>
-                    </details>
-                </fieldset>
                 <template v-for="setting in videoSettings" :key="setting.key">
                     <label v-if="settingIsVisible(setting)" class="fieldset">
                         <span class="fieldset-legend">{{ encoderSettingLabel(setting) }}</span>
@@ -873,6 +780,153 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                         class="input input-sm w-full"
                     />
                 </label>
+            </div>
+            <div v-if="supportsAudioMode" class="mt-2 grid gap-2">
+                <details
+                    v-for="layout in trackLayouts"
+                    :key="layout"
+                    class="collapse collapse-plus bg-base-100/40 border-2 border-base-100"
+                >
+                    <summary class="collapse-title font-semibold">
+                        {{ layout === 'stereo' ? 'Stereo' : '5.1' }}
+                    </summary>
+                    <div class="collapse-content">
+                        <div class="grid gap-x-3 sm:grid-cols-2">
+                            <label v-if="output === 'hls'" class="fieldset">
+                                <span class="fieldset-label">{{ t('config.audioTrackTitle') }}</span>
+                                <input
+                                    :value="track(layout).title"
+                                    class="input input-sm w-full"
+                                    maxlength="128"
+                                    @change="updateTrack(layout, { title: eventValue($event) })"
+                                />
+                            </label>
+                            <label class="fieldset">
+                                <span class="fieldset-label">{{ t('config.audioTrackLanguage') }}</span>
+                                <input
+                                    :value="track(layout).language"
+                                    class="input input-sm w-full"
+                                    :placeholder="output === 'hls' ? 'de-DE' : 'deu'"
+                                    @change="updateTrack(layout, { language: eventValue($event) })"
+                                />
+                            </label>
+                            <label class="fieldset">
+                                <span class="fieldset-label">{{ t('config.audioCodec') }}</span>
+                                <select
+                                    :value="track(layout).codec ?? ''"
+                                    class="select select-sm w-full"
+                                    @change="
+                                        updateTrack(layout, {
+                                            codec: eventValue($event) || null,
+                                            encoder_options: null,
+                                        })
+                                    "
+                                >
+                                    <option value="">{{ editedOutput.audio_codec }}</option>
+                                    <option v-for="codec in codecOptions.audio" :key="codec.name" :value="codec.name">
+                                        {{ codecLabel(codec) }}
+                                    </option>
+                                </select>
+                            </label>
+                            <label class="fieldset">
+                                <span class="fieldset-label">{{ t('config.audioBitrate') }}</span>
+                                <input
+                                    :value="track(layout).bitrate === null ? '' : track(layout).bitrate! / 1000"
+                                    type="number"
+                                    min="1"
+                                    :placeholder="String(editedOutput.audio_bitrate)"
+                                    class="input input-sm w-full"
+                                    @change="
+                                        updateTrack(layout, { bitrate: Number(eventValue($event)) * 1000 || null })
+                                    "
+                                />
+                            </label>
+                        </div>
+                        <div class="mt-2 grid gap-2">
+                            <details class="collapse collapse-arrow border border-base-100">
+                                <summary class="collapse-title py-2 text-sm font-medium">
+                                    {{ t('config.audioChannelMap') }}
+                                </summary>
+                                <div class="collapse-content">
+                                    <p class="fieldset-label mb-2 whitespace-normal">
+                                        {{ t('config.audioChannelMapHelp') }}
+                                    </p>
+                                    <div class="grid gap-2 sm:grid-cols-2">
+                                        <label
+                                            v-for="speaker in layout === 'stereo' ? stereoSpeakers : surroundSpeakers"
+                                            :key="speaker"
+                                            class="flex items-center gap-2"
+                                        >
+                                            <span class="w-8 shrink-0">{{ speaker }}</span>
+                                            <select
+                                                :value="track(layout).channel_map?.[speaker] ?? ''"
+                                                class="select select-sm min-w-0 flex-1"
+                                                @change="routeSpeaker(layout, speaker, eventValue($event))"
+                                            >
+                                                <option value="">{{ t('config.audioChannelUnmapped') }}</option>
+                                                <option v-for="source in programSpeakers" :key="source" :value="source">
+                                                    {{ source }}
+                                                </option>
+                                            </select>
+                                        </label>
+                                    </div>
+                                    <button
+                                        v-if="Object.keys(track(layout).channel_map ?? {}).length"
+                                        type="button"
+                                        class="btn btn-ghost btn-sm mt-2"
+                                        @click="updateTrack(layout, { channel_map: {} })"
+                                    >
+                                        {{ t('config.audioChannelMapReset') }}
+                                    </button>
+                                </div>
+                            </details>
+                            <details class="collapse collapse-arrow border border-base-100">
+                                <summary class="collapse-title py-2 text-sm font-medium">
+                                    {{ t('config.audioEncoderOptions') }}
+                                </summary>
+                                <div class="collapse-content">
+                                    <div
+                                        v-for="(value, name) in track(layout).encoder_options"
+                                        :key="name"
+                                        class="flex items-center gap-2"
+                                    >
+                                        <code class="min-w-0 wrap-anywhere">{{ name }}={{ value }}</code>
+                                        <button
+                                            type="button"
+                                            class="btn btn-ghost btn-xs"
+                                            :aria-label="String(name)"
+                                            @click="removeTrackOption(layout, String(name))"
+                                        >
+                                            <i class="bi bi-x-lg" aria-hidden="true" />
+                                        </button>
+                                    </div>
+                                    <div class="mt-2 flex gap-1">
+                                        <input
+                                            v-model="trackOptionDraft[layout].name"
+                                            class="input input-sm min-w-0 flex-1"
+                                            :aria-label="t('config.audioOptionName')"
+                                            :placeholder="t('config.audioOptionName')"
+                                        />
+                                        <input
+                                            v-model="trackOptionDraft[layout].value"
+                                            class="input input-sm min-w-0 flex-1"
+                                            :aria-label="t('config.audioOptionValue')"
+                                            :placeholder="t('config.audioOptionValue')"
+                                        />
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm"
+                                            aria-label="+"
+                                            @click="addTrackOption(layout)"
+                                        >
+                                            +
+                                        </button>
+                                    </div>
+                                </div>
+                            </details>
+                        </div>
+                    </div>
+                </details>
             </div>
         </fieldset>
 
@@ -992,6 +1046,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                             :disabled="
                                 !newMuxerOptionName.trim() ||
                                 !newMuxerOptionValue.trim() ||
+                                dedicatedHlsOption(newMuxerOptionName.trim()) ||
                                 newMuxerOptionName.trim() in editedOutput.muxer_options
                             "
                             @click="addMuxerOption"
@@ -1114,7 +1169,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             <label class="fieldset">
                 <span class="fieldset-legend">{{ t('config.hlsPackager') }}</span>
                 <select v-model="hlsPackager" class="select select-sm w-full">
-                    <option value="ffmpeg">FFmpeg</option>
+                    <option value="ffmpeg">{{ t('config.hlsPackagerLegacy') }}</option>
                     <option value="native">{{ t('config.hlsPackagerNative') }}</option>
                 </select>
                 <span v-if="hlsPackager === 'native'" class="fieldset-label">{{ t('config.hlsPackagerHelp') }}</span>
@@ -1137,6 +1192,29 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                 </span>
                 <span class="fieldset-label">{{ t('config.hlsSharedAudioHelp') }}</span>
             </label>
+            <details
+                v-if="hlsPackager === 'native'"
+                class="collapse collapse-plus bg-base-100/40 border-2 border-base-100"
+            >
+                <summary class="collapse-title font-semibold">{{ t('config.hlsHttpUpload') }}</summary>
+                <div class="collapse-content">
+                    <label class="fieldset">
+                        <span class="fieldset-legend">{{ t('config.hlsHttpUrl') }}</span>
+                        <input
+                            v-model.lazy.trim="hlsHttpUrl"
+                            type="url"
+                            class="input input-sm w-full"
+                            placeholder="https://origin.example/live/"
+                        />
+                        <span class="fieldset-label">{{ t('config.hlsHttpUrlHelp') }}</span>
+                    </label>
+                    <HlsHttpAuthEditor
+                        :key="hlsHttpUrl"
+                        v-model="hlsHttpAuth"
+                        :channel-id="configStore.channels[configStore.i]?.id"
+                    />
+                </div>
+            </details>
             <div class="grid gap-3 sm:grid-cols-3">
                 <label class="fieldset">
                     <span class="fieldset-legend">{{ t('config.hlsPlaylistName') }}</span>

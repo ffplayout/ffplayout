@@ -1,3 +1,4 @@
+import { Duration, Instant, now } from '@moq/clock'
 import type { Broadcast } from '@moq/net'
 import type { Effect, Getter } from '@moq/signals'
 
@@ -70,9 +71,12 @@ function subscribeMeter(player: MoqMeterClient, name: string, update: (value: un
         update(null)
         if (!broadcast) return
 
-        const track = broadcast.track(name).subscribe({ priority: 10 })
+        const track = broadcast
+            .track(name)
+            .subscribe({ ranges: [{ start: { live: { min: Duration.ZERO } }, priority: 10 }] })
+        const decoder = new TextDecoder()
         let closed = false
-        let lastReceived = 0
+        let lastReceived: Instant | undefined
         let closeGroup: (() => void) | undefined
         effect.cleanup(() => {
             closed = true
@@ -82,8 +86,8 @@ function subscribeMeter(player: MoqMeterClient, name: string, update: (value: un
         })
         // Clear a stalled meter rather than displaying the last peak indefinitely.
         effect.interval(() => {
-            if (performance.now() - lastReceived > 1000) update(null)
-        }, 250)
+            if (lastReceived && now().since(lastReceived).gt(Duration.millis(1000))) update(null)
+        }, Duration.millis(250))
         effect.spawn(async () => {
             try {
                 while (!closed) {
@@ -91,9 +95,10 @@ function subscribeMeter(player: MoqMeterClient, name: string, update: (value: un
                     if (!group) break
                     closeGroup = () => group.close()
                     try {
-                        const value: unknown = await group.readJson()
+                        const frame = await group.readFrame()
+                        const value: unknown = frame ? JSON.parse(decoder.decode(frame.payload)) : null
                         if (closed) return
-                        lastReceived = performance.now()
+                        lastReceived = now()
                         update(value)
                     } catch {
                         // A late group can expire while being read; the next is independent.

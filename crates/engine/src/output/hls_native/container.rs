@@ -1,11 +1,32 @@
-use std::{path::Path, time::SystemTime};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+    time::SystemTime,
+};
 
 use anyhow::{Context, Result, ensure};
-use ff_hls::{MediaPacket, SegmentWriter};
+use ff_hls::{MediaPacket, SegmentWriter, http::HttpTarget};
 use ffmpeg_next::{Dictionary, Packet, Rational, Rescale, codec, ffi, format, rescale};
 
-use super::{super::hls::HlsReplacement, fmp4};
+use crate::output::hls::HlsReplacement;
 use crate::{AudioTrackSettings, utils::ffmpeg::reference_packet};
+
+use super::{fmp4, memory::MemoryOutput};
+
+static LAST_REMOTE_FILE: AtomicU64 = AtomicU64::new(0);
+
+fn reserve_remote_generation(last_file: &AtomicU64, now: u64) -> u64 {
+    // Leave room for the previous window's initial discontinuity after it
+    // slides past the first segment.
+    let next = |last: u64| now.max(last + 2);
+    let previous = last_file
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+            Some(next(last))
+        })
+        .expect("generation is always updated");
+
+    next(previous)
+}
 
 pub(super) struct Track {
     pub parameters: codec::Parameters,
@@ -21,6 +42,8 @@ pub(super) struct ContainerWriter {
     audio_settings: [AudioTrackSettings; 2],
     surround_codec: Option<String>,
     replacement: Option<HlsReplacement>,
+    http: Option<HttpTarget>,
+    remote_generation: Option<u64>,
 }
 
 impl ContainerWriter {
@@ -31,6 +54,7 @@ impl ContainerWriter {
         surround: Option<Track>,
         audio_settings: [AudioTrackSettings; 2],
         replacement: Option<HlsReplacement>,
+        http: Option<HttpTarget>,
     ) -> Self {
         let fragments = fragmented.then(|| {
             (0..tracks.len() + usize::from(shared_audio) + usize::from(surround.is_some()))
@@ -41,6 +65,12 @@ impl ContainerWriter {
             .as_ref()
             .and_then(|track| super::codecs::aac_codec(&track.parameters));
 
+        let remote_generation = http.as_ref().map(|_| {
+            let now = u64::try_from(jiff::Timestamp::now().as_microsecond()).unwrap_or_default();
+
+            reserve_remote_generation(&LAST_REMOTE_FILE, now)
+        });
+
         Self {
             tracks,
             fragments,
@@ -50,18 +80,62 @@ impl ContainerWriter {
             audio_settings,
             surround_codec,
             replacement,
+            http,
+            remote_generation,
         }
     }
 }
 
 impl SegmentWriter<Packet> for ContainerWriter {
+    fn is_remote(&self) -> bool {
+        self.http.is_some()
+    }
+
+    fn read_playlist(&self, path: &Path) -> Result<Option<String>> {
+        let http = self
+            .http
+            .as_ref()
+            .context("missing native HLS HTTP destination")?;
+
+        let Some(contents) = http.get(path, 4 * 1024 * 1024)? else {
+            return Ok(None);
+        };
+
+        match String::from_utf8(contents) {
+            Ok(playlist) => Ok(Some(playlist)),
+            Err(_) => {
+                log::warn!(
+                    "Ignoring HLS resume playlist {}: invalid UTF-8",
+                    path.display()
+                );
+
+                Ok(None)
+            }
+        }
+    }
+
+    fn publish_resource(&mut self, path: &Path, contents: String) -> Result<()> {
+        self.http
+            .as_ref()
+            .context("missing native HLS HTTP destination")?
+            .put(path, contents.into())
+    }
+
     fn first_file_number(&self) -> u64 {
         // A fresh fMP4 playlist can replace an earlier codec or configuration
         // at the same URL. Keep its init and fragments distinct in caches.
-        if self.fragments.is_some() {
-            u64::try_from(jiff::Timestamp::now().as_microsecond()).unwrap_or(0)
-        } else {
-            0
+        self.remote_generation.unwrap_or_else(|| {
+            if self.fragments.is_some() {
+                u64::try_from(jiff::Timestamp::now().as_microsecond()).unwrap_or(0)
+            } else {
+                0
+            }
+        })
+    }
+
+    fn reserve_file_number(&mut self, number: u64) {
+        if self.is_remote() {
+            LAST_REMOTE_FILE.fetch_max(number, Ordering::Relaxed);
         }
     }
 
@@ -78,10 +152,18 @@ impl SegmentWriter<Packet> for ContainerWriter {
     }
 
     fn initialization_matches(&self, rendition: usize, previous: &Path) -> Result<bool> {
-        self.fragments
+        let initialization = &self
+            .fragments
             .as_ref()
-            .context("missing native HLS initialization")?[rendition]
-            .matches(previous)
+            .context("missing native HLS initialization")?[rendition];
+
+        if let Some(http) = &self.http {
+            return Ok(http
+                .get(previous, 1024 * 1024)?
+                .is_some_and(|bytes| initialization.matches_bytes(&bytes)));
+        }
+
+        initialization.matches(previous)
     }
 
     fn codecs(&self, rendition: usize) -> Option<&str> {
@@ -165,16 +247,25 @@ impl SegmentWriter<Packet> for ContainerWriter {
         } else {
             &self.tracks[rendition][..]
         };
-        ensure!(
-            !path.exists(),
-            "refusing to overwrite HLS segment {}",
-            path.display()
-        );
+        let mut segment = if self.is_remote() {
+            SegmentOutput::Memory(MemoryOutput::new(if fragmented {
+                c"mp4"
+            } else {
+                c"mpegts"
+            })?)
+        } else {
+            ensure!(
+                !path.exists(),
+                "refusing to overwrite HLS segment {}",
+                path.display()
+            );
+            let temp = fmp4::temporary_media(path)?;
+            let output = format::output_as(temp.path(), if fragmented { "mp4" } else { "mpegts" })?;
 
-        let temp = fmp4::temporary_media(path)?;
+            SegmentOutput::File(output, temp)
+        };
         {
-            let mut output =
-                format::output_as(temp.path(), if fragmented { "mp4" } else { "mpegts" })?;
+            let output = segment.context();
 
             // Preserve the shared presentation clock exactly, including the 33-bit
             // wrap in PES headers. WebVTT maps to this same clock, without muxdelay.
@@ -252,31 +343,88 @@ impl SegmentWriter<Packet> for ContainerWriter {
                     packet.set_pts(packet.pts().map(|pts| pts.saturating_add(offset)));
                     packet.set_dts(packet.dts().map(|dts| dts.saturating_add(offset)));
                 }
-                packet.write_interleaved(&mut output)?;
+                packet.write_interleaved(output)?;
             }
 
             output.write_trailer()?;
-            // SAFETY: the writer exclusively owns this live context. Closing via
-            // the pointer also clears it, so Output's destructor cannot close twice.
-            let closed = unsafe { ffi::avio_closep(&mut (*output.as_mut_ptr()).pb) };
+        }
 
-            if closed < 0 {
-                return Err(ffmpeg_next::Error::from(closed)).context("closing native HLS segment");
-            }
+        let audio = if audio_only {
+            Some(&tracks[0].parameters)
+        } else {
+            tracks.get(1).map(|track| &track.parameters)
+        };
 
-            drop(output);
-            if let Some(initializations) = &mut self.fragments {
-                let audio = if audio_only {
-                    Some(&tracks[0].parameters)
+        match segment {
+            SegmentOutput::Memory(memory) => {
+                let data = memory.finish()?;
+                let http = self
+                    .http
+                    .as_ref()
+                    .context("missing native HLS HTTP destination")?;
+
+                if let Some(initializations) = &mut self.fragments {
+                    initializations[rendition].publish_bytes(
+                        data,
+                        path,
+                        !audio_only,
+                        audio,
+                        http,
+                    )?;
                 } else {
-                    tracks.get(1).map(|track| &track.parameters)
-                };
-                initializations[rendition].publish(temp.path(), path, !audio_only, audio)?;
-            } else {
-                fmp4::publish_media(temp, path)?;
+                    http.put(path, data)?;
+                }
+            }
+            SegmentOutput::File(mut output, temp) => {
+                // SAFETY: this writer owns the context. avio_closep clears pb.
+                let closed = unsafe { ffi::avio_closep(&mut (*output.as_mut_ptr()).pb) };
+
+                if closed < 0 {
+                    return Err(ffmpeg_next::Error::from(closed))
+                        .context("closing native HLS segment");
+                }
+
+                drop(output);
+                if let Some(initializations) = &mut self.fragments {
+                    initializations[rendition].publish(temp.path(), path, !audio_only, audio)?;
+                } else {
+                    fmp4::publish_media(temp, path)?;
+                }
             }
         }
 
         Ok(())
+    }
+}
+
+enum SegmentOutput {
+    File(format::context::Output, tempfile::NamedTempFile),
+    Memory(MemoryOutput),
+}
+
+impl SegmentOutput {
+    fn context(&mut self) -> &mut format::context::Output {
+        match self {
+            Self::File(output, _) => output,
+            Self::Memory(output) => &mut output.output,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_generation_clears_the_last_reserved_cut_after_a_clock_rollback() {
+        let last_file = AtomicU64::default();
+        let start = reserve_remote_generation(&last_file, 1_000);
+
+        assert_eq!(start, 1_000);
+        last_file.fetch_max(start + 40, Ordering::Relaxed);
+
+        assert_eq!(reserve_remote_generation(&last_file, 900), 1_042);
+        assert_eq!(reserve_remote_generation(&last_file, 901), 1_044);
+        assert_eq!(reserve_remote_generation(&last_file, 2_000), 2_000);
     }
 }

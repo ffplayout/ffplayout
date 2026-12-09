@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use ff_hls::http::HttpTarget;
 use ffmpeg_next::codec;
 
 use super::codecs;
@@ -25,6 +26,10 @@ impl Initialization {
         self.codecs.as_deref()
     }
 
+    pub fn matches_bytes(&self, previous: &[u8]) -> bool {
+        self.bytes == previous
+    }
+
     pub fn matches(&self, previous: &Path) -> Result<bool> {
         // Compare the complete init section, including sample descriptions,
         // track clocks, video dimensions and both codec configuration records.
@@ -32,7 +37,7 @@ impl Initialization {
         File::open(previous)?
             .take(self.bytes.len() as u64 + 1)
             .read_to_end(&mut previous_bytes)?;
-        Ok(self.bytes == previous_bytes)
+        Ok(self.matches_bytes(&previous_bytes))
     }
 
     pub fn publish(
@@ -44,56 +49,18 @@ impl Initialization {
     ) -> Result<()> {
         let mut input = File::open(source)?;
         let end = input.metadata()?.len();
-        let (ftyp, first_end) = read_box(&mut input, end)?;
-        input.seek(SeekFrom::Start(first_end))?;
-        let (moov, init_end) = read_box(&mut input, end)?;
-        input.seek(SeekFrom::Start(init_end))?;
-        let (moof, _) = read_box(&mut input, end)?;
-        ensure!(
-            ftyp == *b"ftyp" && moov == *b"moov" && moof == *b"moof",
-            "unexpected native fMP4 box layout"
-        );
-        ensure!(
-            init_end <= 1024 * 1024,
-            "native fMP4 initialization is too large"
-        );
+        let init_end = initialization_end(&mut input, end)?;
 
         input.seek(SeekFrom::Start(0))?;
         let mut initialization = vec![0; init_end as usize];
         input.read_exact(&mut initialization)?;
 
-        if self.uri.is_none() {
-            let mut identifiers = Vec::new();
-            if has_video {
-                identifiers.push(
-                    video_codec(&initialization)
-                        .context("invalid native fMP4 video configuration")?,
-                );
-            }
-            if let Some(audio) = audio {
-                identifiers.push(
-                    codecs::aac_codec(audio).context("invalid native fMP4 AAC configuration")?,
-                );
-            }
-            let init = fragment.with_extension("init.mp4");
-            let uri = init
-                .file_name()
-                .and_then(|name| name.to_str())
-                .context("invalid fMP4 init filename")?;
-
-            publish_file(&init, |file| {
+        self.publish_initialization(fragment, &initialization, has_video, audio, |path| {
+            publish_file(path, |file| {
                 file.write_all(&initialization)?;
                 Ok(())
-            })?;
-            self.codecs = Some(identifiers.join(","));
-            self.uri = Some(uri.to_owned());
-            self.bytes = initialization;
-        } else {
-            ensure!(
-                initialization == self.bytes,
-                "native fMP4 initialization changed; restart the output with new codec parameters"
-            );
-        }
+            })
+        })?;
 
         publish_file(fragment, |file| {
             ensure!(
@@ -102,6 +69,62 @@ impl Initialization {
             );
             Ok(())
         })
+    }
+    pub fn publish_bytes(
+        &mut self,
+        data: bytes::Bytes,
+        fragment: &Path,
+        has_video: bool,
+        audio: Option<&codec::Parameters>,
+        http: &HttpTarget,
+    ) -> Result<()> {
+        let init_end =
+            initialization_end(&mut io::Cursor::new(data.as_ref()), data.len() as u64)? as usize;
+
+        self.publish_initialization(fragment, &data[..init_end], has_video, audio, |path| {
+            http.put(path, data.slice(..init_end))
+        })?;
+        http.put(fragment, data.slice(init_end..))
+    }
+
+    fn publish_initialization(
+        &mut self,
+        fragment: &Path,
+        initialization: &[u8],
+        has_video: bool,
+        audio: Option<&codec::Parameters>,
+        publish: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
+        if self.uri.is_some() {
+            ensure!(
+                initialization == self.bytes,
+                "native fMP4 initialization changed; restart the output with new codec parameters"
+            );
+            return Ok(());
+        }
+
+        let mut identifiers = Vec::new();
+        if has_video {
+            identifiers.push(
+                video_codec(initialization).context("invalid native fMP4 video configuration")?,
+            );
+        }
+        if let Some(audio) = audio {
+            identifiers
+                .push(codecs::aac_codec(audio).context("invalid native fMP4 AAC configuration")?);
+        }
+        let init = fragment.with_extension("init.mp4");
+        let uri = init
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("invalid fMP4 init filename")?;
+
+        publish(&init)?;
+        self.codecs = Some(identifiers.join(","));
+        self.uri = Some(uri.to_owned());
+        self.bytes = initialization.to_vec();
+
+        Ok(())
     }
 }
 
@@ -141,6 +164,24 @@ fn publish_file(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Res
     write(file.as_file_mut())?;
 
     publish_media(file, path)
+}
+
+fn initialization_end(input: &mut (impl Read + Seek), end: u64) -> Result<u64> {
+    let (ftyp, first_end) = read_box(input, end)?;
+    input.seek(SeekFrom::Start(first_end))?;
+    let (moov, init_end) = read_box(input, end)?;
+    input.seek(SeekFrom::Start(init_end))?;
+    let (moof, _) = read_box(input, end)?;
+    ensure!(
+        ftyp == *b"ftyp" && moov == *b"moov" && moof == *b"moof",
+        "unexpected native fMP4 box layout"
+    );
+    ensure!(
+        init_end <= 1024 * 1024,
+        "native fMP4 initialization is too large"
+    );
+
+    Ok(init_end)
 }
 
 fn read_box(input: &mut (impl Read + Seek), end: u64) -> Result<([u8; 4], u64)> {

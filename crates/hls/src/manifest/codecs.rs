@@ -6,6 +6,11 @@ pub(crate) fn load_codecs(path: &Path) -> HashMap<String, String> {
     let Ok(text) = fs::read_to_string(path) else {
         return HashMap::new();
     };
+
+    parse_codecs(&text)
+}
+
+pub(crate) fn parse_codecs(text: &str) -> HashMap<String, String> {
     let mut declarations = HashMap::new();
     let mut lines = text.lines();
 

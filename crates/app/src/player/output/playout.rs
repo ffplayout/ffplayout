@@ -1,6 +1,6 @@
 use std::{
     fmt,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{PoisonError, atomic::Ordering},
     time::Duration,
 };
@@ -473,7 +473,7 @@ async fn play_loop(
 
 async fn open_playout(
     config: &PlayoutConfig,
-    output_config: OutputConfig,
+    mut output_config: OutputConfig,
 ) -> Result<AsyncPlayout, ServiceError> {
     let fallback_duration = config.storage.filler_path.metadata().map_or(10.0, |_| 10.0);
 
@@ -497,7 +497,7 @@ async fn open_playout(
             };
 
             AsyncPlayout::open_hls(
-                hls_playlist_path(config)?.to_string_lossy().to_string(),
+                hls_playlist_target(config, &mut output_config)?,
                 output_config,
                 fallback_duration,
                 hls_muxer_streams,
@@ -630,7 +630,7 @@ pub(super) fn engine_output_config(
                 u64::from(output.audio_bitrate) * 1_000,
             )
             .with_protocol_options(output.protocol_options.clone())
-            .with_muxer_options(output.muxer_options.clone())
+            .with_muxer_options(output.engine_muxer_options())
             .with_metadata_options(output.metadata_options.clone())
             .with_recording(recording),
     )
@@ -819,8 +819,24 @@ pub(super) fn output_url(config: &PlayoutConfig) -> Result<String, ServiceError>
     }
 }
 
-pub(super) fn hls_playlist_path(config: &PlayoutConfig) -> Result<PathBuf, ServiceError> {
+pub(super) fn hls_playlist_target(
+    config: &PlayoutConfig,
+    engine: &mut OutputConfig,
+) -> Result<String, ServiceError> {
     let playlist_name = config.output.hls_playlist_name.trim();
+    if let Some(target) = config
+        .output
+        .hls_http_url()
+        .map_err(ServiceError::Conflict)?
+    {
+        engine.hls_http_auth = config.output.hls_http_auth(config.general.channel_id);
+
+        return target
+            .join(&format!("{playlist_name}.m3u8"))
+            .map(|url| url.to_string())
+            .map_err(|_| ServiceError::Conflict("Invalid HLS HTTP target".into()));
+    }
+
     let relative_path = format!("live/{playlist_name}.m3u8");
     let (path, _, _) = norm_abs_path(&config.channel.public, &relative_path)?;
     let parent = path.parent().ok_or_else(|| {
@@ -830,7 +846,7 @@ pub(super) fn hls_playlist_path(config: &PlayoutConfig) -> Result<PathBuf, Servi
         std::fs::create_dir_all(parent)?;
     }
 
-    Ok(path)
+    Ok(path.to_string_lossy().into_owned())
 }
 
 fn playout_duration(node: &Media) -> Option<f64> {

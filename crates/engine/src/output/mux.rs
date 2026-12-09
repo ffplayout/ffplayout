@@ -53,7 +53,7 @@ impl NetworkShutdown {
         }
     }
 
-    fn interrupted(&self) -> bool {
+    pub(super) fn interrupted(&self) -> bool {
         self.abort.load(Ordering::Acquire)
             || (!self.opened.load(Ordering::Acquire)
                 && self.cancel_open.as_ref().is_some_and(|cancel| cancel()))
@@ -76,6 +76,13 @@ enum PacketWriter {
 }
 
 impl PacketWriter {
+    fn has_delivered(&self) -> bool {
+        match self {
+            Self::Hls(output) => output.has_delivered(),
+            _ => true,
+        }
+    }
+
     fn write(&mut self, packet: Packet) -> Result<()> {
         match self {
             Self::Hls(output) => output.write(&packet),
@@ -384,13 +391,14 @@ impl MuxOutput {
         let Some(shared) = &self.shared else {
             if let Some(packager) = &mut self.native_hls {
                 packager.write(packet)?;
+                self.direct_delivered = packager.has_delivered();
             } else {
                 packet.write_interleaved(self.direct.as_mut().context("mux context missing")?)?;
                 if let Some(staged) = &mut self.staged_hls {
                     staged.publish(false)?;
                 }
+                self.direct_delivered = true;
             }
-            self.direct_delivered = true;
             if let Some(health) = &self.health {
                 health.mark_muxed();
             }
@@ -624,7 +632,7 @@ fn run(
             .emitted
             .push((stream_index, pending.timestamp_us, Instant::now()));
         let mut queue = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        if !queue.delivered {
+        if !queue.delivered && output.has_delivered() {
             queue.delivered = true;
             if let Some(activity) = shared.activity.get() {
                 activity.notify();
@@ -706,7 +714,7 @@ mod tests {
 
     use bytes::Bytes;
 
-    use crate::{EncodedFrame, output::hls};
+    use crate::{EncodedFrame, utils::ffmpeg::unopened_output};
 
     use super::*;
 
@@ -917,8 +925,8 @@ mod tests {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests_assets/storage/media_filler/filler_0.mp4");
         let mut input = format::input(&fixture).unwrap();
-        let mut output =
-            hls::output_context(directory.join("index.m3u8").to_str().unwrap()).unwrap();
+        let playlist = directory.join("index.m3u8");
+        let mut output = unopened_output(playlist.to_str().unwrap(), c"hls").unwrap();
         for source in input.streams() {
             let mut stream = output.add_stream(codec::Id::None).unwrap();
             stream.set_parameters(source.parameters());

@@ -66,7 +66,7 @@ async function verify() {
                         required
                     />
 
-                    <label class="otp otp-joined mx-auto mt-5 flex" :title="$t('verification.codePlaceholder')">
+                    <label class="otp mx-auto mt-5 flex" :title="$t('verification.codePlaceholder')">
                         <span v-for="n in 6" :key="n"></span>
                         <input
                             v-model="verificationCode"

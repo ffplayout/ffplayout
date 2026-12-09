@@ -3,8 +3,7 @@ import type MoqWatch from '@moq/watch/element'
 
 export function moqDiagnostics(player: MoqWatch) {
     const snapshot = shallowRef<unknown>()
-    // Count each pipeline stage separately: the upstream frameCount is
-    // incremented before decode and does not count displayed frames.
+    // The upstream frame counter advances on arrival, before rendering.
     const history: unknown[] = []
     let received = 0
     let scheduled = 0
@@ -12,17 +11,23 @@ export function moqDiagnostics(player: MoqWatch) {
     let maxGap = 0
     let maxReceivedGap = 0
     let maxScheduledGap = 0
+    let lastArrival: object | undefined
     let lastReceived: number | undefined
     let lastScheduled: number | undefined
     let lastRender: number | undefined
     let lastSample = performance.now()
     const started = lastSample
     player.signals.run((effect) => {
-        const stats = effect.get(player.video.out.stats)
-        if (!stats || player.paused || document.hidden) {
+        const arrival = effect.get(player.video.out.stats)?.arrival
+        const fresh = arrival !== lastArrival
+        lastArrival = arrival
+        if (!arrival || player.paused || document.hidden) {
             lastReceived = undefined
             return
         }
+        // Stall counters can change while the last received frame stays the same.
+        if (!fresh) return
+
         const now = performance.now()
         if (lastReceived !== undefined) maxReceivedGap = Math.max(maxReceivedGap, now - lastReceived)
         lastReceived = now
@@ -57,17 +62,18 @@ export function moqDiagnostics(player: MoqWatch) {
         if (lastReceived !== undefined) maxReceivedGap = Math.max(maxReceivedGap, now - lastReceived)
         if (lastScheduled !== undefined) maxScheduledGap = Math.max(maxScheduledGap, now - lastScheduled)
         if (lastRender !== undefined) maxGap = Math.max(maxGap, now - lastRender)
-        const count = player.video.out.stats.peek()?.frameCount ?? 0
-        const video = player.renderer.out.timestamp.peek()
-        const audio = player.muted ? undefined : player.audio.out.timestamp.peek()
-        const clock = player.sync.now()
-        const finite = (value: number | undefined) => (value !== undefined && Number.isFinite(value) ? Math.round(value) : null)
+        const count = player.video.out.stats.peek()?.frames ?? 0
+        const video = player.renderer.out.timestamp.peek()?.asMillis()
+        const audio = player.muted ? undefined : player.audio.out.timestamp.peek()?.asMillis()
+        const clock = player.sync.now()?.asMillis()
+        const finite = (value: number | undefined) =>
+            value !== undefined && Number.isFinite(value) ? Math.round(value) : null
         const sample = {
             elapsed_s: Math.round((now - started) / 1000),
             playing,
             visible: !document.hidden,
             transport: player.connection.transport.peek(),
-            delay_ms: finite(player.sync.out.delay.peek()),
+            delay_ms: finite(player.sync.out.delay.peek().asMillis()),
             received_fps: Math.max(0, count - received) / seconds,
             scheduled_fps: scheduled / seconds,
             rendered_fps: rendered / seconds,

@@ -321,6 +321,63 @@ automatically. The Player selects the base rendition playlist or the master
 playlist from the enabled HLS output. A custom URL can point to an external
 server or a specific rendition.
 
+Select **Native** and set **HLS upload URL** to an HTTP(S) directory such as
+`https://origin.example/live/channel1/` to publish directly via PUT. The
+packager waits for the origin to confirm the entire set of renditions before
+publishing the media playlists. The master playlist follows the media
+playlists. On reconnect or restart the packager reads the existing playlists
+with GET. A compatible, aligned window keeps its media playlist URLs and
+sequence history. The first new segment starts a discontinuity. If the origin
+returns a missing resource or denies or does not implement GET, the packager
+publishes a fresh window. Incompatible windows and playlists that are too
+large or contain invalid UTF-8 also start fresh. Temporary GET failures
+such as HTTP 503 use normal output retry.
+
+When a fresh window uses a master, it gets new media playlist URLs. The
+master switches only after the new playlists are available. ffplayout's
+live preview reloads the master if playback stalls. Other players may need
+to reload the master too. Use the master URL for playback when the output
+generates one.
+
+Leave the field empty to write local HLS. For an HTTP output, set the
+channel's **Preview URL** to the playback URL exposed by the origin or CDN.
+
+The directory URL must end in a slash and may not contain a query, fragment,
+credentials, or percent escapes. The origin must accept PUT for the generated
+filenames. ffplayout reserves each upload directory for one active output
+within an instance. Use separate directories for publishers on different
+instances too. Configure retention on the origin, including superseded media
+playlists. Segment filenames use a time-based starting number above the
+names referenced by retained playlists. The packager also reserves numbers
+before upload within the process. After a process restart, avoiding collisions
+with uploaded files that were never advertised still depends on the system
+clock. The API stores this URL as `hls_http_url` in the output's muxer options.
+
+Expand **HLS upload** in the HLS output editor to configure
+**Upload authentication**. Saving authentication requires an HTTPS upload URL.
+The uploader uses the same credentials for GET and PUT.
+
+| Method | Fields in the output editor |
+| --- | --- |
+| HTTP Basic | Username and password variable |
+| Bearer | Token variable |
+| Custom headers | Header names and a variable for each value. For Bunny Storage on channel 1, use `AccessKey` and `FFPLAYOUT_HLS_1_BUNNY_KEY`. |
+| AWS SigV4 | Region, signing service (usually `s3`), access key ID and secret key variables, and an optional session token variable |
+
+Set the credential values in the ffplayout service environment, for example
+through a systemd `EnvironmentFile` or the container environment. Names must
+start with `FFPLAYOUT_HLS_<channel_id>_`. A channel administrator can use that
+channel's variables for any HTTPS upload destination they configure. Use
+credentials scoped to the intended origin and prefix. Restart ffplayout after
+changing the service environment. The API stores the authentication settings
+as a JSON string under `hls_http_auth` in the output's muxer options. The
+database and configuration export contain the references. Changing or removing an existing upload URL in the editor clears the
+authentication settings.
+
+Enable read access to playlists and fMP4 initialization files to resume the
+existing window. The origin must retain the media advertised by readable live
+playlists.
+
 The base stream is configured directly in the output settings. Additional HLS
 variants extend the base stream as adaptive renditions. A master playlist is
 generated when additional variants, WebVTT subtitles, or shared audio are enabled.
@@ -363,9 +420,11 @@ cause subtitles to disappear during continued playback. See
 [live subtitle compatibility](closed_captions.md#live-subtitle-compatibility).
 
 New HLS outputs store `ffplayout_packager=native` by default. Existing
-outputs without an explicit selection continue to use FFmpeg. Select
-**Native** or **FFmpeg** in the HLS settings, or set `ffplayout_packager`
-to `native` or `ffmpeg` through the API.
+local outputs without an explicit selection continue to use FFmpeg. Select
+**Native** or **FFmpeg (Legacy)** in the HLS settings, or set
+`ffplayout_packager` to `native` or `ffmpeg` through the API. HTTP upload
+requires the native packager. Switch existing FFmpeg upload targets to
+**Native** before starting them.
 
 The default native settings include `hls_flags=program_date_time`. The web
 interface also adds this flag when switching to Native unless flags are

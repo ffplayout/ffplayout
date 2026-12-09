@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use moq_auth::{Grant, Patterns, lease};
+use moq_auth::{Grant, Prefixes, lease};
 use moq_relay::auth::{Admissions, Error};
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
@@ -18,6 +18,8 @@ use crate::{
     player::controller::ChannelController,
     utils::errors::ServiceError,
 };
+
+use super::{CHANNEL_NAMESPACE, channel_broadcast};
 
 #[derive(Clone)]
 struct Ticket {
@@ -83,14 +85,14 @@ pub(super) async fn allowed(pool: &SqlitePool, channel: i32, bearer: Option<&str
 }
 
 fn grant(channel: i32) -> Grant {
-    let subscribe = [format!("channel-{channel}.hang")
+    let subscribe: Prefixes = [channel_broadcast(channel)
         .parse()
         .expect("numeric channel path")]
     .into_iter()
     .collect();
-    let mut grant = Grant::new(Patterns::new(), subscribe);
+    let mut grant = Grant::new(Prefixes::default(), subscribe);
     // Never inherit a caller-controlled dialed path or a wildcard subscription.
-    grant.root = Some("channels".into());
+    grant.root = Some(CHANNEL_NAMESPACE.into());
 
     grant
 }
@@ -123,7 +125,7 @@ pub(super) fn run(
                     .and_then(|channel| channel.parse::<i32>().ok())
                     .filter(|id| *id > 0);
                 let Some(channel) = channel else {
-                    admission.refuse(Error::Refused);
+                    admission.refuse(Error::Refused(Default::default()));
                     return;
                 };
                 // Explicit credentials are never silently downgraded to anonymous access.
@@ -131,7 +133,7 @@ pub(super) fn run(
                     Some(key) => match tickets.take(key, channel) {
                         Some(bearer) => Some(bearer),
                         None => {
-                            admission.refuse(Error::Refused);
+                            admission.refuse(Error::Refused(Default::default()));
                             return;
                         }
                     },
@@ -140,11 +142,11 @@ pub(super) fn run(
                 if admission.request.token.is_some()
                     || !allowed(&pool, channel, bearer.as_deref()).await
                 {
-                    admission.refuse(Error::Refused);
+                    admission.refuse(Error::Refused(Default::default()));
                     return;
                 }
                 let Some(manager) = controller.read().await.get(channel) else {
-                    admission.refuse(Error::Refused);
+                    admission.refuse(Error::Refused(Default::default()));
                     return;
                 };
                 // The lease outlives the HTTP handshake and covers every relay
@@ -218,10 +220,10 @@ mod tests {
         assert!(!manager.moq_demand.active());
         let lease = auth.admit(request(1)).await.unwrap();
         assert!(manager.moq_demand.active());
-        assert!(lease.token().publish.is_empty());
-        assert_eq!(lease.token().root.as_str(), "channels");
+        assert!(lease.granted().publish.path.is_empty());
+        assert_eq!(lease.granted().root.as_str(), "channels");
         assert_eq!(
-            serde_json::to_value(&lease.token().subscribe).unwrap(),
+            serde_json::to_value(&lease.granted().subscribe).unwrap(),
             serde_json::json!(["channel-1.hang"])
         );
         sqlx::query("UPDATE config_output SET public_moq = 0 WHERE config_id = 1")
@@ -245,7 +247,7 @@ mod tests {
         let mut private = request(1);
         private.query = Some(format!("channel=1&ticket={key}"));
         let private_lease = auth.admit(private).await.unwrap();
-        assert_eq!(private_lease.token().root.as_str(), "channels");
+        assert_eq!(private_lease.granted().root.as_str(), "channels");
         // Every transport uses these admissions, including direct relay listeners.
         let mut expired = request(1);
         expired.query = Some(format!("channel=1&ticket={key}"));
@@ -274,13 +276,16 @@ mod tests {
     }
 
     #[test]
-    fn grants_allow_only_one_broadcast_and_no_publishing() {
+    fn grants_scope_subscriptions_to_one_channel_prefix_and_deny_publishing() {
         let grant = grant(12);
-        assert!(grant.publish.is_empty());
-        assert_eq!(
-            serde_json::to_value(&grant).unwrap()["subscribe"],
-            serde_json::json!(["channel-12.hang"])
-        );
-        assert_eq!(grant.root.as_deref(), Some("channels"));
+        let scope = &grant.subscribe.path;
+
+        assert!(grant.publish.path.is_empty());
+        assert_eq!(grant.root.as_deref(), Some(CHANNEL_NAMESPACE));
+        assert!(scope.matches("channel-12.hang"));
+        assert!(scope.matches("channel-12.hang/child"));
+        assert!(!scope.matches("channel-13.hang"));
+        assert!(!scope.matches("channel-12.hang-other"));
+        assert!(!scope.matches("channel-120.hang"));
     }
 }

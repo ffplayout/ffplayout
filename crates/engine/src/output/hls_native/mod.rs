@@ -1,11 +1,14 @@
 //! FFmpeg adapter for the codec-independent ff-hls packager.
+use std::{path::Path, sync::Arc};
+
 use anyhow::{Context, Result, ensure};
-use ff_hls::{Config, Cue, MediaPacket, Packager, RenditionConfig, Subtitle};
+use ff_hls::{Config, Cue, MediaPacket, Packager, RenditionConfig, Subtitle, http::HttpTarget};
 use ffmpeg_next::{Packet, Rational, Rescale, format, rescale};
 
 mod codecs;
 mod container;
 mod fmp4;
+mod memory;
 
 use crate::utils::{
     config::{HlsSubtitle, HlsVariant, OutputConfig},
@@ -14,6 +17,11 @@ use crate::utils::{
 
 use codecs::Codecs;
 use container::{ContainerWriter, Track};
+
+pub(super) enum Resources {
+    Local(Option<super::hls::HlsReplacement>),
+    Http(Arc<super::mux::NetworkShutdown>),
+}
 
 pub(super) struct NativeHls {
     packager: Packager<Packet, ContainerWriter>,
@@ -24,6 +32,10 @@ pub(super) struct NativeHls {
 }
 
 impl NativeHls {
+    pub fn has_delivered(&self) -> bool {
+        !self.packager.is_remote() || self.packager.has_published()
+    }
+
     pub fn new(
         template: &format::context::Output,
         path: &str,
@@ -31,23 +43,44 @@ impl NativeHls {
         variants: &[HlsVariant],
         subtitle: Option<&HlsSubtitle>,
         (segment_seconds, list_size): (u32, u32),
-        replacement: Option<super::hls::HlsReplacement>,
+        resources: Resources,
     ) -> Result<Self> {
-        ensure!(
-            !path.contains("://"),
-            "native HLS currently supports local files only"
-        );
+        let (replacement, http) = match resources {
+            Resources::Local(replacement) => {
+                ensure!(!path.contains("://"), "unsupported native HLS target");
+
+                (replacement, None)
+            }
+            Resources::Http(shutdown) => {
+                let auth = config
+                    .hls_http_auth
+                    .as_ref()
+                    .map_err(|error| anyhow::anyhow!("{error}"))?;
+
+                (
+                    None,
+                    Some(HttpTarget::new(
+                        path,
+                        move || shutdown.interrupted(),
+                        auth.as_ref(),
+                    )?),
+                )
+            }
+        };
 
         ensure!(
             config.metadata_options.is_empty(),
             "native HLS does not yet support custom container metadata"
         );
 
-        let path = std::path::Path::new(path);
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(std::path::Path::new("."));
+        let path = Path::new(path);
+        let parent = if http.is_some() {
+            Path::new("")
+        } else {
+            path.parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+        };
         let stem = path
             .file_stem()
             .and_then(|value| value.to_str())
@@ -167,13 +200,14 @@ impl NativeHls {
             }
         }
         let audio_settings = config.audio_track_settings.clone();
+        let shared_audio = surround_audio
+            || config
+                .muxer_options
+                .get("hls_shared_audio")
+                .is_some_and(|value| value == "1");
         let config = Config {
             directory: parent.to_owned(),
-            shared_audio: surround_audio
-                || config
-                    .muxer_options
-                    .get("hls_shared_audio")
-                    .is_some_and(|value| value == "1"),
+            shared_audio,
             surround_audio,
             renditions,
             subtitle: subtitle.map(|subtitle| Subtitle {
@@ -181,7 +215,7 @@ impl NativeHls {
                 language: subtitle.language.clone(),
                 default: subtitle.default,
             }),
-            master_playlist: (!variants.is_empty() || subtitle.is_some() || surround_audio)
+            master_playlist: (!variants.is_empty() || subtitle.is_some() || shared_audio)
                 .then(|| "master.m3u8".to_owned()),
             segment_seconds,
             video_fps: f64::from(config.frame_rate()).ceil() as u32,
@@ -208,6 +242,7 @@ impl NativeHls {
             surround,
             audio_settings,
             replacement,
+            http,
         );
         let packager = if let Some((next, discontinuities)) = counters {
             Packager::new_replacing(config, writer, next, discontinuities)?

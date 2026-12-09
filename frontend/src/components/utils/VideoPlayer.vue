@@ -8,6 +8,7 @@ import '@videojs/html/video/neutral-skin'
 import '@videojs/html/live-video/player'
 import '@videojs/html/live-video/neutral-skin'
 import '@videojs/html/media/hlsjs-video'
+import { livePlaylistRetry } from '@/composables/livePlaylistRetry'
 
 // Keep Vue's self-component resolution distinct from the <video-player> element.
 defineOptions({ name: 'VideoPlayback' })
@@ -20,8 +21,6 @@ const media = shallowRef<HTMLMediaElement | HlsJsVideoElement>()
 defineExpose({ media })
 const generation = shallowRef(0)
 const hls = computed(() => /mpegurl/i.test(props.type ?? '') || /\.m3u8(?:[?#]|$)/i.test(props.src))
-let retry: ReturnType<typeof setTimeout> | undefined
-let disposed = false
 let resumeAfterRetry = false
 
 function restoreVolume() {
@@ -36,16 +35,20 @@ function saveVolume() {
     if (media.value) localStorage.setItem('volume', String(media.value.volume))
 }
 
+const liveRetry = livePlaylistRetry(
+    () => media.value,
+    () => {
+        resumeAfterRetry ||= media.value?.paused === false
+        generation.value++
+    },
+)
+
 function retryStream() {
-    // File previews keep their error UI; only live streams retry missing media.
-    if (!props.live || retry !== undefined) return
-    retry = setTimeout(() => {
-        retry = undefined
-        if (!disposed) {
-            resumeAfterRetry = media.value?.paused === false
-            generation.value++
-        }
-    }, 2000)
+    if (props.live) liveRetry.error()
+}
+
+function retryStalledStream() {
+    if (props.live) liveRetry.waiting()
 }
 
 function resumeStream() {
@@ -60,16 +63,14 @@ watch(media, restoreVolume, { flush: 'post' })
 watch(
     () => props.src,
     () => {
-        clearTimeout(retry)
-        retry = undefined
+        liveRetry.cancel()
         resumeAfterRetry = false
     },
 )
 
 onMounted(restoreVolume)
 onBeforeUnmount(() => {
-    disposed = true
-    clearTimeout(retry)
+    liveRetry.cancel()
     media.value?.pause()
     if (media.value instanceof HTMLMediaElement) {
         media.value.removeAttribute('src')
@@ -95,6 +96,11 @@ onBeforeUnmount(() => {
                 playsinline
                 @volumechange="saveVolume"
                 @error="retryStream"
+                @waiting="retryStalledStream"
+                @playing="liveRetry.progressed"
+                @pause="liveRetry.progressed"
+                @seeking="liveRetry.progressed"
+                @seeked="retryStalledStream"
                 @canplay="resumeStream"
             />
             <audio v-else-if="audio" :key="src" ref="media" :src="src" :preload="preload" @volumechange="saveVolume" />

@@ -11,11 +11,24 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+http = ["dep:aws-credential-types", "dep:aws-sigv4", "dep:bytes", "dep:reqwest", "dep:serde", "dep:tokio"]
+
 [dependencies]
 anyhow = "1"
+aws-credential-types = { version = "1.3.2", optional = true }
+aws-sigv4 = { version = "1.7", default-features = false, features = ["sign-http", "http1", "aws-lc-rs"], optional = true }
+bytes = { version = "1", optional = true }
 jiff = { version = "1", default-features = false, features = ["std"] }
 log = "0.4"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
 tempfile = "3"
+tokio = { version = "1", features = ["macros", "net", "rt", "time"], optional = true }
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -5,7 +5,6 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use hang::moq_net;
 use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
@@ -159,9 +158,17 @@ impl Endpoint {
     ) -> Result<Box<dyn ff_engine::PacketSink>> {
         let mut attached = self.attached.lock().unwrap_or_else(PoisonError::into_inner);
         attached.take();
-        let broadcast = origin
-            .create_broadcast(format!("channels/channel-{}.hang", self.channel))
+        let route = origin
+            .route(
+                format!(
+                    "{}/{}",
+                    super::CHANNEL_NAMESPACE,
+                    super::channel_broadcast(self.channel)
+                ),
+                moq_net::origin::RouteOptions::hidden(),
+            )
             .context("creating MoQ broadcast")?;
+        let broadcast = route.broadcast();
         let offset = Arc::new(Mutex::new(None));
         let status = Arc::new(Mutex::new(PublicationStatus {
             phase: "starting",
@@ -170,7 +177,7 @@ impl Endpoint {
         // Construct/validate codecs before creating the auxiliary task. Failure
         // leaves no live publication or meter task and can be retried independently.
         let stopped = CancellationToken::new();
-        let publisher = Publisher::new(
+        let mut publisher = Publisher::new(
             broadcast.clone(),
             streams,
             offset.clone(),
@@ -178,17 +185,23 @@ impl Endpoint {
             stopped.clone(),
         )
         .context("initializing MoQ packet publisher")?;
-        let mut levels = broadcast.create_track(
-            AUDIO_LEVEL_TRACK,
-            moq_net::track::Info::default().with_max_age(Duration::ZERO),
-        )?;
-        let mut loudness = broadcast.create_track(
-            LOUDNESS_TRACK,
-            moq_net::track::Info::default().with_max_age(Duration::ZERO),
-        )?;
-        broadcast
-            .announce(Default::default())
-            .context("announcing MoQ broadcast")?;
+        let mut levels = broadcast
+            .create_track(
+                AUDIO_LEVEL_TRACK,
+                moq_net::track::Info::default()
+                    .with_timescale(moq_net::Timescale::MICRO)
+                    .with_max_age(Duration::ZERO),
+            )
+            .context("creating MoQ audio meter track")?;
+        let mut loudness = broadcast
+            .create_track(
+                LOUDNESS_TRACK,
+                moq_net::track::Info::default()
+                    .with_timescale(moq_net::Timescale::MICRO)
+                    .with_max_age(Duration::ZERO),
+            )
+            .context("creating MoQ loudness track")?;
+        publisher.announce(route)?;
         STATUSES
             .get_or_init(Mutex::default)
             .lock()
@@ -198,6 +211,7 @@ impl Endpoint {
         let source = self.audio_level.clone();
         let task_status = status.clone();
         let task = self.runtime.spawn(async move {
+            let clock = moq_mux::Clock::new();
             let mut demand = LoudnessSubscription {
                 control: source.loudness.clone(),
                 active: false,
@@ -208,13 +222,13 @@ impl Endpoint {
                 tokio::select! {
                     _ = token.cancelled() => break,
                     _ = tick.tick() => {
-                        demand.update(loudness.is_used());
+                        demand.update(loudness.demand().wanted());
                         let offset = *offset.lock().unwrap_or_else(PoisonError::into_inner);
                         // Meter errors must never interrupt media publication.
-                        if let Err(error) = publish_audio_level(&mut levels, &source, offset) {
+                        if let Err(error) = publish_audio_level(&mut levels, &source, offset, &clock) {
                             log::trace!("MoQ audio meter publication failed: {error:#}");
                         }
-                        if let Err(error) = publish_loudness(&mut loudness, &source) {
+                        if let Err(error) = publish_loudness(&mut loudness, &source, &clock) {
                             log::trace!("MoQ loudness publication failed: {error:#}");
                         }
                     }
@@ -268,10 +282,11 @@ fn publish_audio_level(
     track: &mut moq_net::track::Producer,
     source: &AudioMeterSource,
     offset_us: Option<i64>,
+    clock: &moq_mux::Clock,
 ) -> Result<()> {
     // A public player does not subscribe. Do not serialize or retain samples
     // unless a player-page meter is actually consuming this track.
-    if !track.is_used() {
+    if !track.demand().wanted() {
         return Ok(());
     }
     let level = *source.level.lock().unwrap_or_else(PoisonError::into_inner);
@@ -282,13 +297,20 @@ fn publish_audio_level(
             "timestamp_us": level.timestamp_us.zip(offset_us).and_then(|(pts, offset)| pts.checked_add(offset)),
         })
     });
-    track.write_frame(moq_net::Timestamp::now(), serde_json::to_vec(&payload)?)?;
+    track.write_frame(moq_net::frame::Frame::new(
+        clock.now(),
+        serde_json::to_vec(&payload)?,
+    ))?;
 
     Ok(())
 }
 
-fn publish_loudness(track: &mut moq_net::track::Producer, source: &AudioMeterSource) -> Result<()> {
-    if !track.is_used() {
+fn publish_loudness(
+    track: &mut moq_net::track::Producer,
+    source: &AudioMeterSource,
+    clock: &moq_mux::Clock,
+) -> Result<()> {
+    if !track.demand().wanted() {
         return Ok(());
     }
     let payload = source.loudness.metrics().map(|metrics| {
@@ -299,7 +321,10 @@ fn publish_loudness(track: &mut moq_net::track::Producer, source: &AudioMeterSou
             "true_peak_dbtp": metrics.true_peak_dbtp,
         })
     });
-    track.write_frame(moq_net::Timestamp::now(), serde_json::to_vec(&payload)?)?;
+    track.write_frame(moq_net::frame::Frame::new(
+        clock.now(),
+        serde_json::to_vec(&payload)?,
+    ))?;
 
     Ok(())
 }
@@ -417,7 +442,9 @@ mod tests {
         let mut track = broadcast
             .create_track(
                 AUDIO_LEVEL_TRACK,
-                moq_net::track::Info::default().with_max_age(Duration::ZERO),
+                moq_net::track::Info::default()
+                    .with_timescale(moq_net::Timescale::MICRO)
+                    .with_max_age(Duration::ZERO),
             )
             .unwrap();
         let source = AudioMeterSource::new(
@@ -428,10 +455,11 @@ mod tests {
             }))),
             Default::default(),
         );
-        publish_audio_level(&mut track, &source, Some(10_000_000)).unwrap();
+        let clock = moq_mux::Clock::new();
+        publish_audio_level(&mut track, &source, Some(10_000_000), &clock).unwrap();
         let mut subscriber = track.subscribe(None);
-        assert_eq!(subscriber.latest(), None);
-        publish_audio_level(&mut track, &source, Some(10_000_000)).unwrap();
+        assert_eq!(track.largest(), None);
+        publish_audio_level(&mut track, &source, Some(10_000_000), &clock).unwrap();
         let mut group = subscriber.recv_group().await.unwrap().unwrap();
         let frame = group.read_frame().await.unwrap().unwrap();
         let value: serde_json::Value = serde_json::from_slice(&frame.payload).unwrap();
@@ -441,7 +469,7 @@ mod tests {
         );
         assert!(group.read_frame().await.unwrap().is_none());
         *source.level.lock().unwrap() = None;
-        publish_audio_level(&mut track, &source, Some(10_000_000)).unwrap();
+        publish_audio_level(&mut track, &source, Some(10_000_000), &clock).unwrap();
         let mut group = subscriber.recv_group().await.unwrap().unwrap();
         let frame = group.read_frame().await.unwrap().unwrap();
         assert_eq!(&frame.payload[..], b"null");
@@ -485,7 +513,7 @@ mod tests {
     async fn native_video(encoder: &str, codec: &str, channel: i32, rtc: bool, share_hls: bool) {
         let (origin, driver) = moq_net::origin::Producer::new(Default::default());
         let observer = origin.consume();
-        let driver = tokio::spawn(moq_net::time::run(driver));
+        let driver = tokio::spawn(moq_net::clock::run(driver));
         let endpoint = Arc::new(LocalEndpoint {
             endpoint: Endpoint {
                 channel,
@@ -574,7 +602,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(12), async {
             let broadcast = loop {
                 if let Ok(broadcast) = observer
-                    .request_broadcast(format!("channels/channel-{channel}.hang"))
+                    .request(format!("channels/channel-{channel}.hang"), None)
                     .await
                 {
                     break broadcast;
@@ -639,30 +667,31 @@ mod tests {
                 let mut later = video.recv_group().await.unwrap().unwrap();
                 let frame = later.read_frame().await.unwrap().unwrap();
                 let later = hang::container::Frame::decode(frame.payload).unwrap();
-                let timestamp = later.timestamp.as_micros();
+                let timestamp = later.timestamp.as_micros().unwrap();
 
-                assert!(timestamp >= media.timestamp.as_micros() + 1_900_000);
+                assert!(timestamp >= media.timestamp.as_micros().unwrap() + 1_900_000);
                 assert!(!later.payload.is_empty());
                 loop {
                     let mut group = audio.recv_group().await.unwrap().unwrap();
                     let frame = group.read_frame().await.unwrap().unwrap();
                     let audio = hang::container::Frame::decode(frame.payload).unwrap();
                     assert!(!audio.payload.is_empty());
-                    if audio.timestamp.as_micros() >= timestamp {
-                        assert!(audio.timestamp.as_micros() - timestamp <= 40_000);
+                    if audio.timestamp.as_micros().unwrap() >= timestamp {
+                        assert!(audio.timestamp.as_micros().unwrap() - timestamp <= 40_000);
                         break;
                     }
                 }
             }
             if encoder == "libx264" {
-                let mut times = vec![media.timestamp.as_micros()];
+                let mut times = vec![media.timestamp.as_micros().unwrap()];
                 for _ in 0..4 {
                     let frame = group.read_frame().await.unwrap().unwrap();
                     times.push(
                         hang::container::Frame::decode(frame.payload)
                             .unwrap()
                             .timestamp
-                            .as_micros(),
+                            .as_micros()
+                            .unwrap(),
                     );
                 }
                 assert!(
@@ -693,7 +722,7 @@ mod tests {
         std::fs::create_dir_all(&directory).unwrap();
         let (origin, driver) = moq_net::origin::Producer::new(Default::default());
         let observer = origin.consume();
-        let driver = tokio::spawn(moq_net::time::run(driver));
+        let driver = tokio::spawn(moq_net::clock::run(driver));
         let endpoint = Arc::new(LocalEndpoint {
             endpoint: Endpoint {
                 channel: -98795,
@@ -766,9 +795,7 @@ mod tests {
         });
         let consumer = tokio::spawn(async move {
             let broadcast = loop {
-                if let Ok(broadcast) = observer
-                    .request_broadcast("channels/channel--98795.hang")
-                    .await
+                if let Ok(broadcast) = observer.request("channels/channel--98795.hang", None).await
                 {
                     break broadcast;
                 }
@@ -852,7 +879,7 @@ mod tests {
         )
         .unwrap();
         let (origin, driver) = moq_net::origin::Producer::new(Default::default());
-        let driver = tokio::spawn(moq_net::time::run(driver));
+        let driver = tokio::spawn(moq_net::clock::run(driver));
         let endpoint = Arc::new(LocalEndpoint {
             endpoint: Endpoint {
                 channel: -98770,
@@ -962,9 +989,7 @@ mod tests {
         // The meter must name the same timeline as the imported AAC, not process uptime.
         let observation = tokio::spawn(tokio::time::timeout(Duration::from_secs(6), async move {
             let broadcast = loop {
-                if let Ok(broadcast) = observer
-                    .request_broadcast("channels/channel--98770.hang")
-                    .await
+                if let Ok(broadcast) = observer.request("channels/channel--98770.hang", None).await
                 {
                     break broadcast;
                 }
@@ -1030,7 +1055,7 @@ mod tests {
                 let mut group = audio.recv_group().await.unwrap().unwrap();
 
                 while let Some(frame) = group.read_frame().await.unwrap() {
-                    let pts = frame.timestamp.as_micros();
+                    let pts = frame.timestamp.as_micros().unwrap();
 
                     if pts >= timestamp {
                         break 'audio pts;
@@ -1082,7 +1107,7 @@ mod tests {
         )
         .unwrap();
         let (origin, driver) = moq_net::origin::Producer::new(Default::default());
-        let driver = tokio::spawn(moq_net::time::run(driver));
+        let driver = tokio::spawn(moq_net::clock::run(driver));
         let endpoint = Arc::new(LocalEndpoint {
             endpoint: Endpoint {
                 channel: -98768,
@@ -1211,7 +1236,7 @@ mod tests {
         std::fs::copy(&fixture, &plain).unwrap();
         let (origin, driver) = moq_net::origin::Producer::new(Default::default());
         let observer = origin.consume();
-        let driver = tokio::spawn(moq_net::time::run(driver));
+        let driver = tokio::spawn(moq_net::clock::run(driver));
         let endpoint = Arc::new(LocalEndpoint {
             endpoint: Endpoint {
                 channel: -98769,
@@ -1298,9 +1323,7 @@ mod tests {
         });
         let consumer = tokio::spawn(async move {
             let broadcast = loop {
-                if let Ok(broadcast) = observer
-                    .request_broadcast("channels/channel--98769.hang")
-                    .await
+                if let Ok(broadcast) = observer.request("channels/channel--98769.hang", None).await
                 {
                     break broadcast;
                 }
@@ -1324,10 +1347,10 @@ mod tests {
                         } else {
                             moq_mux::container::Kind::Audio
                         };
-                        let container = moq_mux::catalog::hang::Container::Legacy(kind);
+                        let container = moq_mux::catalog::hang::Wire::legacy(kind);
                         let mut group = moq_mux::container::GroupConsumer::new(group, container);
                         while let Some(frame) = group.read().await.unwrap() {
-                            timestamps.push(frame.timestamp.as_micros());
+                            timestamps.push(frame.timestamp.as_micros().unwrap());
                         }
                     }
                     assert!(

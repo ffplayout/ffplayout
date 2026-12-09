@@ -29,13 +29,14 @@ mimalloc = ["dep:rustfs-mimalloc"]
 [dependencies]
 ff-graphics = { path = "../graphics", features = ["ffmpeg"] }
 url = "2"
-moq-auth = "=0.2"
+moq-auth = "=0.22"
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = { version = "0.30" }
 anyhow = { version = "1" }
-hang = { version = "0.21" }
-moq-mux = { version = "0.10" }
-moq-relay = { version = "0.17", default-features = false, features = ["noq", "websocket"] }
+hang = { version = "0.22" }
+moq-mux = { version = "0.22", features = ["async"] }
+moq-net = "0.22"
+moq-relay = { version = "0.22", default-features = false }
 ff-engine = { path = "../engine", default-features = false, features = [
     "tokio",
 ] }

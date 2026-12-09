@@ -1,16 +1,13 @@
 use std::{
     collections::HashSet,
-    ffi::CString,
     fmt::Write as _,
     fs::{self, File, OpenOptions},
     io::ErrorKind,
     path::{Path, PathBuf},
-    ptr,
     time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use ffmpeg_next as ffmpeg;
 
 use crate::utils::{
     config::{HlsSubtitle, HlsVariant},
@@ -64,35 +61,6 @@ pub(super) fn validate_variants(variants: &[HlsVariant]) -> Result<()> {
     }
 
     Ok(())
-}
-
-pub(super) fn output_context(path: &str) -> Result<ffmpeg::format::context::Output> {
-    let path = CString::new(path).context("HLS output path contains a null byte")?;
-    let format = CString::new("hls").expect("static HLS format name is valid");
-
-    unsafe {
-        let mut context = ptr::null_mut();
-        let result = ffmpeg::ffi::avformat_alloc_output_context2(
-            &mut context,
-            ptr::null_mut(),
-            format.as_ptr(),
-            path.as_ptr(),
-        );
-
-        if result < 0 {
-            if !context.is_null() {
-                ffmpeg::ffi::avformat_free_context(context);
-            }
-
-            return Err(ffmpeg::Error::from(result).into());
-        }
-
-        if context.is_null() {
-            return Err(ffmpeg::Error::Unknown.into());
-        }
-
-        Ok(ffmpeg::format::context::Output::wrap(context))
-    }
 }
 
 /// Files stay present so every process locks the same inode, including after a crash.

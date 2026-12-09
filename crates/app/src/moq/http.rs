@@ -78,7 +78,7 @@ fn bootstrap(channel: i32, bearer: Option<String>) -> Result<impl IntoResponse, 
     Ok((
         [("Cache-Control", "no-store")],
         Json(serde_json::json!({
-            "broadcast": format!("channel-{channel}.hang"), "relay_url": runtime.public_url,
+            "broadcast": super::channel_broadcast(channel), "relay_url": runtime.public_url,
             "relay_port": runtime.port, "delay_ms": 250, "ticket": ticket
         })),
     ))

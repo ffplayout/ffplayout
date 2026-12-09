@@ -98,13 +98,18 @@ onMounted(async () => {
         host.value.append(ui)
         player.paused = true
         player.muted = false
-        player.buffer = 100 as MoqWatch['buffer']
         player.signals.run((effect) => {
             const state = effect.get(player!.connection.status)
             const broadcast = effect.get(player!.broadcast.out.status)
             connectionState.value = state !== 'connected' ? 'connecting' : broadcast === 'offline' ? 'waiting' : ''
         })
-        resumeMoqAudio(player.signals, player.audio.out.context, player.controls, document, window)
+        resumeMoqAudio(
+            player.signals,
+            player.audio.out.context,
+            { paused: player.controls.paused, muted: player.controls.audio.muted },
+            document,
+            window,
+        )
         if (diagnosticsEnabled) {
             const { moqDiagnostics } = await import('@/composables/moqDiagnostics')
             if (disposed) return

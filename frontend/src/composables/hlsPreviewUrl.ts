@@ -28,7 +28,7 @@ export function hlsPreviewUrl(
         }
     }
 
-    if (!output) return ''
+    if (!output || output.muxer_options.hls_http_url) return ''
 
     const sharedAudio =
         output.muxer_options.ffplayout_packager === 'native' &&

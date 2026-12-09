@@ -7,7 +7,7 @@ use crate::utils::{
 };
 
 use super::playout::{
-    engine_error, hls_playlist_path, open_desktop_playout, output_url, recording_config,
+    engine_error, hls_playlist_target, open_desktop_playout, output_url, recording_config,
 };
 
 pub(super) async fn open_parallel_playout(
@@ -168,7 +168,7 @@ pub(super) fn configure_destinations(
         settings.stream_type = output.stream_type.engine_stream_type();
         settings.stream_format = output.stream_format.clone();
         settings.protocol_options = output.protocol_options.clone();
-        settings.muxer_options = output.muxer_options.clone();
+        settings.muxer_options = output.engine_muxer_options();
         settings.metadata_options = output.metadata_options.clone();
         settings.recording = recording_config(&scoped)?;
         let target = match output.mode {
@@ -186,7 +186,7 @@ pub(super) fn configure_destinations(
                     };
 
                 ff_engine::OutputTarget::Hls {
-                    playlist: hls_playlist_path(&scoped)?.to_string_lossy().into_owned(),
+                    playlist: hls_playlist_target(&scoped, &mut settings)?,
                     variants,
                     subtitle,
                     segment_seconds: output.hls_segment_duration,

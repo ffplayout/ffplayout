@@ -33,6 +33,19 @@ use crate::{
 
 use super::control::{acquire_process_command, restart_channel};
 
+fn validate_hls_http_destinations(
+    channel_id: i32,
+    config: &PlayoutConfig,
+) -> Result<(), ServiceError> {
+    for output in config.active_outputs() {
+        output
+            .hls_http_auth(channel_id)
+            .map_err(ServiceError::BadRequest)?;
+    }
+
+    Ok(())
+}
+
 fn validate_decklink_devices(
     config: &PlayoutConfig,
     devices: &[DeckLinkDevice],
@@ -760,6 +773,7 @@ pub async fn update_playout_config(
         .map_err(ServiceError::BadRequest)?;
     validate_program_audio(&data, &data.audio)?;
     data.validate_outputs().map_err(ServiceError::BadRequest)?;
+    validate_hls_http_destinations(id, &data)?;
     if data.active_outputs().any(|output| {
         output.mode == OutputMode::Device
             && output.device_backend().ok() == Some(DeviceBackend::DeckLink)
@@ -1259,9 +1273,41 @@ mod tests {
 
     use super::{
         DeckLinkDevice, requires_playout_restart, running_listener_port_in_use,
-        validate_decklink_devices,
+        validate_decklink_devices, validate_hls_http_destinations,
     };
-    use crate::utils::config::{LiveInput, OutputMode, PlayoutConfig};
+    use crate::utils::{
+        config::{LiveInput, OutputMode, PlayoutConfig},
+        errors::ServiceError,
+    };
+
+    #[test]
+    fn hls_auth_validation_uses_the_channel_from_the_route() {
+        let url = "https://origin.example/live/";
+        let mut config = PlayoutConfig::default();
+
+        config.general.channel_id = 2;
+        config.output.enabled = true;
+        config.output.mode = OutputMode::HLS;
+        config
+            .output
+            .muxer_options
+            .insert("hls_http_url".into(), url.into());
+        config
+            .output
+            .muxer_options
+            .insert("ffplayout_packager".into(), "native".into());
+
+        config.output.muxer_options.insert(
+            "hls_http_auth".into(),
+            r#"{"type":"bearer","token_env":"FFPLAYOUT_HLS_2_TOKEN"}"#.into(),
+        );
+
+        assert!(validate_hls_http_destinations(2, &config).is_ok());
+        assert!(matches!(
+            validate_hls_http_destinations(1, &config),
+            Err(ServiceError::BadRequest(error)) if error.contains("FFPLAYOUT_HLS_1_")
+        ));
+    }
 
     #[test]
     fn decklink_validation_rejects_a_known_card_at_an_unsupported_rate() {

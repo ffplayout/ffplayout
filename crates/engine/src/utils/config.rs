@@ -367,6 +367,8 @@ mod log_level_tests {
 
 #[derive(Debug, Clone)]
 pub struct OutputConfig {
+    /// Host-provided authentication for the HLS HTTP destination.
+    pub hls_http_auth: Result<Option<crate::HlsHttpAuth>, String>,
     /// Independent destinations consuming the same processed program.
     pub destinations: Vec<crate::OutputDestination>,
     pub forward_listener: Option<i32>,
@@ -1629,6 +1631,7 @@ impl OutputConfig {
             video_codec: "libx264".to_string(),
             video_options: video_option_defaults("libx264"),
             protocol_options: BTreeMap::new(),
+            hls_http_auth: Ok(None),
             muxer_options: BTreeMap::new(),
             metadata_options: BTreeMap::new(),
             audio_codec: "aac".to_string(),

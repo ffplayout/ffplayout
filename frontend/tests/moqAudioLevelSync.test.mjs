@@ -1,16 +1,26 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Broadcast } from '@moq/net'
+import { Broadcast, Time } from '@moq/net'
+import { Duration } from '@moq/clock'
+import { Manual } from '@moq/clock/test'
 import { Effect, Signal } from '@moq/signals'
 import { AudioLevelTimeline, synchronizeMoqAudioLevel } from '../src/composables/moqAudioLevelSync.ts'
 
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve() }
 const reading = (ms, peak = -6) => ({ rms_db: -24, peak_db: peak, timestamp_us: ms * 1000 })
 
+const encoder = new TextEncoder()
+let sequence = 0
+
+function publishFrame(track, value) {
+    track.writeFrame({ timestamp: Time.Timestamp.fromMicros(++sequence), payload: encoder.encode(JSON.stringify(value)) })
+}
+
 function fixture(t) {
-    t.mock.timers.enable({ apis: ['setInterval', 'Date'] })
+    const clock = new Manual()
+    const installed = clock.install()
     const producer = new Broadcast.Producer()
-    const track = producer.createTrack('audio-level.json', { maxAge: 0 })
+    const track = producer.createTrack('audio-level.json', { maxAge: Duration.ZERO, timescale: Time.Timescale.MICRO })
     const active = new Signal(producer.consume())
     const signals = new Effect()
     const paused = new Signal(false)
@@ -20,31 +30,31 @@ function fixture(t) {
     const stalled = new Signal(false)
     const context = { state: 'running', currentTime: 1, getOutputTimestamp: () => ({ contextTime: 0.9 }) }
     const readings = []
-    synchronizeMoqAudioLevel({ signals, broadcast: { out: { active } }, controls: { paused, muted },
+    synchronizeMoqAudioLevel({ signals, broadcast: { out: { active } }, controls: { paused, audio: { muted } },
         renderer: { out: { timestamp: rendered } },
         audio: { out: { timestamp, stalled, context: new Signal(context) } } }, (level) => readings.push(level))
-    t.after(() => { signals.close(); active.peek()?.close(); producer.close() })
+    t.after(() => { signals.close(); active.peek()?.close(); producer.close(); installed.close() })
     const publish = async (value) => {
-        const group = track.appendGroup(); group.writeJson(value); group.close(); await settle()
+        publishFrame(track, value); await settle()
     }
-    return { publish, paused, muted, rendered, timestamp, stalled, context, readings, signals, track, active }
+    return { publish, clock, paused, muted, rendered, timestamp, stalled, context, readings, signals, track, active }
 }
 
 test('aligns measurement midpoints to audible playback, including output latency', async (t) => {
     const f = fixture(t)
     await settle()
     await f.publish(reading(10_000))
-    f.timestamp.set(9_950)
-    t.mock.timers.tick(50)
+    f.timestamp.set(Duration.millis(9_950))
+    await f.clock.advance(Duration.millis(50))
     assert.equal(f.readings.at(-1), null) // audible 9850 precedes the window midpoint 9875
-    f.timestamp.set(10_000)
-    t.mock.timers.tick(50)
+    f.timestamp.set(Duration.millis(10_000))
+    await f.clock.advance(Duration.millis(50))
     assert.equal(f.readings.at(-1).peak_db, -6)
     await f.publish(reading(10_250, -2))
-    t.mock.timers.tick(50)
+    await f.clock.advance(Duration.millis(50))
     assert.equal(f.readings.at(-1).peak_db, -6)
-    f.timestamp.set(10_400)
-    t.mock.timers.tick(50)
+    f.timestamp.set(Duration.millis(10_400))
+    await f.clock.advance(Duration.millis(50))
     assert.equal(f.readings.at(-1).peak_db, -2)
 })
 
@@ -52,36 +62,36 @@ test('pause and stalls show current program readings, while disconnect clears th
     const f = fixture(t)
     await settle()
     await f.publish(reading(10_000))
-    f.timestamp.set(10_150)
-    t.mock.timers.tick(50)
+    f.timestamp.set(Duration.millis(10_150))
+    await f.clock.advance(Duration.millis(50))
     f.paused.set(true)
     await f.publish(reading(10_250, 0))
-    f.timestamp.set(10_400)
-    t.mock.timers.tick(50)
+    f.timestamp.set(Duration.millis(10_400))
+    await f.clock.advance(Duration.millis(50))
     assert.equal(f.readings.at(-1).peak_db, 0)
     f.paused.set(false)
     f.stalled.set(true)
-    t.mock.timers.tick(50)
+    await f.clock.advance(Duration.millis(50))
     assert.equal(f.readings.at(-1).peak_db, 0)
     await f.publish(reading(10_500, -3))
-    t.mock.timers.tick(50)
+    await f.clock.advance(Duration.millis(50))
     assert.equal(f.readings.at(-1).peak_db, -3)
     f.stalled.set(false)
-    f.timestamp.set(10_600)
-    t.mock.timers.tick(50)
+    f.timestamp.set(Duration.millis(10_600))
+    await f.clock.advance(Duration.millis(50))
     assert.equal(f.readings.at(-1).peak_db, -3)
     f.active.set(undefined)
     await settle()
     assert.equal(f.readings.at(-1), null)
-    assert.equal(f.track.used.peek(), false)
+    assert.equal(f.track.demand().wanted.peek(), false)
 })
 
 test('untimed measurements never fall back to an unsynchronized display', async (t) => {
     const f = fixture(t)
     await settle()
-    f.timestamp.set(10_150)
+    f.timestamp.set(Duration.millis(10_150))
     await f.publish({ peak_db: -6, rms_db: -24 })
-    t.mock.timers.tick(50)
+    await f.clock.advance(Duration.millis(50))
     assert.equal(f.readings.at(-1), null)
 })
 
@@ -103,11 +113,11 @@ test('muting follows the displayed video without requiring a running audio decod
     f.muted.set(true)
     f.context.state = 'suspended'
     await f.publish(reading(10_000))
-    f.rendered.set(9_800)
-    t.mock.timers.tick(50)
+    f.rendered.set(Duration.millis(9_800))
+    await f.clock.advance(Duration.millis(50))
     assert.equal(f.readings.at(-1), null)
-    f.rendered.set(10_050)
-    t.mock.timers.tick(50)
+    f.rendered.set(Duration.millis(10_050))
+    await f.clock.advance(Duration.millis(50))
     assert.equal(f.readings.at(-1).peak_db, -6)
 })
 
@@ -115,20 +125,20 @@ test('a frozen video playhead switches to fresh program readings and expires sta
     const f = fixture(t)
     await settle()
     f.muted.set(true)
-    f.rendered.set(10_000)
+    f.rendered.set(Duration.millis(10_000))
     await f.publish(reading(10_000))
-    t.mock.timers.tick(50)
+    await f.clock.advance(Duration.millis(50))
     assert.equal(f.readings.at(-1).peak_db, -6)
     await f.publish(reading(10_750, -2))
-    t.mock.timers.tick(500)
+    await f.clock.advance(Duration.millis(500))
     assert.equal(f.readings.at(-1).peak_db, -2)
     await f.publish(reading(11_000, -4))
-    t.mock.timers.tick(50)
+    await f.clock.advance(Duration.millis(50))
     assert.equal(f.readings.at(-1).peak_db, -4)
-    t.mock.timers.tick(1100)
+    await f.clock.advance(Duration.millis(1100))
     assert.equal(f.readings.at(-1), null)
-    f.rendered.set(10_900)
-    t.mock.timers.tick(50)
+    f.rendered.set(Duration.millis(10_900))
+    await f.clock.advance(Duration.millis(50))
     assert.equal(f.readings.at(-1).peak_db, -4) // buffered reading still matches playback
 })
 
@@ -136,9 +146,9 @@ test('network staleness preserves future measurements for audio still buffered i
     const f = fixture(t)
     await settle()
     await f.publish(reading(10_000))
-    f.timestamp.set(9_000)
-    t.mock.timers.tick(2000)
-    f.timestamp.set(10_150)
-    t.mock.timers.tick(50)
+    f.timestamp.set(Duration.millis(9_000))
+    await f.clock.advance(Duration.millis(2000))
+    f.timestamp.set(Duration.millis(10_150))
+    await f.clock.advance(Duration.millis(50))
     assert.equal(f.readings.at(-1).peak_db, -6)
 })

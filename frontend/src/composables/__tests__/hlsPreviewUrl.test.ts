@@ -42,3 +42,11 @@ test('custom previews survive and a built-in loopback preview follows the panel 
     )
     assert.equal(hlsPreviewUrl(2, '', origin), '')
 })
+
+test('direct HTTP HLS uses an explicit playback URL', () => {
+    const remote = { ...hls, muxer_options: { hls_http_url: 'https://origin.example/live/' } }
+    const playback = 'https://cdn.example/live/programme.m3u8'
+
+    assert.equal(hlsPreviewUrl(2, '', origin, remote), '')
+    assert.equal(hlsPreviewUrl(2, playback, origin, remote), playback)
+})

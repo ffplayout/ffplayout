@@ -16,9 +16,10 @@
     "format": "prettier --write frontend/src/"
   },
   "dependencies": {
-    "@moq/net": "^0.4.8",
-    "@moq/signals": "^0.2.6",
-    "@moq/watch": "^0.6.6",
+    "@moq/clock": "^0.22.0",
+    "@moq/net": "^0.22.0",
+    "@moq/signals": "^0.22.0",
+    "@moq/watch": "^0.22.0",
     "@unhead/vue": "^3.5.5",
     "@videojs/hlsjs-video": "10.8.0",
     "@videojs/html": "10.8.0",
@@ -33,7 +34,7 @@
     "pinia": "^4.1.0",
     "splitpanes": "^4.1.2",
     "vue": "^3.5.47",
-    "vue-i18n": "^11.4.26",
+    "vue-i18n": "^11.4.27",
     "vue-router": "^5.6.1",
     "vue-virtual-sortable": "^3.1.0"
   },
@@ -52,9 +53,9 @@
     "prettier": "3.10.2",
     "tailwindcss": "^4.3.5",
     "typescript": "~6.0.3",
-    "vite": "^8.4.1",
+    "vite": "^8.4.2",
     "vite-plugin-vue-devtools": "^8.2.1",
-    "vue-tsc": "^3.4.0"
+    "vue-tsc": "^3.4.1"
   },
   "overrides": {
     "minimatch@^10.0.0": "^11.0.8"

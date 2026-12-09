@@ -61,11 +61,14 @@ The packager:
 The engine supports local MPEG-TS with H.264/AAC and local fMP4 with H.264,
 HEVC, or AV1 and AAC, with up to 16 renditions. Both containers can publish
 shared AAC playlists, including a separate stereo and 5.1 track for all video
-renditions. LL-HLS, encryption, advertising markers and remote upload remain
-follow-ups.
+renditions. The optional `http` feature adds direct PUT publication and
+authentication. `ff-engine` enables it and supplies completed segments from its
+FFmpeg memory muxer. LL-HLS, encryption and advertising markers remain follow-ups.
 New HLS outputs default to Native. Existing outputs without an explicit
 packager selection continue to use FFmpeg.
 
-Run `cargo test -p ff-hls` for container-independent tests. Engine integration
+Run `cargo test -p ff-hls` for local packager tests and
+`cargo test -p ff-hls --features http` to include upload and authentication tests.
+Engine integration
 tests prefixed with `native_hls` and `native_fmp4` exercise real encoders,
 container timestamps, variants, subtitles, resume and encoder sharing.

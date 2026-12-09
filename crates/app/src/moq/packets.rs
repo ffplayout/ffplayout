@@ -2,18 +2,19 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail, ensure};
-use hang::moq_net;
-use moq_mux::{catalog, clock, import};
+use moq_mux::{Clock, catalog, import};
 use tokio_util::sync::CancellationToken;
 
 use super::publisher::{PublicationStatus, StatusSlot};
 
 pub(super) struct Publisher {
     tracks: Vec<import::Track>,
+    finished_tracks: Vec<import::track::Finished>,
+    route: Option<moq_net::origin::Route>,
     catalog: catalog::Producer<()>,
     _broadcast: moq_net::broadcast::Producer,
-    anchor: clock::Anchor,
-    lanes: Vec<clock::Lane>,
+    clock: Clock,
+    timestamp_offset: Option<i128>,
     offset: Arc<Mutex<Option<i64>>>,
     status: StatusSlot,
     stopped: CancellationToken,
@@ -34,13 +35,18 @@ impl Publisher {
             .with_max_age(super::relay::RETENTION)
             .with_catalog(catalog::hang::Catalog::<()>::default());
         let catalog = catalog::Producer::new(&mut broadcast, config)?;
-        let anchor = clock::Anchor::new(catalog.clock());
+        let clock = catalog.clock();
         let video = &streams[0];
         let format = video_format(&video.codec, &video.initialization)?;
         let mut init = import::VideoInit::new(format, video_initialization(video).to_vec());
         init.hint.optimize_for_latency = Some(true);
-        let video =
-            import::Track::video(broadcast.reserve_track("0.video")?, catalog.reserve(), init)?;
+        let video = import::Track::video(
+            broadcast
+                .reserve_track("0.video")
+                .context("reserving MoQ video track")?,
+            catalog.reserve(),
+            init,
+        )?;
         let audio = &streams[1];
         let format = match audio.codec.as_str() {
             "aac" => import::AudioFormat::Aac,
@@ -49,23 +55,34 @@ impl Publisher {
             codec => bail!("MoQ direct audio codec is unsupported: {codec}"),
         };
         let audio = import::Track::audio(
-            broadcast.reserve_track("1.audio")?,
+            broadcast
+                .reserve_track("1.audio")
+                .context("reserving MoQ audio track")?,
             catalog.reserve(),
             import::AudioInit::new(format, audio.initialization.clone()),
         )?;
 
         Ok(Self {
             tracks: vec![video, audio],
+            finished_tracks: Vec::new(),
+            route: None,
             catalog,
             _broadcast: broadcast,
-            anchor,
-            lanes: vec![clock::Lane::default(), clock::Lane::default()],
+            clock,
+            timestamp_offset: None,
             offset,
             status,
             stopped,
             running: false,
             reorder_us: 0,
         })
+    }
+
+    pub(super) fn announce(&mut self, route: moq_net::origin::Route) -> Result<()> {
+        route.announce().context("announcing MoQ broadcast")?;
+        self.route = Some(route);
+
+        Ok(())
     }
 }
 
@@ -86,9 +103,9 @@ fn video_initialization(video: &ff_engine::EncodedStream) -> &[u8] {
 fn video_format(codec: &str, initialization: &[u8]) -> Result<import::VideoFormat> {
     Ok(match codec {
         "h264" if initialization.first() == Some(&1) => import::VideoFormat::Avc1,
-        "h264" => import::VideoFormat::Avc3,
+        "h264" => import::VideoFormat::H264,
         "hevc" if initialization.first() == Some(&1) => import::VideoFormat::Hvc1,
-        "hevc" => import::VideoFormat::Hev1,
+        "hevc" => import::VideoFormat::H265,
         "av1" => import::VideoFormat::Av01,
         "vp8" => import::VideoFormat::Vp8,
         "vp9" => import::VideoFormat::Vp9,
@@ -104,18 +121,15 @@ impl Publisher {
             .tracks
             .get_mut(stream)
             .context("invalid MoQ stream index")?;
-        // A common bias accommodates negative encoder priming DTS without
-        // changing track spacing. Anchor decode time, so reordered video PTS
-        // cannot anchor audio before the beginning of the broadcast clock.
         let timestamp = translate(
-            &mut self.anchor,
-            &mut self.lanes[stream],
+            &self.clock,
+            &mut self.timestamp_offset,
             pts_us,
             frame.dts_us,
         )?;
         let end = if frame.duration_us > 0 {
             let end = timestamp
-                .as_micros()
+                .as_micros()?
                 .checked_add(frame.duration_us as u128)
                 .context("MoQ frame end overflow")?;
             Some(moq_net::Timestamp::from_micros(u64::try_from(end)?)?)
@@ -131,7 +145,7 @@ impl Publisher {
             .with_context(|| format!("publishing MoQ stream {stream} frame"))?;
         if update_reorder {
             let reorder = std::time::Duration::from_micros(reorder_us);
-            let mut update = self.catalog.modify()?;
+            let mut update = self.catalog.modify(Some(timestamp))?;
             for video in update.video.renditions.values_mut() {
                 video.jitter = Some(video.jitter.unwrap_or_default().max(reorder));
             }
@@ -143,12 +157,9 @@ impl Publisher {
             // Audio has no keyframes: bound each group explicitly so live joins
             // and retention never depend on an indefinitely open audio group.
             track.cut(end).context("closing MoQ audio frame group")?;
-            let mapped = i64::try_from(timestamp.as_micros())?;
+            let mapped = i64::try_from(timestamp.as_micros()?)?;
             *self.offset.lock().unwrap_or_else(PoisonError::into_inner) =
                 mapped.checked_sub(pts_us);
-        }
-        if let Some(end) = end {
-            self.anchor.extend(end);
         }
         if !self.running {
             *self.status.lock().unwrap_or_else(PoisonError::into_inner) = PublicationStatus {
@@ -163,16 +174,19 @@ impl Publisher {
 }
 
 fn translate(
-    anchor: &mut clock::Anchor,
-    lane: &mut clock::Lane,
+    clock: &Clock,
+    offset: &mut Option<i128>,
     pts_us: i64,
     dts_us: i64,
 ) -> Result<moq_net::Timestamp> {
-    let source = u64::try_from(i128::from(dts_us) + (1_i128 << 60))?;
-    let decoded_at = anchor.translate(lane, moq_net::Timestamp::from_micros(source)?)?;
-    let pts = i128::try_from(decoded_at.as_micros())? + i128::from(pts_us) - i128::from(dts_us);
+    // Program timestamps already use one continuous timeline. Anchor the first
+    // decode timestamp and preserve both negative priming and reordered PTS.
+    let offset =
+        *offset.get_or_insert_with(|| i128::from(clock.now().value()) - i128::from(dts_us));
 
-    Ok(moq_net::Timestamp::from_micros(u64::try_from(pts)?)?)
+    Ok(moq_net::Timestamp::from_micros(u64::try_from(
+        i128::from(pts_us) + offset,
+    )?)?)
 }
 
 impl ff_engine::PacketSink for Publisher {
@@ -193,8 +207,8 @@ impl ff_engine::PacketSink for Publisher {
     }
 
     fn finish(&mut self) -> Result<()> {
-        for track in &mut self.tracks {
-            track.finish()?;
+        for track in self.tracks.drain(..) {
+            self.finished_tracks.push(track.finish()?);
         }
         self.catalog.finish()?;
         self.stopped.cancel();
@@ -271,21 +285,19 @@ mod tests {
 
     #[test]
     fn shared_decode_clock_preserves_negative_priming_and_b_frame_pts() {
-        let mut anchor = clock::Anchor::new(clock::Clock::new());
-        let mut video = clock::Lane::default();
-        let mut audio = clock::Lane::default();
-        let first = translate(&mut anchor, &mut video, 0, -80_000)
-            .unwrap()
-            .as_micros();
-        let priming = translate(&mut anchor, &mut audio, -21_333, -21_333)
-            .unwrap()
-            .as_micros();
-        let future = translate(&mut anchor, &mut video, 120_000, -40_000)
-            .unwrap()
-            .as_micros();
-        let reordered = translate(&mut anchor, &mut video, 40_000, 0)
-            .unwrap()
-            .as_micros();
+        let clock = Clock::new();
+        let mut offset = None;
+        let mut mapped = |pts, dts| {
+            translate(&clock, &mut offset, pts, dts)
+                .unwrap()
+                .as_micros()
+                .unwrap()
+        };
+        let first = mapped(0, -80_000);
+        let priming = mapped(-21_333, -21_333);
+        let future = mapped(120_000, -40_000);
+        let reordered = mapped(40_000, 0);
+
         assert_eq!(first - priming, 21_333);
         assert_eq!(future - first, 120_000);
         assert_eq!(reordered - first, 40_000);
@@ -336,7 +348,7 @@ mod tests {
             let frame = group.read_frame().await.unwrap().unwrap();
             let media = hang::container::Frame::decode(frame.payload).unwrap();
             assert_eq!(&media.payload[..], &payload);
-            times.push(media.timestamp.as_micros());
+            times.push(media.timestamp.as_micros().unwrap());
             assert!(group.read_frame().await.unwrap().is_none());
         }
         assert_eq!(times[1] - times[0], 21_333);

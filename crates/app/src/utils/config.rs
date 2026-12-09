@@ -5,7 +5,7 @@ use std::{
     str::FromStr,
 };
 
-use ff_engine::SourceInputOptions;
+use ff_engine::{HlsHttpAuth, SourceInputOptions};
 use flexi_logger::Level;
 use jiff::{civil::Time, tz::TimeZone};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,9 @@ use crate::{
 
 pub const DUMMY_LEN: f64 = 60.0;
 pub(crate) const ENGINE_AUDIO_SAMPLE_RATE: u32 = 48_000;
+
+const HLS_HTTP_URL: &str = "hls_http_url";
+const HLS_HTTP_AUTH: &str = "hls_http_auth";
 
 pub(crate) fn new_hls_muxer_options() -> BTreeMap<String, String> {
     BTreeMap::from([
@@ -1622,6 +1625,7 @@ impl Output {
         {
             return Err("muxer option names and values must not be empty".to_string());
         }
+        self.parse_hls_http_auth(self.hls_http_url()?.as_ref())?;
         // Also tolerate stale API payloads from before native MoQ publishing.
         if !matches!(self.mode, OutputMode::Stream | OutputMode::Moq)
             && !self.protocol_options.is_empty()
@@ -1679,7 +1683,7 @@ impl Output {
                     unreachable!("nonstandard output is handled separately")
                 }
             };
-            ff_engine::validate_muxer_options(muxer_name, &self.muxer_options)?;
+            ff_engine::validate_muxer_options(muxer_name, &self.engine_muxer_options())?;
             if self.mode == OutputMode::Stream {
                 ff_engine::validate_output_protocol_options(
                     self.stream_type.engine_stream_type(),
@@ -1756,6 +1760,102 @@ impl Output {
         }
 
         Ok(())
+    }
+
+    pub(crate) fn hls_http_url(&self) -> Result<Option<url::Url>, String> {
+        let Some(value) = self.muxer_options.get(HLS_HTTP_URL) else {
+            return Ok(None);
+        };
+        if self.mode != OutputMode::HLS {
+            return Err("HLS HTTP target requires an HLS output".into());
+        }
+
+        if self
+            .muxer_options
+            .get("ffplayout_packager")
+            .map(String::as_str)
+            != Some("native")
+        {
+            return Err("HTTP upload requires the native HLS packager".into());
+        }
+
+        let url = ff_engine::parse_hls_http_directory(value).map_err(|error| error.to_string())?;
+
+        if self.muxer_options.contains_key("hls_base_url") {
+            return Err("HLS HTTP upload requires relative playlist references".into());
+        }
+
+        Ok(Some(url))
+    }
+
+    fn parse_hls_http_auth(&self, url: Option<&url::Url>) -> Result<Option<HlsHttpAuth>, String> {
+        let Some(value) = self.muxer_options.get(HLS_HTTP_AUTH) else {
+            return Ok(None);
+        };
+
+        if !url.is_some_and(|url| url.scheme() == "https") {
+            return Err("HLS HTTP authentication requires an HTTPS upload URL".into());
+        }
+
+        let auth: HlsHttpAuth =
+            serde_json::from_str(value).map_err(|_| "invalid HLS HTTP authentication settings")?;
+
+        auth.validate().map_err(|error| error.to_string())?;
+
+        Ok(Some(auth))
+    }
+
+    pub(crate) fn hls_http_auth(&self, channel_id: i32) -> Result<Option<HlsHttpAuth>, String> {
+        let Some(auth) = self.parse_hls_http_auth(self.hls_http_url()?.as_ref())? else {
+            return Ok(None);
+        };
+        let prefix = format!("FFPLAYOUT_HLS_{channel_id}_");
+        let check = |name: &str| {
+            if channel_id > 0
+                && name
+                    .strip_prefix(&prefix)
+                    .is_some_and(|suffix| !suffix.is_empty())
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "HLS credential variable names must start with {prefix}"
+                ))
+            }
+        };
+
+        match &auth {
+            HlsHttpAuth::Basic { password_env, .. } => check(password_env)?,
+            HlsHttpAuth::Bearer { token_env } => check(token_env)?,
+            HlsHttpAuth::Headers { headers } => {
+                for variable in headers.values() {
+                    check(variable)?;
+                }
+            }
+            HlsHttpAuth::AwsSigv4 {
+                access_key_id_env,
+                secret_access_key_env,
+                session_token_env,
+                ..
+            } => {
+                check(access_key_id_env)?;
+                check(secret_access_key_env)?;
+
+                if let Some(variable) = session_token_env {
+                    check(variable)?;
+                }
+            }
+        }
+
+        Ok(Some(auth))
+    }
+
+    pub(crate) fn engine_muxer_options(&self) -> BTreeMap<String, String> {
+        let mut options = self.muxer_options.clone();
+
+        options.remove(HLS_HTTP_URL);
+        options.remove(HLS_HTTP_AUTH);
+        options
     }
 
     fn validate_hls_packager(&self) -> Result<(), String> {
@@ -3195,6 +3295,80 @@ mod output_tests {
             .insert("hls_time".to_string(), "30".to_string());
 
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn hls_http_target_validates_directory_urls_and_stays_out_of_engine_options() {
+        use super::HLS_HTTP_URL;
+
+        let mut hls = output(OutputMode::HLS);
+
+        hls.muxer_options
+            .insert("ffplayout_packager".into(), "native".into());
+
+        for value in [
+            "ftp://host/live/",
+            "https://host/live",
+            "https://host/live/#fragment",
+            "https://host/live/?token=upload",
+            "https://host/live%20hd/",
+        ] {
+            hls.muxer_options.insert(HLS_HTTP_URL.into(), value.into());
+
+            assert!(hls.hls_http_url().is_err());
+        }
+
+        let target = "https://host/live/";
+        hls.muxer_options.insert(HLS_HTTP_URL.into(), target.into());
+
+        assert_eq!(hls.hls_http_url().unwrap().unwrap().as_str(), target);
+        assert!(hls.validate().is_ok());
+        assert!(!hls.engine_muxer_options().contains_key(HLS_HTTP_URL));
+
+        for packager in [None, Some("ffmpeg")] {
+            hls.muxer_options.remove("ffplayout_packager");
+            if let Some(packager) = packager {
+                hls.muxer_options
+                    .insert("ffplayout_packager".into(), packager.into());
+            }
+
+            assert_eq!(
+                hls.validate().unwrap_err(),
+                "HTTP upload requires the native HLS packager"
+            );
+        }
+        hls.mode = OutputMode::Stream;
+        assert!(hls.hls_http_url().is_err());
+    }
+
+    #[test]
+    fn hls_http_output_auth_requires_https_and_channel_scoped_variables() {
+        use super::{HLS_HTTP_AUTH, HLS_HTTP_URL};
+
+        let mut hls = output(OutputMode::HLS);
+        hls.muxer_options.extend([
+            ("ffplayout_packager".into(), "native".into()),
+            (HLS_HTTP_URL.into(), "https://origin.example/live/".into()),
+            (
+                HLS_HTTP_AUTH.into(),
+                r#"{"type":"headers","headers":{"AccessKey":"FFPLAYOUT_HLS_4_BUNNY_KEY"}}"#.into(),
+            ),
+        ]);
+
+        assert!(hls.validate().is_ok());
+        assert!(hls.hls_http_auth(4).unwrap().is_some());
+        assert!(hls.hls_http_auth(40).is_err());
+        assert!(!hls.engine_muxer_options().contains_key(HLS_HTTP_AUTH));
+
+        hls.muxer_options
+            .insert(HLS_HTTP_URL.into(), "http://origin.example/live/".into());
+
+        assert!(hls.validate().unwrap_err().contains("HTTPS"));
+        assert!(hls.hls_http_auth(4).is_err());
+
+        hls.muxer_options.remove(HLS_HTTP_URL);
+
+        assert!(hls.validate().is_err());
     }
 
     #[test]

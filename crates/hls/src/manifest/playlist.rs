@@ -54,12 +54,17 @@ impl Playlist {
     }
 
     pub fn load(path: PathBuf) -> Result<Self> {
-        let mut playlist = Self::empty(path);
-        let content = match fs::read_to_string(&playlist.path) {
+        let content = match fs::read_to_string(&path) {
             Ok(content) => content,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(playlist),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::empty(path)),
             Err(error) => return Err(error).context("reading HLS resume playlist"),
         };
+
+        Self::parse(path, &content, true)
+    }
+
+    pub fn parse(path: PathBuf, content: &str, check_local_resources: bool) -> Result<Self> {
+        let mut playlist = Self::empty(path);
 
         ensure!(
             content.len() <= 4 * 1024 * 1024,
@@ -95,7 +100,9 @@ impl Playlist {
                     .and_then(|value| value.strip_suffix('"'))
                     .context("invalid native HLS initialization map")?;
                 ensure!(safe_name(uri), "invalid HLS initialization resource: {uri}");
-                playlist.check_resource(uri)?;
+                if check_local_resources {
+                    playlist.check_resource(uri)?;
+                }
                 initialization = Some(uri.to_owned());
             } else if let Some(value) = line.strip_prefix("#EXT-X-PROGRAM-DATE-TIME:") {
                 date = Some(value.to_owned());
@@ -116,7 +123,9 @@ impl Playlist {
                     playlist.segments.len() < 10_000,
                     "too many HLS resume segments"
                 );
-                playlist.check_resource(line)?;
+                if check_local_resources {
+                    playlist.check_resource(line)?;
+                }
                 playlist.segments.push_back(Segment {
                     sequence,
                     uri: line.to_owned(),
@@ -346,18 +355,20 @@ impl Playlist {
         None
     }
 
-    pub fn trim_before(&mut self, first: u64) {
+    pub fn trim_before(&mut self, first: u64, retain_files: bool) {
         while let Some(old) = self
             .segments
             .pop_front_if(|segment| segment.sequence < first)
         {
             self.discontinuity_sequence += u64::from(old.discontinuity);
-            self.retired.push_back(self.parent().join(&old.uri));
-            self.evicted.push(old);
+            if retain_files {
+                self.retired.push_back(self.parent().join(&old.uri));
+                self.evicted.push(old);
+            }
         }
     }
 
-    pub fn stage(&mut self, shared_audio: bool, surround_audio: bool) -> Result<StagedFile> {
+    pub fn render(&self, shared_audio: bool, surround_audio: bool) -> Result<String> {
         let sequence = self.segments.front().map_or(0, |segment| segment.sequence);
         let version = if self
             .segments
@@ -402,6 +413,12 @@ impl Playlist {
 
             write!(text, "#EXTINF:{:.6},\n{}\n", segment.duration, segment.uri)?;
         }
+
+        Ok(text)
+    }
+
+    pub fn stage(&self, shared_audio: bool, surround_audio: bool) -> Result<StagedFile> {
+        let text = self.render(shared_audio, surround_audio)?;
 
         if let Some((grace, resources)) = &self.replaced_resources {
             let until = SystemTime::now() + *grace;

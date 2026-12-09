@@ -1,10 +1,15 @@
-use std::{fmt::Write as _, ops::Range};
+use std::{
+    ffi::{CStr, CString},
+    fmt::Write as _,
+    ops::Range,
+    ptr,
+};
 
 use anyhow::{Context, Result};
 use ffmpeg_next::{
     ChannelLayout, DictionaryRef, Packet,
     codec::packet::{Mut as PacketMut, Ref as PacketRef},
-    ffi, frame,
+    ffi, format, frame,
 };
 
 pub(crate) use ff_graphics::ffmpeg::reference_video_frame;
@@ -168,6 +173,35 @@ pub(crate) fn trim_audio_start(input: &frame::Audio, skip: usize) -> Result<fram
     }
 
     Ok(result)
+}
+
+/// Allocate an output context without opening its I/O.
+pub(crate) fn unopened_output(path: &str, format: &CStr) -> Result<format::context::Output> {
+    let path = CString::new(path).context("output path contains a null byte")?;
+
+    unsafe {
+        let mut context = ptr::null_mut();
+        let result = ffi::avformat_alloc_output_context2(
+            &mut context,
+            ptr::null_mut(),
+            format.as_ptr(),
+            path.as_ptr(),
+        );
+
+        if result < 0 {
+            if !context.is_null() {
+                ffi::avformat_free_context(context);
+            }
+
+            return Err(ffmpeg_next::Error::from(result).into());
+        }
+
+        if context.is_null() {
+            return Err(ffmpeg_next::Error::Unknown.into());
+        }
+
+        Ok(format::context::Output::wrap(context))
+    }
 }
 
 #[cfg(test)]
