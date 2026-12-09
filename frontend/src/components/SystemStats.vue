@@ -62,7 +62,7 @@ const history = shallowRef<SystemSample[]>([])
 const latest = computed(() => history.value.at(-1))
 const sampleExpired = ref(false)
 const { start: restartSampleTimeout } = useTimeoutFn(() => (sampleExpired.value = true), 4000, { immediate: false })
-const stale = computed(() => latest.value !== undefined && (sampleExpired.value || status.value !== 'OPEN'))
+const stale = computed(() => latest.value !== undefined && sampleExpired.value)
 function formatSize(bytes: number | undefined) {
     if (bytes === undefined) return '—'
     return Math.abs(bytes) < 1024 ? `${n(bytes, measurementFormat)} B` : fileSize(bytes)
@@ -208,11 +208,15 @@ watch(data, (sample) => {
             <div class="grid grid-cols-2 gap-2">
                 <div>
                     <strong style="color: var(--system-chart-received)">{{ t('system.in') }}:</strong>
-                    {{ latest?.received == null ? '—' : `${formatSize(latest.received)}/s` }}
+                    <span class="whitespace-nowrap tabular-nums">
+                        {{ latest?.received == null ? '—' : `${formatSize(latest.received)}/s` }}
+                    </span>
                 </div>
                 <div>
                     <strong style="color: var(--system-chart-sent)">{{ t('system.out') }}:</strong>
-                    {{ latest?.sent == null ? '—' : `${formatSize(latest.sent)}/s` }}
+                    <span class="whitespace-nowrap tabular-nums">
+                        {{ latest?.sent == null ? '—' : `${formatSize(latest.sent)}/s` }}
+                    </span>
                 </div>
                 <div>{{ formatSize(sysStat.network?.total_in) }}</div>
                 <div>{{ formatSize(sysStat.network?.total_out) }}</div>
