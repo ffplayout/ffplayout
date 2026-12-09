@@ -10,7 +10,18 @@ import { initAuthChannel } from './stores/auth.ts'
 import App from './App.vue'
 import router from './router/index.ts'
 
+declare module 'pinia' {
+    export interface PiniaCustomProperties {
+        $navigateToLogin: () => Promise<void>
+    }
+}
+
 const app = createApp(App)
+const pinia = createPinia().use(() => ({
+    async $navigateToLogin() {
+        await router.push({ name: 'login' })
+    },
+}))
 
 const head = createHead({
     init: [
@@ -24,7 +35,7 @@ const head = createHead({
 
 app.use(i18nInstance)
 app.use(head)
-app.use(createPinia())
+app.use(pinia)
 initAuthChannel()
 app.use(router)
 

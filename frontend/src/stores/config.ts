@@ -88,13 +88,8 @@ export const useConfig = defineStore('config', {
         },
 
         async logout() {
-            const authStore = useAuth()
-            // Stores run outside of component setup, where `useRouter()` has no
-            // injection context. Import lazily: the router imports this store.
-            const { default: router } = await import('@/router')
-
-            await authStore.logout()
-            await router.push({ name: 'login' })
+            await useAuth().logout()
+            await this.$navigateToLogin()
         },
 
         async getChannelConfig() {
