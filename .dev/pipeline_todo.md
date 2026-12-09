@@ -317,17 +317,3 @@ before a hardware encoder. Treat a full hardware path as a separate project.
 **Acceptance criteria:** each advertised path is feature-gated, observable in
 logs/capabilities, has a CPU fallback, and is tested without regressing the
 existing CPU pipeline.
-
-## 12. Failover across ffplayout instances
-
-Support automatic takeover by one of several configured standby instances when
-the active ffplayout instance or its program output fails.
-
-- [ ] Define how instances share or replicate channel configuration, schedules,
-  and playout state so a standby can resume at the intended program position.
-- [ ] Detect unhealthy playout or stale output and select a healthy standby.
-  Ensure only one instance publishes to a shared destination, including during
-  network partitions and when the previous instance returns.
-- [ ] Define failback behavior and expose the active instance and takeover reason.
-- [ ] Test process and host failure, loss of output, a network partition, and
-  recovery. Measure the interruption at the playback endpoint.
