@@ -5,13 +5,19 @@ automatic failover when the active instance or its program output fails.
 
 ## Two instances with planned handover
 
-- [ ] Allow the active instance to hand over a channel explicitly before
-  maintenance or as part of graceful shutdown while the peer is reachable.
+- [ ] Allow an explicit handover request while the peer is reachable. An
+  optional host or guest shutdown hook can make the same request before
+  poweroff or reboot, while ffplayout and networking are still available.
   The standby confirms it is ready. The active instance stops publishing and
   persists its standby role before sending the release. The peer persists the
   release, starts publishing, and acknowledges the handover. Retrying the same
   release must be safe, and the previous active instance starts in standby
   after a reboot.
+- [ ] Keep ffplayout package updates, `systemctl reload`, and `systemctl restart`
+  free of handover signals. Treat `SIGTERM`, `ExecStop`, and `ExecStopPost` as
+  service lifecycle events. Preserve the active role across a routine restart
+  unless an explicit handover or manual takeover has changed it. Test that
+  updates and service reloads or restarts never send a release to the standby.
 - [ ] On heartbeat loss without a release, alert the operator and offer manual
   takeover after confirming that the previous instance has stopped publishing.
   For HLS, report whether a media playlist at the origin still advances as an
