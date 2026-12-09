@@ -149,15 +149,15 @@ watch(data, (sample) => {
             <div class="text-xl">{{ t('system.load') }}</div>
             <div class="grid grid-cols-3 gap-2">
                 <div>
-                    <strong style="color: var(--system-chart-load-1)">1 min</strong>
+                    <strong style="color: var(--system-chart-load-1)">1 min:</strong>
                     {{ n(sysStat.load.one, measurementFormat) }}
                 </div>
                 <div>
-                    <strong style="color: var(--system-chart-load-5)">5 min</strong>
+                    <strong style="color: var(--system-chart-load-5)">5 min:</strong>
                     {{ n(sysStat.load.five, measurementFormat) }}
                 </div>
                 <div>
-                    <strong style="color: var(--system-chart-load-15)">15 min</strong>
+                    <strong style="color: var(--system-chart-load-15)">15 min:</strong>
                     {{ n(sysStat.load.fifteen, measurementFormat) }}
                 </div>
             </div>
