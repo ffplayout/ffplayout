@@ -208,12 +208,14 @@ watch(data, (sample) => {
             <div class="grid grid-cols-2 gap-2">
                 <div>
                     <strong style="color: var(--system-chart-received)">{{ t('system.in') }}:</strong>
+                    {{ ' ' }}
                     <span class="whitespace-nowrap tabular-nums">
                         {{ latest?.received == null ? '—' : `${formatSize(latest.received)}/s` }}
                     </span>
                 </div>
                 <div>
                     <strong style="color: var(--system-chart-sent)">{{ t('system.out') }}:</strong>
+                    {{ ' ' }}
                     <span class="whitespace-nowrap tabular-nums">
                         {{ latest?.sent == null ? '—' : `${formatSize(latest.sent)}/s` }}
                     </span>
