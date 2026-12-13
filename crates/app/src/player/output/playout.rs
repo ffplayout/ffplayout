@@ -372,7 +372,9 @@ async fn play_loop(
             &node.source
         };
 
-        if node.audio.is_empty() {
+        if node.fallback_deadline.is_some() {
+            info!(channel = id; "Pad program to the broadcast day boundary");
+        } else if node.audio.is_empty() {
             info!(channel = id;
                 "Play for <span class=\"log-number\">{}</span>: <span class=\"log-addr\">{}</span>",
                 sec_to_time(node.out - node.seek),
@@ -407,6 +409,7 @@ async fn play_loop(
                     input_options: node.effective_input_options.clone(),
                     seek_seconds: (node.seek > 0.0).then_some(node.seek),
                     duration_seconds: duration,
+                    fallback_deadline: node.fallback_deadline,
                     external_audio_path: (!node.audio.is_empty()).then(|| node.audio.clone()),
                     subtitles_media_path: subtitle_media_path(config, &node.source),
                     logo_fade: LogoFade {

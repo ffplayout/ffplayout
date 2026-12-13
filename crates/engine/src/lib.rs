@@ -69,7 +69,9 @@ pub use output::parallel::{
 };
 pub use output::resolved_variant_playlist_path;
 use output::{FrameOutput, Output, PlaybackStopped};
-use playout::{PlaybackRestart, PlaybackSkipped, Timeline, write_fallback};
+use playout::{
+    FallbackEnd, PlaybackRestart, PlaybackSkipped, Timeline, write_fallback, write_fallback_until,
+};
 pub use utils::source::SourceInputOptions;
 pub use utils::{
     clock,
@@ -131,6 +133,8 @@ pub struct ClipPlaybackOptions {
     pub input_options: SourceInputOptions,
     pub seek_seconds: Option<f64>,
     pub duration_seconds: Option<f64>,
+    /// For an empty source, fill the program clock up to this deadline.
+    pub fallback_deadline: Option<Instant>,
     pub external_audio_path: Option<String>,
     pub subtitles_media_path: Option<String>,
     pub logo_fade: LogoFade,
@@ -144,6 +148,7 @@ impl Default for ClipPlaybackOptions {
             input_options: SourceInputOptions::default(),
             seek_seconds: None,
             duration_seconds: None,
+            fallback_deadline: None,
             external_audio_path: None,
             subtitles_media_path: None,
             logo_fade: LogoFade::default(),
@@ -195,6 +200,7 @@ struct PlayOptions<'a> {
     input_options: &'a SourceInputOptions,
     seek_seconds: Option<f64>,
     duration_seconds: Option<f64>,
+    fallback_end: Option<FallbackEnd>,
     external_audio_path: Option<&'a str>,
     subtitles_media_path: Option<&'a str>,
     logo_fade: LogoFade,
@@ -391,6 +397,7 @@ impl AsyncPlayout {
                 input_options: SourceInputOptions::default(),
                 seek_seconds,
                 duration_seconds,
+                fallback_deadline: None,
                 external_audio_path,
                 subtitles_media_path,
                 logo_fade,
@@ -727,6 +734,7 @@ impl Playout {
                     input_options: &Default::default(),
                     seek_seconds: None,
                     duration_seconds: None,
+                    fallback_end: None,
                     external_audio_path: None,
                     subtitles_media_path: None,
                     logo_fade: LogoFade::default(),
@@ -825,6 +833,7 @@ impl Playout {
                 input_options: SourceInputOptions::default(),
                 seek_seconds,
                 duration_seconds,
+                fallback_deadline: None,
                 external_audio_path: external_audio_path.map(str::to_string),
                 subtitles_media_path: subtitles_media_path.map(str::to_string),
                 logo_fade,
@@ -845,6 +854,7 @@ impl Playout {
             input_options,
             seek_seconds,
             duration_seconds,
+            fallback_deadline,
             external_audio_path,
             subtitles_media_path,
             logo_fade,
@@ -869,6 +879,11 @@ impl Playout {
                 live.set_benchmark(Some(benchmark.clone()));
             }
 
+            let fallback_end = fallback_deadline.map(|deadline| {
+                self.output
+                    .desktop_media_time_at(deadline)
+                    .map_or(FallbackEnd::Deadline(deadline), FallbackEnd::ProgramTimeUs)
+            });
             let operation = self.output.run_desktop(benchmark, move |output| {
                 let result = play_program_clip(
                     output,
@@ -884,6 +899,7 @@ impl Playout {
                         input_options: &input_options,
                         seek_seconds,
                         duration_seconds,
+                        fallback_end,
                         external_audio_path: external_audio_path.as_deref(),
                         subtitles_media_path: subtitles_media_path.as_deref(),
                         logo_fade,
@@ -934,6 +950,7 @@ impl Playout {
                 input_options: &input_options,
                 seek_seconds,
                 duration_seconds,
+                fallback_end: fallback_deadline.map(FallbackEnd::Deadline),
                 external_audio_path: external_audio_path.as_deref(),
                 subtitles_media_path: subtitles_media_path.as_deref(),
                 logo_fade,
@@ -1079,15 +1096,22 @@ fn play_to_output<O: FrameOutput>(
                 );
             }
 
-            match write_fallback(
-                path,
-                config,
-                timeline,
-                output,
-                fallback_start,
-                duration,
-                playback_control,
-            ) {
+            let fallback = match options.fallback_end {
+                Some(end) if path.is_empty() => {
+                    write_fallback_until(config, timeline, output, end, playback_control)
+                }
+                _ => write_fallback(
+                    path,
+                    config,
+                    timeline,
+                    output,
+                    fallback_start,
+                    duration,
+                    playback_control,
+                ),
+            };
+
+            match fallback {
                 Ok(()) => {
                     timeline.finish_logo_fade(options.logo_fade);
 
@@ -1297,6 +1321,7 @@ mod tests {
                         input_options: &Default::default(),
                         seek_seconds: Some(1.0),
                         duration_seconds: Some(0.4),
+                        fallback_end: None,
                         external_audio_path: None,
                         subtitles_media_path: None,
                         logo_fade: Default::default(),
@@ -1367,6 +1392,7 @@ mod tests {
                 input_options: &Default::default(),
                 seek_seconds: Some(2.0),
                 duration_seconds: Some(1.0),
+                fallback_end: None,
                 external_audio_path: None,
                 subtitles_media_path: None,
                 logo_fade: LogoFade::default(),

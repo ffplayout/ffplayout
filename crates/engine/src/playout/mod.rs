@@ -1,4 +1,4 @@
-use std::{error::Error, fmt, time::Instant};
+use std::{error::Error, fmt, sync::PoisonError, time::Instant};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use ffmpeg_next::{
@@ -2412,6 +2412,90 @@ pub(crate) fn write_fallback<O: FrameOutput>(
     let audio_end = start
         .audio_pts
         .saturating_add((duration * f64::from(cfg.sample_rate)).ceil() as i64);
+    write_fallback_to(
+        label,
+        cfg,
+        timeline,
+        output,
+        video_end,
+        audio_end,
+        playback_control,
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FallbackEnd {
+    Deadline(Instant),
+    #[cfg(feature = "desktop-base")]
+    ProgramTimeUs(i64),
+}
+
+pub(crate) fn write_fallback_until<O: FrameOutput>(
+    cfg: &OutputConfig,
+    timeline: &mut Timeline,
+    output: &mut O,
+    end: FallbackEnd,
+    playback_control: &PlaybackControl,
+) -> Result<()> {
+    let target_us = match end {
+        #[cfg(feature = "desktop-base")]
+        FallbackEnd::ProgramTimeUs(target_us) => target_us,
+        FallbackEnd::Deadline(deadline) => {
+            let target_us = output.playout_clock().and_then(|clock| {
+                clock
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .media_time_at(deadline)
+            });
+            let Some(target_us) = target_us else {
+                let duration = deadline.saturating_duration_since(Instant::now());
+
+                if duration.is_zero() {
+                    return Ok(());
+                }
+
+                return write_fallback(
+                    "",
+                    cfg,
+                    timeline,
+                    output,
+                    *timeline,
+                    duration.as_secs_f64(),
+                    playback_control,
+                );
+            };
+
+            target_us
+        }
+    };
+    let video_end = target_us.rescale_with(rescale::TIME_BASE, cfg.video_time_base, Rounding::Up);
+
+    if video_end <= timeline.video_pts {
+        return Ok(());
+    }
+
+    let audio_end = video_end.rescale_with(cfg.video_time_base, cfg.audio_time_base, Rounding::Up);
+
+    write_fallback_to(
+        "",
+        cfg,
+        timeline,
+        output,
+        video_end,
+        audio_end,
+        playback_control,
+    )
+}
+
+fn write_fallback_to<O: FrameOutput>(
+    label: &str,
+    cfg: &OutputConfig,
+    timeline: &mut Timeline,
+    output: &mut O,
+    video_end: i64,
+    audio_end: i64,
+    playback_control: &PlaybackControl,
+) -> Result<()> {
     let mut overlays = FallbackOverlays::new(
         label,
         cfg,

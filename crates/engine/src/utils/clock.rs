@@ -35,6 +35,21 @@ impl PlayoutClock {
         })
     }
 
+    /// Project a deadline onto the current clock without changing its anchor.
+    pub(crate) fn media_time_at(&self, instant: Instant) -> Option<i64> {
+        let wall = self.anchor_wall?;
+        let seconds = if instant >= wall {
+            instant.duration_since(wall).as_secs_f64()
+        } else {
+            -wall.duration_since(instant).as_secs_f64()
+        };
+
+        Some(
+            self.anchor_media_us
+                .saturating_add((seconds * 1_000_000.0 * self.rate) as i64),
+        )
+    }
+
     pub(crate) fn start_if_needed(&mut self, media_us: i64) {
         if self.anchor_wall.is_none() {
             self.anchor_wall = Some(Instant::now());

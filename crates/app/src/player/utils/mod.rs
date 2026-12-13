@@ -6,7 +6,7 @@ use std::{
     process::exit,
     str::FromStr,
     sync::{Arc, LazyLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ff_engine::SourceInputOptions;
@@ -409,6 +409,9 @@ pub struct Media {
     #[serde(default, skip_serializing, skip_deserializing)]
     pub is_placeholder: bool,
 
+    #[serde(skip)]
+    pub(crate) fallback_deadline: Option<Instant>,
+
     #[serde(default, skip_serializing)]
     pub unit: ProcessUnit,
 }
@@ -468,6 +471,7 @@ impl Media {
             next_ad: false,
             skip: false,
             is_placeholder: false,
+            fallback_deadline: None,
             unit: Decoder,
         }
     }
@@ -575,6 +579,7 @@ impl Default for Media {
             next_ad: false,
             skip: false,
             is_placeholder: false,
+            fallback_deadline: None,
             unit: Decoder,
         }
     }

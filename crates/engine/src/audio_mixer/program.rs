@@ -900,6 +900,7 @@ mod tests {
                         input_options: &Default::default(),
                         seek_seconds: None,
                         duration_seconds: Some(1.0),
+                        fallback_end: None,
                         external_audio_path: None,
                         subtitles_media_path: None,
                         logo_fade: crate::LogoFade::default(),

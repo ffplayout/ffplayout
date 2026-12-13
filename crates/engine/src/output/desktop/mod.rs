@@ -447,6 +447,10 @@ impl DesktopOutput {
         ))
     }
 
+    pub(super) fn media_time_at(&mut self, deadline: Instant) -> Option<i64> {
+        self.renderer.media_time_at(deadline, Instant::now())
+    }
+
     pub(super) fn run_operation<T, F>(&mut self, benchmark: BenchHandle, operation: F) -> Result<T>
     where
         T: Send + 'static,
@@ -1455,17 +1459,33 @@ impl DesktopRenderer {
     }
 
     fn played_audio_samples(&mut self) -> u64 {
+        self.played_audio_samples_at(Instant::now())
+    }
+
+    fn played_audio_samples_at(&mut self, now: Instant) -> u64 {
         let queued = self.queued_audio_samples();
         let allow_underflow = self.audio_started
             && queued == 0
             && self.pending_audio_samples == 0
             && self.video_queue.len() == VIDEO_CHANNEL_CAPACITY;
-        self.audio_clock.position(
-            self.submitted_audio_samples,
-            queued,
-            Instant::now(),
-            allow_underflow,
-        )
+        self.audio_clock
+            .position(self.submitted_audio_samples, queued, now, allow_underflow)
+    }
+
+    fn media_time_at(&mut self, deadline: Instant, now: Instant) -> Option<i64> {
+        if !self.audio_started {
+            return None;
+        }
+
+        let played = self.played_audio_samples_at(now) as i64;
+        let played_us = played.rescale(Rational(1, self.sample_rate as i32), (1, 1_000_000));
+        let offset_us = if deadline >= now {
+            deadline.duration_since(now).as_micros() as i64
+        } else {
+            -(now.duration_since(deadline).as_micros() as i64)
+        };
+
+        Some(played_us.saturating_add(offset_us))
     }
 
     fn prebuffer_samples(&self) -> u64 {
@@ -2670,6 +2690,66 @@ mod tests {
     #[test]
     fn embedded_desktop_icon_is_valid() {
         assert!(desktop_window_icon().is_ok());
+    }
+
+    #[test]
+    fn deadline_padding_accounts_for_desktop_audio_still_in_the_queue() {
+        use crate::playout::{FallbackEnd, Timeline, write_fallback_until};
+
+        #[derive(Default)]
+        struct CapturedPadding {
+            video_frames: usize,
+            audio_samples: usize,
+        }
+
+        impl FrameOutput for CapturedPadding {
+            fn audio_frame_size(&self) -> usize {
+                1_024
+            }
+
+            fn encode_video(&mut self, _: &frame::Video) -> Result<()> {
+                self.video_frames += 1;
+                Ok(())
+            }
+
+            fn encode_audio(&mut self, frame: &frame::Audio) -> Result<()> {
+                assert!(frame.plane::<f32>(0).iter().all(|sample| *sample == 0.0));
+                self.audio_samples += frame.samples();
+                Ok(())
+            }
+        }
+
+        let mut renderer = headless_audio_renderer();
+        let now = Instant::now();
+        let deadline = now + Duration::from_millis(500);
+        let config = OutputConfig::new(32, 16, 25, 48_000);
+        let mut timeline = Timeline::new();
+        let mut output = CapturedPadding::default();
+
+        assert!(renderer.media_time_at(deadline, now).is_none());
+        renderer.audio_started = true;
+        renderer.submitted_audio_samples = 48_000;
+        renderer
+            .audio
+            .queue(&[0.0; 8_576 * AUDIO_CHANNELS])
+            .unwrap();
+        timeline.reanchor(25, 48_000);
+
+        let target = renderer.media_time_at(deadline, now).unwrap();
+
+        assert_eq!(target, 1_300_000);
+        write_fallback_until(
+            &config,
+            &mut timeline,
+            &mut output,
+            FallbackEnd::ProgramTimeUs(target),
+            &crate::PlaybackControl::default(),
+        )
+        .unwrap();
+
+        assert_eq!(timeline.video_pts(), 33);
+        assert_eq!(output.video_frames, 8);
+        assert_eq!(output.audio_samples, 15_360);
     }
 
     fn headless_audio_renderer() -> DesktopRenderer {

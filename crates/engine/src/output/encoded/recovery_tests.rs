@@ -556,6 +556,185 @@ fn paced_hls_rollover_keeps_continuous_packets_after_a_delay_or_padding() {
 }
 
 #[test]
+fn paced_hls_rollover_places_the_first_clip_at_the_program_deadline() {
+    assert_hls_rollover_deadline(false);
+}
+
+#[test]
+fn parallel_native_hls_rollover_places_the_first_clip_at_the_program_deadline() {
+    assert_hls_rollover_deadline(true);
+}
+
+fn assert_hls_rollover_deadline(parallel: bool) {
+    use std::{path::Path, time::Instant};
+
+    use crate::{
+        ClipPlaybackOptions, ClipResult, OutputDestination, OutputTarget, Playout,
+        output::FrameOutput,
+    };
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests_assets/storage/media_sorted/DarkGray_00-00-10.mp4");
+    let source = source.to_str().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let playlist = directory.path().join("stream.m3u8");
+    let mut config = OutputConfig::new(160, 90, 25, 48_000);
+
+    config
+        .video_options
+        .insert("preset".into(), "ultrafast".into());
+    config
+        .video_options
+        .insert("tune".into(), "zerolatency".into());
+
+    let mut playout = if parallel {
+        let mut destination = config.clone();
+
+        destination
+            .muxer_options
+            .insert("ffplayout_packager".into(), "native".into());
+        config.destinations.push(OutputDestination {
+            id: 1,
+            config: destination,
+            target: OutputTarget::Hls {
+                playlist: playlist.to_str().unwrap().into(),
+                variants: Vec::new(),
+                subtitle: None,
+                segment_seconds: 1,
+                list_size: 8,
+            },
+        });
+        Playout::open_parallel(config, 1.0).unwrap()
+    } else {
+        Playout::open_hls(playlist.to_str().unwrap(), config, 1.0, &[], None, 1, 8).unwrap()
+    };
+    let clock = playout.output.playout_clock().expect("HLS must be paced");
+    let play = |playout: &mut Playout, path: &str, duration| {
+        playout
+            .play_clip(
+                path,
+                ClipPlaybackOptions {
+                    duration_seconds: Some(duration),
+                    ..Default::default()
+                },
+                &mut None,
+            )
+            .unwrap()
+    };
+
+    assert!(matches!(
+        play(&mut playout, source, 0.32),
+        ClipResult::Played
+    ));
+
+    let now = Instant::now();
+    let media_now = clock.lock().unwrap().media_time_at(now).unwrap();
+    let gap = Duration::from_micros(media_now.abs_diff(1_250_000));
+    let boundary = if media_now < 1_250_000 {
+        now + gap
+    } else {
+        now - gap
+    };
+
+    // The old fixed duration would have ended at 1.12 s. Submitting the same
+    // deadline again must leave the already queued black and silence intact.
+    for _ in 0..2 {
+        let result = playout
+            .play_clip(
+                "",
+                ClipPlaybackOptions {
+                    duration_seconds: Some(0.785),
+                    fallback_deadline: Some(boundary),
+                    ..Default::default()
+                },
+                &mut None,
+            )
+            .unwrap();
+
+        assert!(matches!(result, ClipResult::Fallback { .. }));
+    }
+
+    assert!(matches!(
+        play(&mut playout, source, 1.2),
+        ClipResult::Played
+    ));
+    playout.finish().unwrap();
+
+    assert!(Instant::now() >= boundary);
+
+    // Close the captured live window so the demuxer can read it to EOF.
+    let manifest = fs::read_to_string(&playlist).unwrap();
+    fs::write(&playlist, format!("{manifest}#EXT-X-ENDLIST\n")).unwrap();
+
+    let mut input = format::input(&playlist).unwrap();
+    let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+    let video_index = stream.index();
+    let video_time_base = stream.time_base();
+    let mut decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
+        .unwrap()
+        .decoder()
+        .video()
+        .unwrap();
+    let mut video = ffmpeg::frame::Video::empty();
+    let mut video_frames = Vec::new();
+    let mut audio_packets = Vec::new();
+    let mut collect_video = |decoder: &mut ffmpeg::decoder::Video| {
+        while decoder.receive_frame(&mut video).is_ok() {
+            let pts = video
+                .pts()
+                .unwrap()
+                .rescale(video_time_base, (1, 1_000_000));
+            let row = video.stride(0) * (video.height() as usize / 2);
+            let black = video.data(0)[row..row + video.width() as usize]
+                .iter()
+                .all(|luma| *luma < 32);
+
+            video_frames.push((pts, black));
+        }
+    };
+
+    for (stream, packet) in input.packets() {
+        if stream.index() == video_index {
+            decoder.send_packet(&packet).unwrap();
+            collect_video(&mut decoder);
+        } else if stream.parameters().medium() == ffmpeg::media::Type::Audio {
+            audio_packets.push(
+                packet
+                    .pts()
+                    .unwrap()
+                    .rescale(stream.time_base(), (1, 1_000_000)),
+            );
+        }
+    }
+
+    decoder.send_eof().unwrap();
+    collect_video(&mut decoder);
+
+    let start = video_frames[0].0;
+
+    assert_eq!(
+        video_frames.len(),
+        62,
+        "expected 1.28 s to the boundary and the full 1.2 s clip"
+    );
+    assert!(!video_frames[0].1);
+    assert!(video_frames[8..32].iter().all(|(_, black)| *black));
+    assert!(!video_frames[32].1, "the first new frame is due at 1.28 s");
+
+    for (index, (pts, _)) in video_frames.into_iter().enumerate() {
+        assert_eq!(pts - start, index as i64 * 40_000);
+    }
+
+    assert!((audio_packets[0] - start).abs() <= 22_000);
+    assert!(
+        audio_packets
+            .windows(2)
+            .all(|pair| (pair[1] - pair[0] - 21_333).abs() <= 2)
+    );
+    assert!((audio_packets.last().unwrap() - start - 2_480_000).abs() < 45_000);
+}
+
+#[test]
 fn dropping_a_live_hls_muxer_releases_its_paths_for_resume() {
     let fixture = Fixture::new();
     let mut output = fixture.open();

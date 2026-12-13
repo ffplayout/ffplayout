@@ -310,6 +310,15 @@ impl Output {
     }
 
     #[cfg(feature = "desktop-base")]
+    pub(crate) fn desktop_media_time_at(&mut self, deadline: std::time::Instant) -> Option<i64> {
+        if let OutputKind::Desktop(output) = &mut self.kind {
+            return output.media_time_at(deadline);
+        }
+
+        None
+    }
+
+    #[cfg(feature = "desktop-base")]
     pub(crate) fn run_desktop<T, F>(&mut self, benchmark: BenchHandle, operation: F) -> Result<T>
     where
         T: Send + 'static,
