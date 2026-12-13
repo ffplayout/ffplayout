@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     player::utils::{
         JsonPlaylist, Media, detect_audio_silence, is_close, is_live_source, is_remote,
-        sec_to_time, time_to_sec,
+        media_path_for_log, sec_to_time, time_to_sec,
     },
     utils::{config::PlayoutConfig, errors::ProcessError, time_machine::time_now},
 };
@@ -77,7 +77,7 @@ async fn check_media(
     if !node.audio.is_empty() && node.probe_audio.is_none() {
         error_list.push(format!(
             "Engine probe returned no metadata for external audio: {}",
-            node.audio
+            media_path_for_log(&node.audio)
         ));
     }
 
@@ -99,15 +99,18 @@ async fn check_media(
         .await
         {
             Ok(result) if result.silent => {
-                error_list.push("Audio is totally silent!".to_string());
+                error_list.push(format!(
+                    "Audio is totally silent: {}",
+                    media_path_for_log(audio_source)
+                ));
             }
             Ok(_) => {}
             Err(_) if cancel_token.is_cancelled() => return Ok(()),
             Err(error) => {
                 error!(channel = id;
-                    "<span class=\"log-gray\">[Validation]</span> Silence detection failed on position <span class=\"log-number\">{pos}</span> - {}: <span class=\"log-addr\">{}</span>: {error}",
+                    "<span class=\"log-gray\">[Validation]</span> Silence detection failed on position <span class=\"log-number\">{pos}</span> - {}: {}: {error}",
                     format_validation_position(begin),
-                    node.source
+                    media_path_for_log(audio_source)
                 );
             }
         }
@@ -310,14 +313,7 @@ pub async fn validate_playlist(
 
             reuse_playlist_probes(item, validated);
 
-            if item.audio.is_empty() {
-                if let Err(e) = item.add_probe(false).await {
-                    error!(channel = id;
-                        "<span class=\"log-gray\">[Validation]</span> Error on position <span class=\"log-number\">{pos:0>3}</span> - <span class=\"log-number\">{}</span>: {e}",
-                        format_validation_position(begin)
-                    );
-                }
-            } else if let Err(e) = item.add_probe(true).await {
+            if let Err(e) = item.add_probe(true).await {
                 error!(channel = id;
                     "<span class=\"log-gray\">[Validation]</span> Error on position <span class=\"log-number\">{pos:0>3}</span> - <span class=\"log-number\">{}</span>: {e}",
                     format_validation_position(begin)

@@ -428,7 +428,7 @@ impl LocalStorage {
                     if fillers.is_none()
                         && let Err(e) = media.add_probe(false).await
                     {
-                        error!(channel = id; "{e:?}");
+                        error!(channel = id; "{e}");
                     };
 
                     filler_list.push(media);
@@ -458,7 +458,7 @@ impl LocalStorage {
             if fillers.is_none()
                 && let Err(e) = media.add_probe(false).await
             {
-                error!(channel = id; "{e:?}");
+                error!(channel = id; "{e}");
             };
 
             filler_list.push(media);

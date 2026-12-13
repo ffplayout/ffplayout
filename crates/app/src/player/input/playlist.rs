@@ -788,7 +788,7 @@ impl CurrentProgram {
             && !node.source.is_empty()
             && let Err(e) = node.add_probe(true).await
         {
-            trace!("{e:?}");
+            trace!("{e}");
         };
 
         // separate if condition, because of node.add_probe() in last condition
@@ -828,7 +828,7 @@ impl CurrentProgram {
                 if filler_media.probe.is_none()
                     && let Err(e) = filler_media.add_probe(false).await
                 {
-                    error!(channel = self.channel_id; "{e:?}");
+                    error!(channel = self.channel_id; "{e}");
                 };
 
                 node.source = filler_media.source;

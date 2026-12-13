@@ -512,7 +512,7 @@ impl Media {
             .await
             {
                 Ok(probe) => self.probe = Some(probe),
-                Err(e) => errors.push(e.to_string()),
+                Err(e) => errors.push(format!("{}: {e}", media_path_for_log(&self.source))),
             };
         }
 
@@ -534,17 +534,22 @@ impl Media {
             && !self.audio.is_empty()
             && self.probe_audio.is_none()
             && !is_live_source(&self.audio)
-            && (is_remote(&self.audio) || Path::new(&self.audio).is_file())
         {
-            match probe_media(&self.audio).await {
-                Ok(probe) => {
-                    self.probe_audio = Some(probe.clone());
-
-                    if !probe.audio.is_empty() {
-                        self.duration_audio = probe.audio[0].duration.unwrap_or_default();
+            if is_remote(&self.audio) || Path::new(&self.audio).is_file() {
+                match probe_media(&self.audio).await {
+                    Ok(probe) => {
+                        if let Some(audio) = probe.audio.first() {
+                            self.duration_audio = audio.duration.unwrap_or_default();
+                        }
+                        self.probe_audio = Some(probe);
                     }
+                    Err(e) => errors.push(format!("{}: {e}", media_path_for_log(&self.audio))),
                 }
-                Err(e) => errors.push(e.to_string()),
+            } else {
+                errors.push(format!(
+                    "{}: External audio file is missing or inaccessible",
+                    media_path_for_log(&self.audio)
+                ));
             }
         }
 
@@ -912,6 +917,24 @@ pub fn is_remote(path: &str) -> bool {
     REMOTE_SOURCE.is_match(path)
 }
 
+fn media_path_for_log(path: &str) -> String {
+    let remote = if is_remote(path) {
+        let Ok(mut url) = reqwest::Url::parse(path) else {
+            return "<span class=\"log-addr\">invalid media URL</span>".into();
+        };
+        let _ = url.set_password(None);
+        let _ = url.set_username("");
+        url.set_query(None);
+        url.set_fragment(None);
+        Some(url)
+    } else {
+        None
+    };
+    let path = remote.as_ref().map_or(path, reqwest::Url::as_str);
+
+    format!("<span class=\"log-addr\">{path}</span>")
+}
+
 /// Shared HTTP client for remote playlists.
 ///
 /// These requests run between two clips of the play loop. A server that
@@ -1218,6 +1241,37 @@ mod tests {
 
         assert!(media.probe_audio.is_some());
         assert!(media.duration_audio > 0.0);
+    }
+
+    #[tokio::test]
+    async fn probe_errors_highlight_each_failed_media_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut media = Media {
+            source: directory.path().join("missing.mp4").display().to_string(),
+            audio: directory.path().join("external.mp3").display().to_string(),
+            ..Media::default()
+        };
+        let primary = format!("<span class=\"log-addr\">{}</span>:", media.source);
+        let audio = format!("<span class=\"log-addr\">{}</span>:", media.audio);
+
+        let error = media.add_probe(true).await.unwrap_err();
+        assert!(error.contains(&primary));
+        assert!(error.contains(&audio));
+        assert!(error.contains("External audio file is missing or inaccessible"));
+
+        std::fs::write(&media.audio, b"invalid media").unwrap();
+        let error = media.add_probe(true).await.unwrap_err();
+        assert!(error.contains(&primary));
+        assert!(error.contains(&audio));
+        assert!(!error.contains("External audio file is missing or inaccessible"));
+    }
+
+    #[test]
+    fn logged_probe_urls_omit_credentials_and_query_parameters() {
+        assert_eq!(
+            super::media_path_for_log("https://user:pass@example.com/clip.mp3?token=secret"),
+            "<span class=\"log-addr\">https://example.com/clip.mp3</span>"
+        );
     }
 
     #[tokio::test]
