@@ -317,3 +317,77 @@ before a hardware encoder. Treat a full hardware path as a separate project.
 **Acceptance criteria:** each advertised path is feature-gated, observable in
 logs/capabilities, has a CPU fallback, and is tested without regressing the
 existing CPU pipeline.
+
+## 12. Copy mode (stream copy without re-encoding)
+
+**Depends on:** packages 3, 3a, and 6 for output protocol, container, and
+track handling.
+
+Allow a channel to remux media packets directly from source to output without
+decoding or encoding (the equivalent of `-c copy`). Copy mode is a distinct
+pipeline, not a variant of the encoding pipeline.
+
+**Hard constraints:** no frame is decoded or encoded in copy mode. Only
+packet-level processing is allowed: demuxing, codec parsers (to find frame
+boundaries, durations, and keyframes), bitstream filters needed to repackage
+the stream for the target container, and muxing. These do not touch pixel or
+sample data. No decoder, filter graph, scaler, resampler, or encoder runs. This
+excludes all filters (scale, fps, format, deinterlace, loudness, fades, text),
+graphics overlays, program audio layout changes, and burned-in subtitles or
+timecode. Any option that needs decoded frames must be rejected, not silently
+ignored.
+
+Repackaging examples that stay packet-level: MP4/MKV to MPEG-TS or HLS
+(`h264_mp4toannexb`, `hevc_mp4toannexb`), AAC to ADTS or back
+(`aac_adtstoasc`), FLV/RTMP extradata handling (`extract_extradata`), and
+timestamp rescaling. Anything that cannot be done this way (different codec
+required, silence for a missing audio track, sample-rate or frame-rate
+conversion, frame-accurate cuts) is not possible in copy mode and must be an
+explicit error.
+
+- [ ] Add a per-channel opt-in (new migration, default off) that selects the
+  copy pipeline. Preserve existing behaviour when disabled.
+- [ ] Validate at save time: reject combinations with filters, graphics
+  overlays, encoder options, audio encoder options, audio layout/track
+  mapping that requires processing, live-input takeover that needs
+  re-encoding, and NDI/DeckLink outputs (raw frames only). Disable these
+  controls in the UI while copy mode is active.
+- [ ] Open the source with the resolved protocol/demuxer options (package 1),
+  create output streams from the input stream parameters, and forward
+  packets with timestamps rescaled between time bases.
+- [ ] Check codec/container compatibility before starting: the source codecs
+  must be allowed in the output muxer (e.g. MPEG-TS, HLS, FLV/RTMP, SRT).
+  Fail with a clear error instead of a broken stream. Fix up codec tags and
+  bitstream filters needed for remuxing (e.g. `h264_mp4toannexb`,
+  `aac_adtstoasc`) as part of the muxer, not as user filters. Use parsers
+  only to recover missing timing/keyframe information, never to decode.
+- [ ] Handle the playlist: ensure continuity across clips with continuous
+  timestamp offset and monotonic DTS. Clips with differing codec,
+  resolution, frame rate, sample rate, or channel layout cannot be joined
+  seamlessly; probe each clip and either skip/flag it with a warning or
+  stop with an error. Document that the output codec parameters must match
+  across all clips.
+- [ ] Seeking, in-points, and out-points: start only at keyframes (video
+  cannot be cut frame-accurate without re-encoding). Document the
+  deviation and either snap to the previous keyframe or reject the clip.
+  Cut at the end on packet boundaries; end video at a GOP boundary where
+  possible.
+- [ ] Pace output in real time using packet timestamps for live outputs
+  (stream, HLS); no pacing is needed for file output. Keep network timeouts
+  and HLS segment management under ffplayout's control. HLS segments can
+  only split on keyframes, so segment duration follows the source GOP.
+- [ ] Define behaviour for filler, missing-file, and live-input fallbacks:
+  fillers must also match the codec parameters, otherwise report an error.
+- [ ] Select streams explicitly (first video, selected audio tracks);
+  drop data/subtitle streams unless the output container supports them.
+- [ ] Expose status, logs, and capabilities to the API/UI showing that copy
+  mode is active, which streams are copied, and why a clip was rejected.
+- [ ] Tests: remux of H.264/AAC into MPEG-TS and HLS, timestamp continuity
+  across two matching clips, rejection of mismatched clips, rejection of
+  filters/graphics/encoder options in validation, and verification that
+  packets are bit-identical to the source.
+
+**Acceptance criteria:** with copy mode enabled, video and audio packets
+reach the output unchanged without any CPU decode/encode work; no filter or
+overlay can be configured; incompatible clips or settings produce explicit
+errors; and the default encoding pipeline is unaffected.
