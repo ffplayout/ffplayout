@@ -135,7 +135,9 @@ fn video_parameters(track: &mut Track, packet: &Packet) -> Result<bool> {
     // SAFETY: FFmpeg's parser reads padded AVPacket storage. The codec
     // context is parser scratch space; it is never opened as a decoder.
     unsafe {
-        let parser = ffi::av_parser_init(id.into());
+        let codec_id = ffi::AVCodecID::from(id);
+        // Older FFmpeg headers take an int here. Newer headers take AVCodecID.
+        let parser = ffi::av_parser_init(codec_id as _);
         ensure!(!parser.is_null(), "no packet parser for copy video");
 
         let mut context = ffi::avcodec_alloc_context3(ptr::null());
@@ -144,7 +146,7 @@ fn video_parameters(track: &mut Track, packet: &Packet) -> Result<bool> {
             anyhow::bail!("could not allocate copy parser context");
         }
 
-        (*context).codec_id = id.into();
+        (*context).codec_id = codec_id;
         (*parser).flags |= ffi::PARSER_FLAG_COMPLETE_FRAMES;
         let mut data_address = ptr::null_mut();
         let mut size = 0;
