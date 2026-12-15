@@ -340,10 +340,10 @@ ignored.
 Repackaging examples that stay packet-level: MP4/MKV to MPEG-TS or HLS
 (`h264_mp4toannexb`, `hevc_mp4toannexb`), AAC to ADTS or back
 (`aac_adtstoasc`), FLV/RTMP extradata handling (`extract_extradata`), and
-timestamp rescaling. Anything that cannot be done this way (different codec
-required, silence for a missing audio track, sample-rate or frame-rate
-conversion, frame-accurate cuts) is not possible in copy mode and must be an
-explicit error.
+timestamp rescaling. Compatible pre-encoded filler packets may be muxed on the
+same program clock. An operation that requires transcoding, such as codec,
+sample-rate, or frame-rate conversion, must produce an explicit error. Video
+cuts follow the keyframe and packet boundaries described below.
 
 - [ ] Add a per-channel opt-in (new migration, default off) that selects the
   copy pipeline. Preserve existing behaviour when disabled.
@@ -372,6 +372,28 @@ explicit error.
   deviation and either snap to the previous keyframe or reject the clip.
   Cut at the end on packet boundaries; end video at a GOP boundary where
   possible.
+- [ ] Analyze the selected input tracks before playback. Read codec parameters
+  and codec configuration, and use packet timestamps and durations to establish
+  each track's actual coverage within the clip. Keep the scheduled clip boundary
+  on the program clock after applying the keyframe rules. Preserve the source
+  A/V offset when rebasing timestamps.
+- [ ] Trim audio that extends past the clip boundary on packet boundaries.
+  Fill a short or missing audio track with compatible pre-encoded silence.
+  Keep gap detection, scheduling, and timestamp assignment codec-agnostic.
+  Select filler by matching the probed track configuration, including sample
+  rate, channel layout or mapping, and codec configuration. Keep
+  codec-specific compatibility and packet duration or delay handling separate
+  from the scheduling logic. Support AAC and Opus as the initial silence
+  formats where the target muxer and container support them. For a missing
+  track, use the established output track configuration derived from a
+  compatible source. If no compatible configuration or silence is available,
+  report a clear error. Use actual packet timing on the program clock so rounding
+  and padding do not accumulate across clips.
+- [ ] When video ends early, use a compatible pre-encoded video filler, such
+  as black, starting at an independently decodable keyframe. Match it to the
+  probed video configuration and end it at the scheduled clip boundary within
+  the video packet and keyframe constraints. Report a clear error when no
+  compatible filler is available.
 - [ ] Pace output in real time using packet timestamps for live outputs
   (stream, HLS); no pacing is needed for file output. Keep network timeouts
   and HLS segment management under ffplayout's control. HLS segments can
@@ -384,10 +406,15 @@ explicit error.
   mode is active, which streams are copied, and why a clip was rejected.
 - [ ] Tests: remux of H.264/AAC into MPEG-TS and HLS, timestamp continuity
   across two matching clips, rejection of mismatched clips, rejection of
-  filters/graphics/encoder options in validation, and verification that
-  packets are bit-identical to the source.
+  filters/graphics/encoder options in validation, and verification that copied
+  packet payloads remain bit-identical where the container requires no
+  repackaging. Cover short, long, and missing audio with AAC and Opus in
+  compatible containers, early video end with compatible filler, and rejection
+  of incompatible filler. Check A/V sync and timestamp continuity over repeated
+  clip boundaries.
 
-**Acceptance criteria:** with copy mode enabled, video and audio packets
-reach the output unchanged without any CPU decode/encode work; no filter or
-overlay can be configured; incompatible clips or settings produce explicit
-errors; and the default encoding pipeline is unaffected.
+**Acceptance criteria:** retained source packets are copied with only the
+repackaging required by the output container. Compatible pre-encoded filler
+keeps the program on schedule without decoding or encoding during playout.
+Copy mode rejects filters, overlays, and incompatible clips or settings.
+The default encoding pipeline preserves its existing behavior.
