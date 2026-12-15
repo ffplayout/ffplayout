@@ -195,7 +195,7 @@ async function onSubmitPlayout() {
                 >
                     <div class="flex items-center justify-between gap-3">
                         <label class="fieldset-label text-base-content">
-                            <input v-model="listener.enabled" type="checkbox" class="checkbox" />
+                            <input v-model="listener.enabled" :disabled="configStore.playout.processing.stream_copy && !listener.enabled" type="checkbox" class="checkbox" />
                             {{ t('config.liveListenerEnabled') }}
                         </label>
                         <button type="button" class="btn btn-ghost btn-sm" @click="removeLiveListener(index)">

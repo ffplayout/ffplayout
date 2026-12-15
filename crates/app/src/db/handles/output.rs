@@ -282,6 +282,8 @@ pub async fn save_outputs_on(
             runtime_status: None,
             runtime_error: None,
             runtime_retryable: false,
+            runtime_stream_copy: false,
+            runtime_copy_tracks: None,
             name: output.mode.to_string(),
             hls_variants: output.hls_variants.join(";"),
             stream_url: output.stream_url.clone(),

@@ -280,6 +280,10 @@ impl NativeHls {
         })
     }
 
+    pub(super) fn track_copy_codecs(&mut self) {
+        self.packager.track_copy_codecs();
+    }
+
     pub(super) fn set_copy_parameters(
         &mut self,
         boundary_us: i64,
@@ -312,9 +316,8 @@ impl NativeHls {
 
         self.packager.set_copy_video_size(width, height);
 
-        if let Some(declaration) = declaration {
-            self.packager.set_codecs(0, declaration)?;
-        }
+        self.packager
+            .set_codecs(0, declaration.unwrap_or_default())?;
 
         Ok(())
     }

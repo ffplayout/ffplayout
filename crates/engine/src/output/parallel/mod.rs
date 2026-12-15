@@ -61,9 +61,19 @@ impl std::fmt::Debug for OutputStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct CopyTracks {
+    pub video_stream_index: usize,
+    pub video_codec: &'static str,
+    pub audio_stream_index: Option<usize>,
+    pub audio_track: usize,
+    pub audio_codec: &'static str,
+}
+
 #[derive(Debug, Default)]
 struct OutputRegistry {
     states: BTreeMap<i32, OutputState>,
+    copy_tracks: BTreeMap<i32, CopyTracks>,
     reconnectable: BTreeSet<i32>,
     retry: BTreeSet<i32>,
     retry_wake: BTreeMap<i32, Weak<PipelineActivity>>,
@@ -222,6 +232,22 @@ impl OutputStatus {
             .unwrap_or_else(PoisonError::into_inner)
             .states
             .clone()
+    }
+
+    pub fn copy_tracks(&self) -> BTreeMap<i32, CopyTracks> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .copy_tracks
+            .clone()
+    }
+
+    pub(crate) fn set_copy_tracks(&self, id: i32, tracks: CopyTracks) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .copy_tracks
+            .insert(id, tracks);
     }
 
     pub fn clear(&self) {

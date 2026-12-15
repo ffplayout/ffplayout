@@ -31,6 +31,7 @@ use super::{
     hls::{HlsSession, master_playlist_path, resolved_variant_playlist_path},
     hls_native::{NativeHls, Resources, segment_container},
     mux::NetworkShutdown,
+    parallel::CopyTracks,
 };
 
 #[derive(Clone)]
@@ -821,12 +822,34 @@ impl StreamCopy {
     fn configure(&mut self, tracks: &[Track; 2]) -> Result<()> {
         let previous = self.tracks.as_ref();
 
-        if previous.is_some_and(|previous| {
+        let selection = CopyTracks {
+            video_stream_index: tracks[0].index,
+            video_codec: tracks[0].parameters.id().name(),
+            audio_stream_index: (tracks[1].index != usize::MAX).then_some(tracks[1].index),
+            audio_track: self.audio_track + 1,
+            audio_codec: tracks[1].parameters.id().name(),
+        };
+
+        log::debug!(channel = self.destinations[0].config.channel_id.unwrap_or_default();
+            "Stream copy video #{} ({}), audio track {} ({}), source audio stream {:?}",
+            selection.video_stream_index, selection.video_codec, selection.audio_track,
+            selection.audio_codec, selection.audio_stream_index);
+
+        let matching_parameters = previous.is_some_and(|previous| {
             tracks
                 .iter()
                 .zip(previous)
                 .all(|(track, old)| track.matches(old))
-        }) {
+        });
+
+        if matching_parameters
+            && previous.is_some_and(|previous| {
+                tracks
+                    .iter()
+                    .zip(previous)
+                    .all(|(track, old)| track.index == old.index)
+            })
+        {
             return Ok(());
         }
 
@@ -838,7 +861,15 @@ impl StreamCopy {
                 continue;
             }
 
-            let result = if let Some(previous) = previous {
+            let result = if matching_parameters {
+                destination
+                    .worker
+                    .as_ref()
+                    .context("copy destination is not open")
+                    .and_then(|worker| {
+                        worker.send(Message::Selection(selection), wait_for_capacity)
+                    })
+            } else if let Some(previous) = previous {
                 destination
                     .validate_change(previous, tracks)
                     .and_then(|()| {
@@ -847,12 +878,12 @@ impl StreamCopy {
                             .as_ref()
                             .context("copy destination is not open")?
                             .send(
-                                Message::Configuration(self.timeline, tracks.clone()),
+                                Message::Configuration(self.timeline, tracks.clone(), selection),
                                 wait_for_capacity,
                             )
                     })
             } else {
-                CopyWorker::start(destination, tracks.clone(), self.control.clone())
+                CopyWorker::start(destination, tracks.clone(), selection, self.control.clone())
                     .map(|worker| destination.worker = Some(worker))
             };
 
@@ -996,7 +1027,7 @@ impl Destination {
 
                 add_tracks(&mut template, tracks)?;
 
-                let writer = NativeHls::new(
+                let mut writer = NativeHls::new(
                     &template,
                     path,
                     &self.config,
@@ -1006,12 +1037,16 @@ impl Destination {
                     resources,
                 )?;
 
+                writer.track_copy_codecs();
+
                 Ok(Writer::Hls {
                     output: Box::new(writer),
                     _session: session,
                 })
             }
             CopyTarget::Stream { path, muxer } => {
+                validate_muxer_codecs(muxer, tracks)?;
+
                 let mut output = if is_network_url(path) {
                     // SAFETY: StreamCopy retains the callback state until after each muxer closes.
                     unsafe {
@@ -1025,23 +1060,6 @@ impl Destination {
                 } else {
                     format::output_as(path, muxer)?
                 };
-
-                for track in tracks {
-                    // SAFETY: the live output context owns the queried format.
-                    let supported = unsafe {
-                        ffi::avformat_query_codec(
-                            (*output.as_ptr()).oformat,
-                            track.parameters.id().into(),
-                            ffi::FF_COMPLIANCE_NORMAL,
-                        )
-                    };
-
-                    ensure!(
-                        supported != 0,
-                        "codec {} is not supported by {muxer}",
-                        track.parameters.id().name()
-                    );
-                }
 
                 add_tracks(&mut output, tracks)?;
 
@@ -1072,6 +1090,31 @@ impl Destination {
             }
         }
     }
+}
+
+fn validate_muxer_codecs(muxer: &str, tracks: &[Track; 2]) -> Result<()> {
+    let name = std::ffi::CString::new(muxer).context("invalid copy muxer name")?;
+
+    // SAFETY: the name is NUL terminated and the returned format is owned by FFmpeg.
+    let format = unsafe { ffi::av_guess_format(name.as_ptr(), std::ptr::null(), std::ptr::null()) };
+    ensure!(!format.is_null(), "copy muxer {muxer:?} is unavailable");
+
+    for track in tracks {
+        let id = track.parameters.id();
+        // SAFETY: format points to a registered muxer.
+        let supported =
+            unsafe { ffi::avformat_query_codec(format, id.into(), ffi::FF_COMPLIANCE_NORMAL) };
+
+        // Some muxers do not provide a codec query. Their header writer
+        // remains the authoritative check before packets are sent.
+        ensure!(
+            supported != 0,
+            "codec {} is not supported by {muxer}",
+            id.name()
+        );
+    }
+
+    Ok(())
 }
 
 fn add_tracks(output: &mut format::context::Output, tracks: &[Track; 2]) -> Result<()> {

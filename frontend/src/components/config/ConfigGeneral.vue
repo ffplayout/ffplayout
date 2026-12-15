@@ -271,7 +271,7 @@ async function onSubmitPlayout() {
                         {{ t('config.processingHelp') }}
                     </div>
                 </label>
-                <fieldset v-if="configStore.playout.program" class="fieldset grid gap-3 sm:grid-cols-3">
+                <fieldset v-if="configStore.playout.program && !configStore.playout.processing.stream_copy" class="fieldset grid gap-3 sm:grid-cols-3">
                     <legend class="fieldset-legend">{{ t('config.programFormat') }}</legend>
                     <label v-for="field in ['width', 'height'] as const" :key="field" class="fieldset">
                         <span class="fieldset-legend">{{ t(`config.${field}`) }}</span>
@@ -290,7 +290,7 @@ async function onSubmitPlayout() {
                 <fieldset class="fieldset">
                     <legend class="fieldset-legend">{{ t('config.mode') }}</legend>
                     <select v-model="configStore.playout.processing.mode" class="select select-sm w-full max-w-xs">
-                        <option v-for="mode in processingMode" :key="mode" :value="mode">
+                        <option v-for="mode in processingMode" :key="mode" :value="mode" :disabled="configStore.playout.processing.stream_copy && mode !== 'playlist'">
                             {{ t(`config.processingModes.${mode}`) }}
                         </option>
                     </select>
@@ -304,7 +304,7 @@ async function onSubmitPlayout() {
 
                 <fieldset class="fieldset mt-2 rounded-box w-full">
                     <label class="fieldset-label text-base-content">
-                        <input v-model="configStore.playout.processing.vtt_enable" type="checkbox" class="checkbox" />
+                        <input v-model="configStore.playout.processing.vtt_enable" :disabled="configStore.playout.processing.stream_copy && !configStore.playout.processing.vtt_enable" type="checkbox" class="checkbox" />
                         {{ t('config.enableVtt') }}
                     </label>
                     <p class="fieldset-label items-baseline">{{ t('config.processingVTTEnable') }}</p>

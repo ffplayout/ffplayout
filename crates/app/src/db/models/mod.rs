@@ -718,6 +718,12 @@ pub struct Output {
     #[sqlx(skip)]
     #[serde(default)]
     pub runtime_retryable: bool,
+    #[sqlx(skip)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub runtime_stream_copy: bool,
+    #[sqlx(skip)]
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub runtime_copy_tracks: Option<ff_engine::CopyTracks>,
     pub channel_id: i32,
     pub name: String,
     pub hls_variants: String,
@@ -782,6 +788,8 @@ impl Output {
             runtime_status: None,
             runtime_error: None,
             runtime_retryable: false,
+            runtime_stream_copy: false,
+            runtime_copy_tracks: None,
             name: mode.to_string(),
             hls_variants: String::new(),
             stream_url,

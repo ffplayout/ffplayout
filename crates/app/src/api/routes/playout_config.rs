@@ -1149,8 +1149,16 @@ pub async fn get_playout_outputs(
         if let Some(manager) = controller.get(id) {
             let states = manager.output_status.snapshot();
             let running = manager.running_config();
+            let copy_tracks = manager.output_status.copy_tracks();
             for output in &mut outputs {
                 output.runtime_retryable = manager.output_status.can_retry(output.id);
+                output.runtime_stream_copy = running.as_ref().is_some_and(|config| {
+                    config.processing.stream_copy
+                        && config.active_outputs().any(|active| active.id == output.id)
+                });
+                if output.runtime_stream_copy {
+                    output.runtime_copy_tracks = copy_tracks.get(&output.id).copied();
+                }
                 if let Some(status) = states.get(&output.id) {
                     output.runtime_status = Some(status.phase.to_string());
                     output.runtime_error = status.error.clone();

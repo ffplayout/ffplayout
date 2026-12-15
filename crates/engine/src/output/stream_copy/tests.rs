@@ -265,10 +265,54 @@ fn codec_switch_requires_opt_in_and_keeps_fmp4_initializations() {
 
     assert!(status.success());
 
+    check_codec_switch(directory.path(), &opus);
+}
+
+#[test]
+fn hevc_codec_switch_publishes_independently_decodable_fragments() {
+    let Ok(encoders) = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()
+    else {
+        return;
+    };
+
+    if !String::from_utf8_lossy(&encoders.stdout).contains("libx265") {
+        return;
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let hevc = directory.path().join("hevc.mp4");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-i",
+            &fixture(),
+            "-t",
+            "2",
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-x265-params",
+            "pools=1:frame-threads=1:log-level=error",
+            "-c:a",
+            "copy",
+        ])
+        .arg(&hevc)
+        .status()
+        .unwrap();
+
+    assert!(status.success());
+    check_codec_switch(directory.path(), &hevc);
+}
+
+fn check_codec_switch(directory: &Path, alternative: &Path) {
     let options = SourceInputOptions::default();
 
     for enabled in [false, true] {
-        let path = directory.path().join(format!("switch-{enabled}.m3u8"));
+        let path = directory.join(format!("switch-{enabled}.m3u8"));
         let mut config = OutputConfig::new(160, 90, 25, 48_000)
             .with_muxer_options([("hls_segment_type".into(), "fmp4".into())].into());
 
@@ -296,7 +340,7 @@ fn codec_switch_requires_opt_in_and_keeps_fmp4_initializations() {
 
         assert!(output.play_clip(&fixture(), &options, 0.0, 10.0).unwrap());
 
-        let result = output.play_clip(opus.to_str().unwrap(), &options, 0.0, 2.0);
+        let result = output.play_clip(alternative.to_str().unwrap(), &options, 0.0, 2.0);
 
         if enabled {
             assert!(result.unwrap());
@@ -307,9 +351,42 @@ fn codec_switch_requires_opt_in_and_keeps_fmp4_initializations() {
 
             assert_eq!(manifest.matches("#EXT-X-DISCONTINUITY\n").count(), 2);
             assert_eq!(manifest.matches("#EXT-X-MAP:").count(), 3);
+            assert_copy_fragments_decode(directory, &manifest);
         } else {
             assert!(result.unwrap_err().to_string().contains("require opt-in"));
             output.finish().unwrap();
+        }
+    }
+}
+
+fn assert_copy_fragments_decode(directory: &Path, manifest: &str) {
+    let mut init = None;
+    let sample = directory.join("isolated-fragment.mp4");
+
+    for line in manifest.lines() {
+        if let Some(uri) = line
+            .strip_prefix("#EXT-X-MAP:URI=\"")
+            .and_then(|line| line.strip_suffix('"'))
+        {
+            init = Some(uri);
+        } else if line.ends_with(".m4s") {
+            let mut media = fs::read(directory.join(init.unwrap())).unwrap();
+
+            media.extend(fs::read(directory.join(line)).unwrap());
+            fs::write(&sample, media).unwrap();
+
+            let result = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-xerror", "-i"])
+                .arg(&sample)
+                .args(["-f", "null", "-"])
+                .output()
+                .unwrap();
+
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
         }
     }
 }
@@ -377,6 +454,8 @@ fn copies_the_selected_audio_track() {
         .data()
         .unwrap()
         .to_vec();
+    let config = OutputConfig::new(160, 90, 25, 48_000);
+    let status = config.output_status.clone();
     let mut output = StreamCopy::new(
         vec![(
             1,
@@ -384,7 +463,7 @@ fn copies_the_selected_audio_track() {
                 path: path.clone(),
                 muxer: "mp4".into(),
             },
-            OutputConfig::new(160, 90, 25, 48_000),
+            config,
         )],
         PlaybackControl::default(),
     )
@@ -410,6 +489,10 @@ fn copies_the_selected_audio_track() {
         .find(|(stream, _)| stream.parameters().medium() == media::Type::Audio)
         .unwrap();
 
+    let copied = status.copy_tracks();
+
+    assert_eq!(copied[&1].audio_track, 2);
+    assert_eq!(copied[&1].audio_stream_index, Some(2));
     assert_eq!(streams, 2);
     assert_eq!(audio.data().unwrap(), expected);
 }
@@ -751,4 +834,158 @@ fn check_transport_tail(short_video: bool) {
 
     let manifest = fs::read_to_string(&playlist).unwrap();
     assert!(manifest.matches("#EXTINF:").count() > 1, "{manifest}");
+}
+
+#[test]
+fn unsupported_copy_codec_does_not_truncate_the_destination() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("existing.webm");
+    let (target, config) = file_target(&path, "webm");
+    let output_status = config.output_status.clone();
+    let mut copy = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default()).unwrap();
+
+    fs::write(&path, b"existing output").unwrap();
+
+    let result = copy.play_clip(&fixture(), &SourceInputOptions::default(), 0.0, 2.0);
+    let status = copy.finish();
+
+    assert!(result.is_err() || status.is_err());
+    assert!(output_status.copy_tracks().is_empty());
+    assert_eq!(fs::read(path).unwrap(), b"existing output");
+}
+
+#[test]
+fn repeated_cuts_trim_overlong_audio_and_fill_a_missing_track() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests_assets/storage/media_mix/short_audio.mp4");
+    let directory = tempfile::tempdir().unwrap();
+    let silent = directory.path().join("no-audio.mp4");
+    let path = directory.path().join("copy.mp4");
+    let Ok(result) = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&source)
+        .args(["-map", "0:v", "-c", "copy"])
+        .arg(&silent)
+        .status()
+    else {
+        return;
+    };
+
+    assert!(result.success());
+
+    let options = SourceInputOptions::default();
+    let (target, config) = file_target(&path, "mp4");
+    let mut copy = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default()).unwrap();
+
+    for path in [&source, &silent, &source, &silent] {
+        assert!(
+            copy.play_clip(path.to_str().unwrap(), &options, 0.0, 2.0)
+                .unwrap()
+        );
+    }
+
+    assert_eq!(copy.timeline, 8_000_000);
+    copy.finish().unwrap();
+
+    let mut output = format::input(&path).unwrap();
+    let mut ends = [0; 2];
+
+    for (stream, packet) in output.packets() {
+        let start = packet
+            .pts()
+            .unwrap()
+            .rescale(stream.time_base(), rescale::TIME_BASE);
+        let end = (packet.pts().unwrap() + packet.duration())
+            .rescale(stream.time_base(), rescale::TIME_BASE);
+
+        if stream.index() == 1 {
+            assert!(start - ends[1] < 45_000);
+        }
+        ends[stream.index()] = ends[stream.index()].max(end);
+    }
+
+    assert!(
+        ends.iter().all(|end| end.abs_diff(8_000_000) <= 100_000),
+        "{ends:?}"
+    );
+}
+
+#[test]
+fn rejects_a_video_filler_with_incompatible_parameters() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("copy.mp4");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests_assets/storage/media_mix/short_audio.mp4");
+    let (target, config) = file_target(&path, "mp4");
+    let mut copy = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default()).unwrap();
+
+    copy.set_filler(Some(fixture()));
+
+    let error = copy
+        .play_clip(
+            source.to_str().unwrap(),
+            &SourceInputOptions::default(),
+            0.0,
+            11.0,
+        )
+        .unwrap_err();
+
+    assert!(error.to_string().contains("does not match"), "{error:#}");
+    copy.finish().unwrap();
+}
+
+#[test]
+fn transport_hls_segments_decode_after_a_track_configuration_change() {
+    let directory = tempfile::tempdir().unwrap();
+    let playlist = directory.path().join("copy.m3u8");
+    let next = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests_assets/storage/media_mix/short_audio.mp4");
+    let target = CopyTarget::Hls {
+        path: playlist.to_string_lossy().into_owned(),
+        segment_seconds: 10,
+        list_size: 6,
+    };
+    let config = OutputConfig::new(160, 90, 25, 48_000);
+    let mut copy = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default()).unwrap();
+    let options = SourceInputOptions::default();
+
+    copy.paced = false;
+    assert!(copy.play_clip(&fixture(), &options, 0.0, 10.0).unwrap());
+    assert!(
+        copy.play_clip(next.to_str().unwrap(), &options, 0.0, 2.0)
+            .unwrap()
+    );
+    copy.finish().unwrap();
+
+    let manifest = fs::read_to_string(&playlist).unwrap();
+    let segments: Vec<_> = manifest
+        .lines()
+        .filter(|line| line.ends_with(".ts"))
+        .collect();
+
+    assert_eq!(manifest.matches("#EXT-X-DISCONTINUITY\n").count(), 1);
+    assert_eq!(segments.len(), 2);
+
+    for segment in segments {
+        let path = directory.path().join(segment);
+        let mut input = format::input(&path).unwrap();
+
+        assert_eq!(input.nb_streams(), 2);
+        assert!(input.packets().any(|(stream, packet)| {
+            stream.parameters().medium() == media::Type::Video && packet.is_key()
+        }));
+
+        if let Ok(result) = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-xerror", "-i"])
+            .arg(path)
+            .args(["-f", "null", "-"])
+            .output()
+        {
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    }
 }

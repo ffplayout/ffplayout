@@ -26,6 +26,14 @@ declare global {
         runtime_status?: string | null
         runtime_error?: string | null
         runtime_retryable?: boolean
+        runtime_stream_copy?: boolean
+        runtime_copy_tracks?: {
+            video_stream_index: number
+            video_codec: string
+            audio_stream_index: number | null
+            audio_track: number
+            audio_codec: string
+        }
         active?: boolean
         id: number
         name: string

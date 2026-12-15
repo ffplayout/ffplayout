@@ -13,21 +13,22 @@ use ffmpeg_next::{Packet, rescale};
 
 use crate::{PlaybackControl, utils::ffmpeg::monotonic_mux_dts};
 
-use super::{Destination, NetworkShutdown, Track, Writer};
+use super::{CopyTracks, Destination, NetworkShutdown, Track, Writer};
 
 const MAX_PENDING_PACKETS: usize = 1024;
 const MAX_PENDING_BYTES: usize = 32 * 1024 * 1024;
 
 pub(super) enum Message {
     Packet(Packet),
-    Configuration(i64, [Track; 2]),
+    Configuration(i64, [Track; 2], CopyTracks),
+    Selection(CopyTracks),
 }
 
 impl Message {
     fn bytes(&self) -> usize {
         match self {
             Self::Packet(packet) => packet.size(),
-            Self::Configuration(..) => 0,
+            Self::Configuration(..) | Self::Selection(_) => 0,
         }
     }
 }
@@ -44,6 +45,7 @@ impl CopyWorker {
     pub(super) fn start(
         destination: &Destination,
         tracks: [Track; 2],
+        selection: CopyTracks,
         control: PlaybackControl,
     ) -> Result<Self> {
         let (sender, receiver) = mpsc::sync_channel::<Message>(MAX_PENDING_PACKETS);
@@ -70,6 +72,7 @@ impl CopyWorker {
                 let mut running = false;
 
                 cancellation.mark_opened();
+                status.set_copy_tracks(target.id, selection);
 
                 while let Ok(message) = receiver.recv() {
                     if aborted.load(Ordering::Acquire) {
@@ -116,12 +119,16 @@ impl CopyWorker {
                                 running = true;
                             }
                         }
-                        Message::Configuration(boundary, [video, audio]) => {
+                        Message::Configuration(boundary, [video, audio], selection) => {
                             let Writer::Hls { output, .. } = &mut writer else {
                                 return Err(anyhow!("copy stream cannot change track configuration"));
                             };
 
                             output.set_copy_parameters(boundary, video.parameters, audio.parameters)?;
+                            status.set_copy_tracks(target.id, selection);
+                        }
+                        Message::Selection(selection) => {
+                            status.set_copy_tracks(target.id, selection);
                         }
                     }
                 }

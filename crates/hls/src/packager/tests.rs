@@ -2035,3 +2035,89 @@ fn long_multi_rendition_segments_can_exceed_the_previous_buffer_limits() {
             .contains("bounded capacity (268435456 bytes")
     );
 }
+
+#[test]
+fn copy_master_declares_codecs_for_the_entire_retained_window() {
+    let fixture = Fixture::new();
+    let mut packager = Packager::new(
+        fixture.config(1, 3),
+        Writer {
+            fail_rendition: None,
+        },
+    )
+    .unwrap();
+    let master = fixture.0.join("master.m3u8");
+
+    packager.track_copy_codecs();
+    packager
+        .set_codecs(0, "avc1.64001f,mp4a.40.2".into())
+        .unwrap();
+    feed(&mut packager, 1, 0, 25).unwrap();
+    packager.change_configuration(1_000_000, |_| {}).unwrap();
+    packager
+        .set_codecs(0, "hvc1.1.6.L93.B0,mp4a.40.2".into())
+        .unwrap();
+    feed(&mut packager, 1, 1_000_000, 50).unwrap();
+
+    let mixed = fs::read_to_string(&master).unwrap();
+
+    assert!(mixed.contains("CODECS=\"avc1.64001f,hvc1.1.6.L93.B0,mp4a.40.2\""));
+
+    feed(&mut packager, 1, 3_000_000, 50).unwrap();
+    packager.finish().unwrap();
+
+    let current = fs::read_to_string(&master).unwrap();
+
+    assert!(current.contains("CODECS=\"hvc1.1.6.L93.B0,mp4a.40.2\""));
+    assert!(!current.contains("avc1"));
+}
+
+#[test]
+fn copy_master_omits_unattributed_codec_history_after_restart() {
+    let fixture = Fixture::new();
+    let master = fixture.0.join("master.m3u8");
+    let mut packager = Packager::new(
+        fixture.config(1, 3),
+        Writer {
+            fail_rendition: None,
+        },
+    )
+    .unwrap();
+
+    packager.track_copy_codecs();
+    packager.set_codecs(0, "avc1.64001f".into()).unwrap();
+    feed(&mut packager, 1, 0, 25).unwrap();
+    packager.change_configuration(1_000_000, |_| {}).unwrap();
+    packager.set_codecs(0, "avc1.4d001f".into()).unwrap();
+    feed(&mut packager, 1, 1_000_000, 50).unwrap();
+    packager.finish().unwrap();
+
+    assert!(
+        fs::read_to_string(&master)
+            .unwrap()
+            .contains("CODECS=\"avc1.4d001f,avc1.64001f\"")
+    );
+
+    let mut resumed = Packager::new(
+        fixture.config(1, 3),
+        Writer {
+            fail_rendition: None,
+        },
+    )
+    .unwrap();
+
+    resumed.track_copy_codecs();
+    resumed.set_codecs(0, "avc1.4d001f".into()).unwrap();
+    feed(&mut resumed, 1, 0, 50).unwrap();
+
+    assert!(!fs::read_to_string(&master).unwrap().contains("CODECS="));
+
+    feed(&mut resumed, 1, 2_000_000, 25).unwrap();
+    resumed.finish().unwrap();
+
+    assert!(
+        fs::read_to_string(master)
+            .unwrap()
+            .contains("CODECS=\"avc1.4d001f\"")
+    );
+}

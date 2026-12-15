@@ -356,9 +356,9 @@ cuts follow the keyframe and packet boundaries described below.
   Disallow encoder and audio processing options, recording, graphics, live
   takeover, and raw device outputs. Validate native HLS playlist names and
   shared-audio name collisions, and check custom muxer availability.
-- [ ] Finish hiding or disabling incompatible configuration controls in the UI.
-  The output editor already hides encoder options and provides a reset for
-  existing encoder and audio track overrides.
+- [x] Restrict incompatible channel and output controls in the UI. Keep
+  existing incompatible settings reachable so they can be cleared before
+  saving the switch to copy mode.
 - [x] Allow exactly one video variant per HLS output in copy mode. Disable
   adding HLS variants in the UI and reject configurations with additional
   variants in backend validation, including when enabling copy mode on an
@@ -367,12 +367,11 @@ cuts follow the keyframe and packet boundaries described below.
 - [x] Open the source with the resolved protocol/demuxer options (package 1),
   create output streams from the input stream parameters, and forward
   packets with timestamps rescaled between time bases.
-- [ ] Check codec/container compatibility before starting: the source codecs
-  must be allowed in the output muxer (e.g. MPEG-TS, HLS, FLV/RTMP, SRT).
-  Fail with a clear error instead of a broken stream. Fix up codec tags and
-  bitstream filters needed for remuxing (e.g. `h264_mp4toannexb`,
-  `aac_adtstoasc`) as part of the muxer, not as user filters. Use parsers
-  only to recover missing timing/keyframe information, never to decode.
+- [x] Check known muxer and codec incompatibilities before opening the stream
+  destination. When a muxer has no codec query, use its header writer as the
+  compatibility check before sending media packets. Native HLS validates the
+  codec and segment container combination. Packet parsers and muxer
+  repackaging preserve compressed payloads where the container permits.
 - [x] Keep a continuous program timeline across clips and check DTS in the
   output time base. Check track configuration at clip transitions and fail
   incompatible destinations while healthy destinations continue.
@@ -391,10 +390,12 @@ cuts follow the keyframe and packet boundaries described below.
   codec configuration needed to decode the new segment.
 - [x] Provide an explicit codec-family switch opt-in for native fMP4 with
   muxed audio. Keep the segment container and track topology fixed.
-- [ ] Verify codec-family switches on the documented target players. Where a
-  master playlist is emitted, declare every codec format in its media window
-  in `CODECS`. The current implementation can omit the declaration while old
-  segments remain. See [RFC 8216](https://datatracker.ietf.org/doc/html/rfc8216#section-6.2.4)
+- [x] Assemble the master playlist `CODECS` declaration from the codec
+  configurations still present in the published window. Omit the declaration
+  if any retained media has unknown codec metadata.
+- [ ] Verify codec-family switches on the documented target players, including
+  uninterrupted playback and joining before and after the switch. See
+  [RFC 8216](https://datatracker.ietf.org/doc/html/rfc8216#section-6.2.4)
   and [Apple's HLS authoring specification](https://developer.apple.com/streaming/hls-authoring-specification-for-apple-devices.html).
 - [x] Seeking, in-points, and out-points: start only at keyframes (video
   cannot be cut frame-accurate without re-encoding). Document the
@@ -432,19 +433,19 @@ cuts follow the keyframe and packet boundaries described below.
   takeover is unsupported in copy mode.
 - [x] Select the first video track and one configurable audio track by ordinal.
   Drop unselected tracks, including data and subtitles.
-- [ ] Expose status, logs, and capabilities to the API/UI showing that copy
-  mode is active, which streams are copied, and why a clip was rejected.
+- [x] Expose the running copy mode and selected tracks through the output
+  status API and UI. Log track selection and use the destination error
+  status for rejected clips or incompatible outputs.
 - [x] Regression coverage includes TS/fMP4 remuxing, preserved video packet
   payloads, selected audio, HLS configuration changes with separate audio,
   AAC-LC and Opus padding, MPEG-TS audio with no duration metadata, and HLS
   segment publication while video filler covers a longer audio tail. Also
   cover navigation interruption, multiple local outputs, and basic copy
   configuration rejection.
-- [ ] Extend coverage for missing and overlong audio, incompatible filler,
-  repeated A/V cuts, and TS playback after track configuration changes.
-  Verify video and audio codec-family transitions on target players, including
-  uninterrupted playback, joining on either side, and returning to the
-  original codec.
+- [x] Cover missing and overlong audio, incompatible filler, repeated A/V
+  cuts, and independent decoding of TS segments after track changes. Verify
+  independent fMP4 fragment decoding after switching H.264 to HEVC or AAC
+  to Opus and returning to the original codec.
 
 ### Possible extensions
 
@@ -454,12 +455,20 @@ cuts follow the keyframe and packet boundaries described below.
   clips to that profile. Start each transcoded clip on an independent
   keyframe, preserve the program clock, and log the decision per clip.
   Define the disabled fallback policy and test copy-to-encode transitions.
+  Feed fallback packets into the same output workers as copied packets to
+  retain stream ownership and timestamps. Match codec initialization and
+  track layout as well as codec names. Require a discontinuity or reject a
+  transition when the destination cannot accept changed initialization.
 - [ ] Investigate preserving an HLS master source's variant ladder in an
   explicitly enabled HLS output mode. Preserve rendition metadata and
   alternate audio, align segment cuts, and maintain per-variant timestamps
   and discontinuities across clips. Define how incompatible ladders are
   rejected or converted. The current copy path supports one video variant
-  per HLS output.
+  per HLS output. Treat the master and its media groups as source topology
+  rather than treating the demuxer's flattened stream list as a ladder.
+  Resolve matching program/audio groups, use bounded per-rendition queues on
+  a common clock, and publish a segment set only after every required
+  rendition has reached a compatible keyframe boundary.
 
 **Acceptance criteria:** retained source packets are copied with only the
 repackaging required by the output container. Compatible pre-encoded filler

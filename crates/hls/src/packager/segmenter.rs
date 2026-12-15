@@ -62,6 +62,7 @@ struct Rendition {
     latest_audio: Option<i64>,
     codecs: String,
     resumed_codecs: Option<String>,
+    copy_codecs: Option<VecDeque<(u64, String)>>,
     resumed_last_sequence: Option<u64>,
     width: u32,
     height: u32,
@@ -239,6 +240,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
 
             renditions.push(Rendition {
                 resumed_codecs: local_codecs.get(uri).cloned(),
+                copy_codecs: None,
                 resumed_last_sequence,
                 playlist,
                 name,
@@ -1078,6 +1080,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             }
         }
 
+        self.record_copy_codecs();
         if let Some((path, text)) = self.render_master()? {
             if remote {
                 self.writer.publish_resource(&path, text)?;
@@ -1138,6 +1141,57 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         let date = date.checked_add(offset)?;
 
         Ok(Some(date.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()))
+    }
+
+    pub fn track_copy_codecs(&mut self) {
+        for rendition in &mut self.renditions {
+            rendition.copy_codecs.get_or_insert_with(VecDeque::new);
+        }
+    }
+
+    fn record_copy_codecs(&mut self) {
+        if self.master.is_none() || self.renditions.iter().all(|r| r.copy_codecs.is_none()) {
+            return;
+        }
+
+        let audio: Vec<_> = (0..self.audio.len())
+            .filter_map(|index| self.writer.codecs(self.renditions.len() + index))
+            .collect();
+        let audio_known = self.writer.extension() == "ts" || audio.len() == self.audio.len();
+
+        for rendition in &mut self.renditions {
+            let Some(history) = &mut rendition.copy_codecs else {
+                continue;
+            };
+
+            let mut declaration = String::new();
+            if audio_known && !rendition.codecs.is_empty() {
+                declaration.clone_from(&rendition.codecs);
+                for codec in &audio {
+                    if !declaration.split(',').any(|value| value == *codec) {
+                        declaration.push(',');
+                        declaration.push_str(codec);
+                    }
+                }
+            }
+
+            // Store only transitions. Keep the epoch covering the first
+            // segment, plus any later epochs still present in the window.
+            if history
+                .back()
+                .is_none_or(|(_, previous)| *previous != declaration)
+            {
+                history.push_back((self.sequence, declaration));
+            }
+            if let Some(first) = rendition.playlist.segments.front() {
+                while history
+                    .get(1)
+                    .is_some_and(|(sequence, _)| *sequence <= first.sequence)
+                {
+                    history.pop_front();
+                }
+            }
+        }
     }
 
     fn render_master(&self) -> Result<Option<(PathBuf, String)>> {
@@ -1250,7 +1304,27 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
 
             // The MPEG-TS adapter supplies the combined video/AAC declaration.
             // The fMP4 writer reports the codecs from each separate init file.
-            if !rendition.codecs.is_empty()
+            if let Some(history) = &rendition.copy_codecs {
+                // A resumed master records only an aggregate list, not the
+                // codecs belonging to individual retained segments. Omit the
+                // attribute until every segment can be attributed precisely.
+                if !retained_history
+                    && !history.is_empty()
+                    && history.iter().all(|(_, codecs)| !codecs.is_empty())
+                {
+                    let codecs: std::collections::BTreeSet<_> = history
+                        .iter()
+                        .flat_map(|(_, codecs)| codecs.split(','))
+                        .filter(|codec| !codec.is_empty())
+                        .collect();
+
+                    write!(
+                        text,
+                        ",CODECS=\"{}\"",
+                        codecs.into_iter().collect::<Vec<_>>().join(",")
+                    )?;
+                }
+            } else if !rendition.codecs.is_empty()
                 && audio_codecs_known
                 && (!retained_history || compatible_history)
             {
@@ -1307,14 +1381,14 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         self.discontinuity = true;
 
         for rendition in &mut self.renditions {
-            // A new codec declaration may describe only the new segment set.
-            // Reuse the same guard as a resumed playlist until old segments slide out.
-            rendition.resumed_last_sequence = rendition
-                .playlist
-                .segments
-                .back()
-                .map(|segment| segment.sequence);
-            rendition.resumed_codecs = None;
+            if rendition.copy_codecs.is_none() {
+                rendition.resumed_last_sequence = rendition
+                    .playlist
+                    .segments
+                    .back()
+                    .map(|segment| segment.sequence);
+                rendition.resumed_codecs = None;
+            }
             rendition.first_key = None;
             rendition.keyframes.clear();
             rendition.latest_audio = None;

@@ -257,11 +257,7 @@ async fn play_stream_copy(
             },
             OutputMode::Stream => CopyTarget::Stream {
                 path: output.stream_url.trim().into(),
-                muxer: output
-                    .stream_type
-                    .engine_stream_type()
-                    .muxer(&output.stream_format)
-                    .into(),
+                muxer: output.copy_stream_muxer().into(),
             },
             _ => {
                 return Err(ServiceError::Conflict(

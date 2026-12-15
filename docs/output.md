@@ -479,6 +479,12 @@ codec changes** is an explicit opt-in for native fMP4 with muxed audio. The
 player must support the codecs and their transitions during playback. Test
 the intended devices and browsers before using mixed-codec playlists.
 
+The output status shows whether Stream copy is running, the selected audio
+track and the source codecs. For a known incompatible stream muxer, the
+destination fails before ffplayout connects or opens the output file.
+When a master playlist is present, its codec declaration covers the retained
+HLS window if codec metadata is available for every part of it.
+
 Audio gaps can be filled with pre-encoded AAC-LC silence at 44.1 or 48 kHz
 (mono, stereo or 5.1) or Opus silence at 48 kHz (mono or stereo). A clip with no
 audio track uses the established output audio configuration. A gap without

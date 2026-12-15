@@ -555,7 +555,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
 }
 </script>
 <template>
-    <fieldset v-if="output === 'stream'" class="fieldset">
+    <fieldset v-if="output === 'stream' && (!configStore.playout.processing.stream_copy || forwardsIngest)" class="fieldset">
         <label class="fieldset">
             <span class="fieldset-legend">{{ t('config.outputMediaSource') }}</span>
             <select
@@ -570,6 +570,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                     )"
                     :key="listener.id"
                     :value="listener.id"
+                    :disabled="configStore.playout.processing.stream_copy"
                 >
                     {{ listener.name || listener.backend.toUpperCase() + ' #' + listener.id }}
                 </option>
@@ -678,7 +679,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                 <span v-if="decklink" class="label">1080p{{ programFrameRate }} · UYVY · PCM 48 kHz</span>
             </div>
         </div>
-        <fieldset v-if="output !== 'desktop' && output !== 'device' && !forwardsIngest" class="fieldset">
+        <fieldset v-if="output !== 'desktop' && output !== 'device' && !forwardsIngest && (!configStore.playout.processing.stream_copy || usesEncodingSource)" class="fieldset">
             <label class="fieldset">
                 <span class="fieldset-legend">{{ t('config.encodingSource') }}</span>
                 <select
@@ -694,7 +695,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                     >
                         {{ t('config.encodingSourceUnavailable') }}
                     </option>
-                    <option v-for="source in encodingSources" :key="source.id" :value="source.id">
+                    <option v-for="source in encodingSources" :key="source.id" :value="source.id" :disabled="configStore.playout.processing.stream_copy">
                         {{ source.label || `${outputModeLabel(source.mode)} #${source.id}` }}
                     </option>
                 </select>
@@ -1216,7 +1217,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             <label class="fieldset">
                 <span class="fieldset-legend">{{ t('config.hlsPackager') }}</span>
                 <select v-model="hlsPackager" class="select select-sm w-full">
-                    <option value="ffmpeg">{{ t('config.hlsPackagerLegacy') }}</option>
+                    <option value="ffmpeg" :disabled="configStore.playout.processing.stream_copy">{{ t('config.hlsPackagerLegacy') }}</option>
                     <option value="native">{{ t('config.hlsPackagerNative') }}</option>
                 </select>
                 <span v-if="hlsPackager === 'native'" class="fieldset-label">{{ t('config.hlsPackagerHelp') }}</span>

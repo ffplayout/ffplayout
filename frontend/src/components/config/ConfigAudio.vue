@@ -668,6 +668,7 @@ async function confirmRestart(confirmed: boolean) {
                 </div>
             </section>
             <AudioSlider
+                v-if="!configStore.playout.processing.stream_copy || edit.draft.volume !== 1"
                 :model-value="edit.draft.volume"
                 @update:model-value="editNumber('volume', $event)"
                 class="mt-5"
@@ -687,9 +688,9 @@ async function confirmRestart(confirmed: boolean) {
                     v-model="programLayout"
                     :disabled="applyingRestart"
                 >
-                    <option value="mono">Mono</option>
+                    <option value="mono" :disabled="configStore.playout.processing.stream_copy">Mono</option>
                     <option value="stereo">Stereo</option>
-                    <option value="5.1">5.1</option>
+                    <option value="5.1" :disabled="configStore.playout.processing.stream_copy">5.1</option>
                 </select>
             </label>
             <fieldset class="fieldset mt-5 rounded-box w-full">
@@ -704,6 +705,7 @@ async function confirmRestart(confirmed: boolean) {
                         name="loudness-scope"
                         class="join-item btn btn-sm"
                         :value="scope.value"
+                        :disabled="configStore.playout.processing.stream_copy && scope.value !== 'off'"
                         :aria-label="scope.label"
                     />
                 </div>

@@ -45,6 +45,7 @@ async function refreshOutputs() {
     }
 }
 
+const streamCopy = computed(() => configStore.playout.processing.stream_copy)
 const newMode = ref<'hls' | 'stream' | 'desktop' | 'moq' | 'device'>('stream')
 const keys = new WeakMap<object, number>()
 let nextKey = 0
@@ -56,6 +57,7 @@ function runtime(output: PlayoutConfigExt['output']) {
     return configStore.outputs.find((item) => item.id === output.id && item.name === output.mode)
 }
 function addOutput() {
+    if (streamCopy.value && newMode.value !== 'stream' && newMode.value !== 'hls') return
     if (
         instances.value.length >= 8 ||
         (newMode.value === 'desktop' && !configStore.outputCodecs.desktop_available) ||
@@ -227,6 +229,15 @@ onUnmounted(() => {
                             — {{ runtime(item)?.runtime_error }}</span
                         >
                     </p>
+                    <p v-if="runtime(item)?.runtime_stream_copy" class="text-sm mb-3">
+                        {{ t('config.streamCopy') }}
+                        <span v-if="runtime(item)?.runtime_copy_tracks">
+                            · {{ runtime(item)?.runtime_copy_tracks?.video_codec }}
+                            #{{ runtime(item)?.runtime_copy_tracks?.video_stream_index }}
+                            · {{ t('config.streamCopyAudioTrack') }} {{ runtime(item)?.runtime_copy_tracks?.audio_track }}
+                            ({{ runtime(item)?.runtime_copy_tracks?.audio_codec }})
+                        </span>
+                    </p>
                     <button
                         v-if="authStore.role !== 'user' && item.id > 0 && item.mode !== 'desktop'"
                         type="button"
@@ -262,16 +273,16 @@ onUnmounted(() => {
                     <option value="hls">{{ t('config.outputModes.hls') }}</option>
                     <option value="stream">{{ t('config.outputModes.stream') }}</option>
                     <option
-                        v-if="configStore.outputCodecs.desktop_available"
+                        v-if="!streamCopy && configStore.outputCodecs.desktop_available"
                         value="desktop"
                         :disabled="instances.some((item) => item.mode === 'desktop')"
                     >
                         {{ t('config.outputModes.desktop') }}
                     </option>
-                    <option v-if="deviceAvailable" value="device">
+                    <option v-if="!streamCopy && deviceAvailable" value="device">
                         {{ t('config.outputModes.device') }}
                     </option>
-                    <option value="moq" :disabled="instances.some((item) => item.mode === 'moq')">
+                    <option v-if="!streamCopy" value="moq" :disabled="instances.some((item) => item.mode === 'moq')">
                         {{ t('config.outputModes.moq') }}
                     </option>
                 </select>

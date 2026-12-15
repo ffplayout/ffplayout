@@ -1922,6 +1922,12 @@ impl Output {
         Ok(())
     }
 
+    pub(crate) fn copy_stream_muxer(&self) -> &str {
+        self.stream_type
+            .engine_stream_type()
+            .muxer(self.stream_format.trim())
+    }
+
     fn validate_custom_muxer(&self) -> Result<(), String> {
         if self.mode != OutputMode::Stream || self.stream_type != StreamType::Custom {
             return Ok(());
@@ -2244,10 +2250,7 @@ impl PlayoutConfig {
                 }
                 OutputMode::Stream => {
                     output.validate_custom_muxer()?;
-                    let muxer = output
-                        .stream_type
-                        .engine_stream_type()
-                        .muxer(&output.stream_format);
+                    let muxer = output.copy_stream_muxer();
 
                     if output.stream_url.trim().is_empty() || muxer.trim().is_empty() {
                         return Err("stream copy requires a stream URL and output format".into());
@@ -2702,6 +2705,14 @@ mod output_tests {
         config.output.video_options.clear();
         config.output.audio_options.clear();
         config.output.stream_type = StreamType::Custom;
+        config.output.stream_format = " mp4 ".into();
+        config.output.muxer_options.clear();
+        config
+            .output
+            .muxer_options
+            .insert("movflags".into(), "faststart".into());
+        config.validate_outputs().unwrap();
+
         config.output.stream_format = "unknown-test-muxer".into();
         config.output.muxer_options.clear();
         assert!(
