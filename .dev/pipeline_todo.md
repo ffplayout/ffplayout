@@ -327,7 +327,9 @@ Allow a channel to remux media packets directly from source to output without
 decoding or encoding (the equivalent of `-c copy`). Copy mode is a distinct
 pipeline, not a variant of the encoding pipeline.
 
-**Hard constraints:** no frame is decoded or encoded in copy mode. Only
+**Hard constraints:** no frame is decoded or encoded for clips that are
+copied (the only exception is the opt-in transcode fallback for incompatible
+clips below). Only
 packet-level processing is allowed: demuxing, codec parsers (to find frame
 boundaries, durations, and keyframes), bitstream filters needed to repackage
 the stream for the target container, and muxing. These do not touch pixel or
@@ -342,8 +344,8 @@ Repackaging examples that stay packet-level: MP4/MKV to MPEG-TS or HLS
 (`aac_adtstoasc`), FLV/RTMP extradata handling (`extract_extradata`), and
 timestamp rescaling. Anything that cannot be done this way (different codec
 required, silence for a missing audio track, sample-rate or frame-rate
-conversion, frame-accurate cuts) is not possible in copy mode and must be an
-explicit error.
+conversion, frame-accurate cuts) is not possible while copying and must be an
+explicit error, unless the transcode fallback is enabled for the channel.
 
 - [ ] Add a per-channel opt-in (new migration, default off) that selects the
   copy pipeline. Preserve existing behaviour when disabled.
@@ -364,9 +366,34 @@ explicit error.
 - [ ] Handle the playlist: ensure continuity across clips with continuous
   timestamp offset and monotonic DTS. Clips with differing codec,
   resolution, frame rate, sample rate, or channel layout cannot be joined
-  seamlessly; probe each clip and either skip/flag it with a warning or
-  stop with an error. Document that the output codec parameters must match
-  across all clips.
+  seamlessly; probe each clip and compare it with the output profile
+  (see transcode fallback). Document that the output codec parameters must
+  match across all clips that are copied.
+- [ ] Transcode fallback for incompatible clips (per-channel opt-in, default
+  off): a clip whose codec, resolution, frame rate, sample rate, channel
+  layout, or container requirements do not match the copy output profile is
+  decoded and encoded to that profile, so the output stays seamless. Use the
+  regular encoding pipeline for this clip, but without filters beyond what is
+  needed for the conversion and without graphics overlays. Compatible clips
+  keep being copied. Start the transcoded clip at a keyframe boundary of the
+  output stream (force an IDR), match the output GOP/timestamps, and log
+  per clip whether it was copied or transcoded and why. With the fallback
+  off, an incompatible clip is skipped with a warning or stops with an error
+  (configurable). Define the output profile from the first clip or an
+  explicit channel setting; encoder settings come from the channel's
+  existing encoder options.
+- [ ] HLS variant sources: if a source is a `master.m3u8` with variants,
+  keep the variants in the output as HLS variants instead of selecting one.
+  Parse the master playlist, copy each variant's video/audio packets to its
+  own variant output and write a matching master playlist (bandwidth,
+  resolution, codecs, audio/subtitle groups). Keep variant names, order, and
+  alternate audio renditions. Require every playlist clip to offer the same
+  variant ladder; otherwise apply the transcode fallback or reject the clip.
+  Keep segment boundaries aligned across variants (keyframe-aligned),
+  per-variant timestamp continuity, and discontinuity handling at clip
+  changes. Only available with an HLS output; reject it for other outputs
+  at save time. A non-master source (single media playlist) uses the normal
+  single-stream path.
 - [ ] Seeking, in-points, and out-points: start only at keyframes (video
   cannot be cut frame-accurate without re-encoding). Document the
   deviation and either snap to the previous keyframe or reject the clip.
@@ -377,17 +404,20 @@ explicit error.
   and HLS segment management under ffplayout's control. HLS segments can
   only split on keyframes, so segment duration follows the source GOP.
 - [ ] Define behaviour for filler, missing-file, and live-input fallbacks:
-  fillers must also match the codec parameters, otherwise report an error.
+  fillers must also match the codec parameters, otherwise use the transcode
+  fallback or report an error.
 - [ ] Select streams explicitly (first video, selected audio tracks);
   drop data/subtitle streams unless the output container supports them.
 - [ ] Expose status, logs, and capabilities to the API/UI showing that copy
   mode is active, which streams are copied, and why a clip was rejected.
 - [ ] Tests: remux of H.264/AAC into MPEG-TS and HLS, timestamp continuity
-  across two matching clips, rejection of mismatched clips, rejection of
+  across two matching clips, rejection or transcode of mismatched clips, `master.m3u8` source with
+  multiple variants producing matching HLS variants and master playlist,
+  rejection of
   filters/graphics/encoder options in validation, and verification that
   packets are bit-identical to the source.
 
 **Acceptance criteria:** with copy mode enabled, video and audio packets
 reach the output unchanged without any CPU decode/encode work; no filter or
-overlay can be configured; incompatible clips or settings produce explicit
-errors; and the default encoding pipeline is unaffected.
+overlay can be configured; incompatible clips are transcoded (if enabled) or produce explicit
+errors; `master.m3u8` variants are preserved in HLS output; and the default encoding pipeline is unaffected.
