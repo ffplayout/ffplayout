@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 mod group;
 mod source;
+pub(crate) use source::{annex_b_headers, replace_extradata};
 mod transcode;
 
 use crate::utils::{

@@ -537,6 +537,11 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
     }
 
     /// Supply codec declarations discovered before the next playlist publication.
+    pub fn set_copy_video_size(&mut self, width: u32, height: u32) {
+        self.renditions[0].width = width;
+        self.renditions[0].height = height;
+    }
+
     pub fn set_codecs(&mut self, rendition: usize, codecs: String) -> Result<()> {
         ensure!(
             !codecs.contains(['"', '\r', '\n']),
@@ -733,7 +738,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             if let Some((start, cuts)) = common {
                 let next_target = self.target_after(start)?;
 
-                if self.program_date_time {
+                if self.program_date_time && self.wall_anchor.is_none() {
                     self.anchor_program_date_time(start, now())?;
                 }
 
@@ -1164,10 +1169,11 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
 
         let mut primary_title = None;
         for (index, track) in self.audio.iter().enumerate() {
-            let (title, default, channels) = match (index, self.audio.len()) {
-                (0, 1) => ("Program audio", "YES", "2"),
-                (0, _) => ("Stereo", "YES", "2"),
-                _ => ("5.1", "NO", "6"),
+            let channels = self.writer.audio_channels(index);
+            let (title, default) = match (index, self.audio.len()) {
+                (0, 1) => ("Program audio", "YES"),
+                (0, _) => ("Stereo", "YES"),
+                _ => ("5.1", "NO"),
             };
 
             let (configured_title, language) = self.writer.audio_labels(index);
@@ -1191,8 +1197,11 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             };
             write!(
                 text,
-                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"program-audio\",NAME=\"{title}\",DEFAULT={default},AUTOSELECT={default},CHANNELS=\"{channels}\""
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"program-audio\",NAME=\"{title}\",DEFAULT={default},AUTOSELECT={default}"
             )?;
+            if channels > 0 {
+                write!(text, ",CHANNELS=\"{channels}\"")?;
+            }
             if !language.is_empty() {
                 write!(text, ",LANGUAGE=\"{language}\"")?;
             }
@@ -1272,6 +1281,55 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             return Ok(());
         }
 
+        self.publish_tail(None)?;
+        self.finished = true;
+
+        Ok(())
+    }
+
+    /// End the current segment before replacing the container track parameters.
+    /// Keep published media and the shared presentation clock intact.
+    pub fn change_configuration(
+        &mut self,
+        boundary_us: i64,
+        update: impl FnOnce(&mut W),
+    ) -> Result<()> {
+        ensure!(
+            !self.finished && !self.failed,
+            "native HLS output is not active"
+        );
+
+        self.publish_tail(Some(boundary_us))?;
+        self.packets.clear();
+        self.bytes = 0;
+        self.start = None;
+        self.next_target = None;
+        self.discontinuity = true;
+
+        for rendition in &mut self.renditions {
+            // A new codec declaration may describe only the new segment set.
+            // Reuse the same guard as a resumed playlist until old segments slide out.
+            rendition.resumed_last_sequence = rendition
+                .playlist
+                .segments
+                .back()
+                .map(|segment| segment.sequence);
+            rendition.resumed_codecs = None;
+            rendition.first_key = None;
+            rendition.keyframes.clear();
+            rendition.latest_audio = None;
+        }
+
+        for audio in &mut self.audio {
+            audio.latest_pts = None;
+        }
+
+        update(&mut self.writer);
+
+        Ok(())
+    }
+
+    fn publish_tail(&mut self, boundary_us: Option<i64>) -> Result<()> {
         if let Some(start) = self.start {
             let end = self
                 .packets
@@ -1282,6 +1340,11 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                 .map(|packet| packet.pts_us.saturating_add(packet.duration_us))
                 .max()
                 .unwrap_or(start);
+            let end = if end > start {
+                boundary_us.map_or(end, |boundary| end.max(boundary))
+            } else {
+                end
+            };
 
             // At shutdown a final sub-AAC-frame video tail can have no new
             // audio samples. Keep the last complete set in the live window.
@@ -1296,8 +1359,6 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                 result?;
             }
         }
-
-        self.finished = true;
 
         Ok(())
     }

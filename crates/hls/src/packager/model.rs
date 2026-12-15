@@ -53,6 +53,10 @@ pub trait SegmentWriter<T> {
         None
     }
 
+    fn audio_channels(&self, track: usize) -> usize {
+        if track == 0 { 2 } else { 6 }
+    }
+
     fn audio_labels(&self, _track: usize) -> (&str, &str) {
         ("", "")
     }

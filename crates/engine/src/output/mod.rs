@@ -20,6 +20,7 @@ mod mux;
 pub(crate) mod parallel;
 mod recording;
 mod shared;
+pub(crate) mod stream_copy;
 mod vtt;
 
 #[cfg(feature = "desktop-base")]

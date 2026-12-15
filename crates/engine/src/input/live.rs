@@ -1491,6 +1491,7 @@ pub(super) fn open_live_listener(
         demuxer_options
             .keys()
             .filter(|name| name.as_str() != "format"),
+        true,
     )
     .with_context(|| format!("failed to listen for {backend} input at {url}"))?;
 

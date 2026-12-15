@@ -454,6 +454,40 @@ until the replacement has media for all renditions, and their referenced files
 remain available for the retention period. Restarting with the same packager
 can resume a compatible window.
 
+## Playlist stream copy
+
+Enable **Stream copy** under **Processing** to remux playlist media from the
+source packets. Restart the channel to apply the change. The copy pipeline
+uses the input codec, dimensions, frame rate, and audio configuration rather
+than the configured encoder settings. Clear any encoder options and audio
+track overrides before enabling it. Volume must be 100% and loudness
+processing must be off. Copy mode rejects live takeover, recording, output
+devices, external clip audio, and graphics or text overlays.
+
+Copy mode selects the first video track and the configured source audio track
+number, counting audio tracks from 1. In-points use the
+preceding video keyframe, so prepare source cuts at independent keyframes for
+precise scheduling. Out-points use whole packets. Match the source GOP
+interval to the HLS segment duration. A configured filler file must have
+compatible video parameters to cover a short video tail.
+
+Native HLS supports one video variant, with muxed or shared audio. Changes in
+track parameters create an HLS discontinuity and, for fMP4, a new initialization
+segment. MPEG-TS uses H.264 and AAC. Native fMP4 can copy H.264, HEVC or AV1 with
+AAC or Opus when the destination player supports the combination. **Allow
+codec changes** is an explicit opt-in for native fMP4 with muxed audio. The
+player must support the codecs and their transitions during playback. Test
+the intended devices and browsers before using mixed-codec playlists.
+
+Audio gaps can be filled with pre-encoded AAC-LC silence at 44.1 or 48 kHz
+(mono, stereo or 5.1) or Opus silence at 48 kHz (mono or stereo). A clip with no
+audio track uses the established output audio configuration. A gap without
+compatible filler produces a playback error. At the broadcast-day boundary,
+the copy pipeline waits for the scheduled start if it has no compatible
+filler. Each destination has a bounded queue. If a destination fails or its
+queue fills, the other destinations continue. The failed copy destination
+stays stopped until the channel is restarted.
+
 ## Multiple output instances
 
 The **Outputs** configuration tab presents up to eight output instances as

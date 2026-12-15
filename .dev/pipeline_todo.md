@@ -320,6 +320,11 @@ existing CPU pipeline.
 
 ## 12. Copy mode (stream copy without re-encoding)
 
+The playlist copy path is available for native HLS and muxed stream outputs.
+It selects one audio track per channel. Mixed-codec fMP4 is opt-in with muxed
+audio and needs target-player interoperability testing. Multiple copied audio
+tracks and external clip audio are outside the current implementation.
+
 **Depends on:** packages 3, 3a, and 6 for output protocol, container, and
 track handling.
 
@@ -345,19 +350,21 @@ same program clock. An operation that requires transcoding, such as codec,
 sample-rate, or frame-rate conversion, must produce an explicit error. Video
 cuts follow the keyframe and packet boundaries described below.
 
-- [ ] Add a per-channel opt-in (new migration, default off) that selects the
+- [x] Add a per-channel opt-in (new migration, default off) that selects the
   copy pipeline. Preserve existing behaviour when disabled.
-- [ ] Validate at save time: reject combinations with filters, graphics
-  overlays, encoder options, audio encoder options, audio layout/track
-  mapping that requires processing, live-input takeover that needs
-  re-encoding, and NDI/DeckLink outputs (raw frames only). Disable these
-  controls in the UI while copy mode is active.
-- [ ] Allow exactly one video variant per HLS output in copy mode. Disable
+- [x] Reject incompatible copy configurations at save time and startup.
+  Disallow encoder and audio processing options, recording, graphics, live
+  takeover, and raw device outputs. Validate native HLS playlist names and
+  shared-audio name collisions, and check custom muxer availability.
+- [ ] Finish hiding or disabling incompatible configuration controls in the UI.
+  The output editor already hides encoder options and provides a reset for
+  existing encoder and audio track overrides.
+- [x] Allow exactly one video variant per HLS output in copy mode. Disable
   adding HLS variants in the UI and reject configurations with additional
   variants in backend validation, including when enabling copy mode on an
   existing channel. Reject invalid configurations at startup as well so
   imported or persisted settings cannot bypass the restriction.
-- [ ] Open the source with the resolved protocol/demuxer options (package 1),
+- [x] Open the source with the resolved protocol/demuxer options (package 1),
   create output streams from the input stream parameters, and forward
   packets with timestamps rescaled between time bases.
 - [ ] Check codec/container compatibility before starting: the source codecs
@@ -366,11 +373,12 @@ cuts follow the keyframe and packet boundaries described below.
   bitstream filters needed for remuxing (e.g. `h264_mp4toannexb`,
   `aac_adtstoasc`) as part of the muxer, not as user filters. Use parsers
   only to recover missing timing/keyframe information, never to decode.
-- [ ] Handle the playlist: ensure continuity across clips with continuous
-  timestamp offset and monotonic DTS. Probe each clip and validate its
-  codec configuration against the active output. For unsupported changes,
-  skip the clip with a clear warning or stop with an error.
-- [ ] In native HLS, continue writing the same media playlist when switching
+- [x] Keep a continuous program timeline across clips and check DTS in the
+  output time base. Check track configuration at clip transitions and fail
+  incompatible destinations while healthy destinations continue.
+- [x] Interrupt blocking copy inputs on Next, Back, and Reset. Run the
+  configured clip-start tasks through the same dispatcher as normal playout.
+- [x] In native HLS, continue writing the same media playlist when switching
   between supported track configurations, including changes in resolution,
   frame rate, audio layout, or codec. Use the same packet-level transition
   for audio and video. Close the current segment and
@@ -381,27 +389,23 @@ cuts follow the keyframe and packet boundaries described below.
   `EXT-X-MAP` when the fMP4 track configuration changes and retain old init
   segments while referenced. In MPEG-TS, emit the updated program tables and
   codec configuration needed to decode the new segment.
-- [ ] Allow codec-family switches in native HLS as an explicit opt-in. Accept
-  transitions only when the packager supports both codecs in the configured
-  segment container and the transition has been verified on the documented
-  target players. Keep the segment container and track topology fixed. If a
-  master playlist is emitted, declare every codec format advertised in the
-  media window in its `CODECS` attribute. Unsupported transitions follow
-  the regular copy-mode error policy. See
-  [RFC 8216](https://datatracker.ietf.org/doc/html/rfc8216#section-6.2.4)
-  and Apple's recommendation to
-  [avoid codec switches at discontinuities](https://developer.apple.com/streaming/hls-authoring-specification-for-apple-devices.html).
-- [ ] Seeking, in-points, and out-points: start only at keyframes (video
+- [x] Provide an explicit codec-family switch opt-in for native fMP4 with
+  muxed audio. Keep the segment container and track topology fixed.
+- [ ] Verify codec-family switches on the documented target players. Where a
+  master playlist is emitted, declare every codec format in its media window
+  in `CODECS`. The current implementation can omit the declaration while old
+  segments remain. See [RFC 8216](https://datatracker.ietf.org/doc/html/rfc8216#section-6.2.4)
+  and [Apple's HLS authoring specification](https://developer.apple.com/streaming/hls-authoring-specification-for-apple-devices.html).
+- [x] Seeking, in-points, and out-points: start only at keyframes (video
   cannot be cut frame-accurate without re-encoding). Document the
   deviation and either snap to the previous keyframe or reject the clip.
   Cut at the end on packet boundaries; end video at a GOP boundary where
   possible.
-- [ ] Analyze the selected input tracks before playback. Read codec parameters
-  and codec configuration, and use packet timestamps and durations to establish
-  each track's actual coverage within the clip. Keep the scheduled clip boundary
-  on the program clock after applying the keyframe rules. Preserve the source
-  A/V offset when rebasing timestamps.
-- [ ] Trim audio that extends past the clip boundary on packet boundaries.
+- [x] Probe the selected tracks for missing codec parameters and measure
+  their coverage from packet timestamps and durations. Rebase audio and
+  video together. Use bounded lookahead and interleave audio silence or
+  video filler while the other track is still running.
+- [x] Trim audio that extends past the clip boundary on packet boundaries.
   Fill a short or missing audio track with compatible pre-encoded silence.
   Keep gap detection, scheduling, and timestamp assignment codec-agnostic.
   Select filler by matching the probed track configuration, including sample
@@ -413,36 +417,34 @@ cuts follow the keyframe and packet boundaries described below.
   compatible source. If no compatible configuration or silence is available,
   report a clear error. Use actual packet timing on the program clock so rounding
   and padding do not accumulate across clips.
-- [ ] When video ends early, use a compatible pre-encoded video filler, such
+- [x] When video ends early, use a compatible pre-encoded video filler, such
   as black, starting at an independently decodable keyframe. Match it to the
   probed video configuration and end it at the scheduled clip boundary within
   the video packet and keyframe constraints. Report a clear error when no
   compatible filler is available.
-- [ ] Pace output in real time using packet timestamps for live outputs
+- [x] Pace output in real time using packet timestamps for live outputs
   (stream, HLS); no pacing is needed for file output. Keep network timeouts
   and HLS segment management under ffplayout's control. HLS segments can
   only split on keyframes, so segment duration follows the source GOP.
-- [ ] Define behaviour for filler, missing-file, and live-input fallbacks:
-  fillers must also match the codec parameters, otherwise report an error.
-- [ ] Select streams explicitly (first video, selected audio tracks);
-  drop data/subtitle streams unless the output container supports them.
+- [x] Use a configured pre-encoded filler for an unavailable source. Report
+  playback errors when the slot cannot be filled. At a broadcast-day boundary,
+  wait for the scheduled start if no compatible filler is available. Live
+  takeover is unsupported in copy mode.
+- [x] Select the first video track and one configurable audio track by ordinal.
+  Drop unselected tracks, including data and subtitles.
 - [ ] Expose status, logs, and capabilities to the API/UI showing that copy
   mode is active, which streams are copied, and why a clip was rejected.
-- [ ] Tests: remux of H.264/AAC into MPEG-TS and HLS, timestamp continuity
-  across two matching clips, rejection of mismatched clips, rejection of
-  filters/graphics/encoder options in validation, and verification that copied
-  packet payloads remain bit-identical where the container requires no
-  repackaging. Cover short, long, and missing audio with AAC and Opus in
-  compatible containers, early video end with compatible filler, and rejection
-  of incompatible filler. Check A/V sync and timestamp continuity over repeated
-  clip boundaries. Verify native TS and fMP4 playlist continuity and playback
-  after a supported configuration change, including aligned discontinuities
-  for separate audio and the fMP4 init segment change. Verify that API and
-  startup validation reject multiple HLS variants in copy mode. For each
-  supported codec-family transition, test uninterrupted playback across the
-  boundary and joining before and after the switch. Cover video and audio
-  switches, including a return to the original codec, and rejection when the
-  opt-in is disabled or the transition is unsupported.
+- [x] Regression coverage includes TS/fMP4 remuxing, preserved video packet
+  payloads, selected audio, HLS configuration changes with separate audio,
+  AAC-LC and Opus padding, MPEG-TS audio with no duration metadata, and HLS
+  segment publication while video filler covers a longer audio tail. Also
+  cover navigation interruption, multiple local outputs, and basic copy
+  configuration rejection.
+- [ ] Extend coverage for missing and overlong audio, incompatible filler,
+  repeated A/V cuts, and TS playback after track configuration changes.
+  Verify video and audio codec-family transitions on target players, including
+  uninterrupted playback, joining on either side, and returning to the
+  original codec.
 
 **Acceptance criteria:** retained source packets are copied with only the
 repackaging required by the output container. Compatible pre-encoded filler

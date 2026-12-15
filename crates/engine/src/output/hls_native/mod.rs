@@ -18,6 +18,25 @@ use crate::utils::{
 use codecs::Codecs;
 use container::{ContainerWriter, Track};
 
+pub(super) fn is_aac_lc(parameters: &ffmpeg_next::codec::Parameters) -> bool {
+    codecs::aac_codec(parameters).as_deref() == Some("mp4a.40.2")
+}
+
+pub(super) fn segment_container(video: &str, audio: &str, container: Option<&str>) -> Result<bool> {
+    // Program encoding still validates AAC; a copied Opus track can be
+    // carried in fMP4 when the segment muxer supports its initialization.
+    if audio == "opus" && matches!(video, "h264" | "hevc" | "av1") {
+        ensure!(
+            matches!(container, None | Some("fmp4")),
+            "native HLS Opus requires fMP4"
+        );
+
+        return Ok(true);
+    }
+
+    crate::native_hls_uses_fmp4(video, audio, container).map_err(anyhow::Error::msg)
+}
+
 pub(super) enum Resources {
     Local(Option<super::hls::HlsReplacement>),
     Http(Arc<super::mux::NetworkShutdown>),
@@ -100,15 +119,14 @@ impl NativeHls {
             let video_parameters = video.parameters();
             let audio_parameters = audio.parameters();
 
-            let rendition_fragmented = crate::native_hls_uses_fmp4(
+            let rendition_fragmented = segment_container(
                 video_parameters.id().name(),
                 audio_parameters.id().name(),
                 config
                     .muxer_options
                     .get("hls_segment_type")
                     .map(String::as_str),
-            )
-            .map_err(anyhow::Error::msg)?;
+            )?;
             ensure!(
                 fragmented.is_none_or(|value| value == rendition_fragmented),
                 "native HLS renditions must use the same segment container"
@@ -260,6 +278,45 @@ impl NativeHls {
             surround_audio,
             codecs,
         })
+    }
+
+    pub(super) fn set_copy_parameters(
+        &mut self,
+        boundary_us: i64,
+        video: ffmpeg_next::codec::Parameters,
+        audio: ffmpeg_next::codec::Parameters,
+    ) -> Result<()> {
+        // SAFETY: video owns the live parameters through this read.
+        let (width, height) = unsafe {
+            let video = &*video.as_ptr();
+            (video.width as u32, video.height as u32)
+        };
+        let declaration = self.codecs.first_mut().map(|codecs| {
+            *codecs = Codecs::new(&video, &audio);
+
+            codecs.value().unwrap_or_default()
+        });
+
+        self.packager.change_configuration(boundary_us, |writer| {
+            writer.set_copy_tracks([
+                Track {
+                    parameters: video,
+                    time_base: rescale::TIME_BASE,
+                },
+                Track {
+                    parameters: audio,
+                    time_base: rescale::TIME_BASE,
+                },
+            ]);
+        })?;
+
+        self.packager.set_copy_video_size(width, height);
+
+        if let Some(declaration) = declaration {
+            self.packager.set_codecs(0, declaration)?;
+        }
+
+        Ok(())
     }
 
     pub fn write(&mut self, packet: &Packet) -> Result<()> {

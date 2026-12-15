@@ -10,7 +10,7 @@ use std::{
 use jiff::{civil::Date, tz::TimeZone};
 use log::*;
 use tokio::{
-    fs::File,
+    fs::{self, File},
     io::{AsyncBufReadExt, BufReader},
     sync::Mutex,
 };
@@ -309,6 +309,16 @@ pub async fn validate_playlist(
                     let new_path = config.storage.path.join(&*path);
                     *path = new_path.to_string_lossy().to_string();
                 }
+            }
+
+            if config.processing.stream_copy {
+                if fs::metadata(&item.source).await.is_err() {
+                    error!(channel = id; "[Validation] Stream copy source unavailable at position {pos}: {}", media_path_for_log(&item.source));
+                }
+
+                begin += item.out - item.seek;
+
+                continue;
             }
 
             reuse_playlist_probes(item, validated);

@@ -132,6 +132,18 @@ pub async fn save_playlist(
 
     let config = manager.config.read().await.clone();
 
+    if config.processing.stream_copy
+        && let Some(index) = data
+            .program
+            .iter()
+            .position(|clip| clip.graphics.is_some() || !clip.audio.is_empty())
+    {
+        return Err(ServiceError::BadRequest(format!(
+            "stream copy cannot use graphics or external audio on playlist item {}",
+            index + 1
+        )));
+    }
+
     match write_playlist(&config, data, permissions.playlists).await {
         Ok(res) => Ok(Json(res)),
         Err(e) => Err(e),

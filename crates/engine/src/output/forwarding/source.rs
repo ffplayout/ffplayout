@@ -191,7 +191,7 @@ fn extradata(parameters: &codec::Parameters) -> &[u8] {
     }
 }
 
-fn replace_extradata(parameters: &mut codec::Parameters, data: &[u8]) -> bool {
+pub(crate) fn replace_extradata(parameters: &mut codec::Parameters, data: &[u8]) -> bool {
     if data.is_empty() || data.len() > MAX_INITIALIZATION_BYTES {
         return false;
     }
@@ -215,7 +215,7 @@ fn replace_extradata(parameters: &mut codec::Parameters, data: &[u8]) -> bool {
     true
 }
 
-fn annex_b_headers(data: &[u8], codec: codec::Id) -> Option<Vec<u8>> {
+pub(crate) fn annex_b_headers(data: &[u8], codec: codec::Id) -> Option<Vec<u8>> {
     if !data.starts_with(&[0, 0, 1]) && !data.starts_with(&[0, 0, 0, 1]) {
         return None;
     }

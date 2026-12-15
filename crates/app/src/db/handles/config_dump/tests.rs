@@ -42,6 +42,27 @@ async fn restores_exports_from_before_recording_audio_selection() {
     assert_eq!(export(&target).await.unwrap(), expected);
 }
 
+#[tokio::test]
+async fn restores_settings_from_before_stream_copy() {
+    let source = pool().await;
+    let target = pool().await;
+    let expected = export(&source).await.unwrap();
+    let mut legacy = expected.clone();
+
+    legacy.schema_version = 10;
+    for processing in legacy.tables.get_mut("config_processing").unwrap() {
+        assert_eq!(processing.remove("stream_copy"), Some(Value::from(0)));
+        assert_eq!(
+            processing.remove("stream_copy_audio_track"),
+            Some(Value::from(1))
+        );
+    }
+
+    restore(&target, legacy).await.unwrap();
+
+    assert_eq!(export(&target).await.unwrap(), expected);
+}
+
 async fn populated() -> SqlitePool {
     let pool = pool().await;
 

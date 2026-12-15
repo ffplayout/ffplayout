@@ -62,6 +62,17 @@ pub async fn restore(pool: &SqlitePool, mut dump: ConfigDump) -> Result<(), Proc
         }
     }
 
+    if dump.schema_version < 11
+        && let Some(processing) = dump.tables.get_mut("config_processing")
+    {
+        for row in processing {
+            row.entry("stream_copy".to_string())
+                .or_insert(Value::from(0));
+            row.entry("stream_copy_audio_track".to_string())
+                .or_insert(Value::from(1));
+        }
+    }
+
     if let Some(outputs) = dump.tables.get_mut("config_output") {
         for output in outputs {
             // Dumps created before forwarding contain neither column.

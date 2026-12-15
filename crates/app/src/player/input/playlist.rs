@@ -122,6 +122,11 @@ pub struct CurrentProgram {
 impl CurrentProgram {
     pub async fn new(manager: ChannelManager) -> Self {
         let config = manager.config.read().await.clone();
+
+        Self::with_config(manager, config).await
+    }
+
+    pub(crate) async fn with_config(manager: ChannelManager, config: PlayoutConfig) -> Self {
         let is_alive = manager.is_alive.clone();
         let date = if config.playlist.infinit {
             infinite_broadcast_date(&config)
@@ -782,6 +787,12 @@ impl CurrentProgram {
             error!(channel = self.channel_id; "Invalid input options on playlist item {}: {error}", node_index + 1);
             node.source.clear();
             node.probe = None;
+        }
+
+        if self.config.processing.stream_copy {
+            self.current_node = node;
+
+            return;
         }
 
         if node.probe.is_none()

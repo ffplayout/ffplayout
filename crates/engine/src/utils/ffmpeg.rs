@@ -175,6 +175,13 @@ pub(crate) fn trim_audio_start(input: &frame::Audio, skip: usize) -> Result<fram
     Ok(result)
 }
 
+pub(crate) fn monotonic_mux_dts(dts: i64, last: Option<i64>) -> Result<i64> {
+    match last {
+        Some(last) => Ok(dts.max(last.checked_add(1).context("copy output DTS overflow")?)),
+        None => Ok(dts),
+    }
+}
+
 /// Allocate an output context without opening its I/O.
 pub(crate) fn unopened_output(path: &str, format: &CStr) -> Result<format::context::Output> {
     let path = CString::new(path).context("output path contains a null byte")?;

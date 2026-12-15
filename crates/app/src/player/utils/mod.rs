@@ -917,7 +917,7 @@ pub fn is_remote(path: &str) -> bool {
     REMOTE_SOURCE.is_match(path)
 }
 
-fn media_path_for_log(path: &str) -> String {
+pub(crate) fn media_path_for_log(path: &str) -> String {
     let remote = if is_remote(path) {
         let Ok(mut url) = reqwest::Url::parse(path) else {
             return "<span class=\"log-addr\">invalid media URL</span>".into();

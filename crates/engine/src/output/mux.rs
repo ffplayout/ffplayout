@@ -46,6 +46,15 @@ impl NetworkShutdown {
         self.opened.store(true, Ordering::Release);
     }
 
+    pub(super) fn cancel(&self) {
+        self.abort.store(true, Ordering::Release);
+    }
+
+    pub(super) fn begin_draining(&self) {
+        self.deadline
+            .get_or_init(|| Instant::now() + NETWORK_SHUTDOWN_GRACE);
+    }
+
     pub(super) fn callback(&self) -> ffi::AVIOInterruptCB {
         ffi::AVIOInterruptCB {
             callback: Some(interrupt_network_shutdown),
