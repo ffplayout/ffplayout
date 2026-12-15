@@ -103,6 +103,7 @@ declare global {
         moq: OutputCodecOptions
         hls: OutputCodecOptions
         hls_native?: OutputCodecOptions
+        hls_native_copy?: OutputCodecOptions
         rtmp: OutputCodecOptions
         srt: OutputCodecOptions
         udp: OutputCodecOptions

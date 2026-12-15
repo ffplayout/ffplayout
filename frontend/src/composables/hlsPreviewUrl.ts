@@ -11,6 +11,7 @@ export function hlsPreviewUrl(
     origin: string,
     output?: HlsPreviewOutput,
     subtitles = false,
+    streamCopy = false,
 ): string {
     const directory = `/public/${channelId}/live/`
     const configured = savedUrl.trim()
@@ -33,7 +34,8 @@ export function hlsPreviewUrl(
     const sharedAudio =
         output.muxer_options.ffplayout_packager === 'native' &&
         (output.muxer_options.hls_shared_audio === '1' || output.audio_mode === 'stereo_and_surround')
-    const master = output.hls_variants.length > 0 || subtitles || sharedAudio
+    const sourceVariants = streamCopy && output.muxer_options.hls_copy_source_variants === '1'
+    const master = output.hls_variants.length > 0 || subtitles || sharedAudio || sourceVariants
     const name = master ? 'master' : output.hls_playlist_name.trim() || 'stream'
 
     return `${directory}${encodeURIComponent(name)}.m3u8`

@@ -21,14 +21,19 @@ const MAX_PENDING_BYTES: usize = 32 * 1024 * 1024;
 pub(super) enum Message {
     Packet(Packet),
     Configuration(i64, [Track; 2], CopyTracks),
+    LadderConfiguration(i64, Vec<Track>),
     Selection(CopyTracks),
+    Boundary(i64),
 }
 
 impl Message {
     fn bytes(&self) -> usize {
         match self {
             Self::Packet(packet) => packet.size(),
-            Self::Configuration(..) | Self::Selection(_) => 0,
+            Self::Configuration(..)
+            | Self::LadderConfiguration(..)
+            | Self::Selection(_)
+            | Self::Boundary(_) => 0,
         }
     }
 }
@@ -47,6 +52,20 @@ impl CopyWorker {
         tracks: [Track; 2],
         selection: CopyTracks,
         control: PlaybackControl,
+    ) -> Result<Self> {
+        Self::start_with(
+            destination,
+            Some(selection),
+            control,
+            move |target, network| target.open(&tracks, network),
+        )
+    }
+
+    pub(super) fn start_with(
+        destination: &Destination,
+        selection: Option<CopyTracks>,
+        control: PlaybackControl,
+        open: impl FnOnce(&Destination, &Arc<NetworkShutdown>) -> Result<Writer> + Send + 'static,
     ) -> Result<Self> {
         let (sender, receiver) = mpsc::sync_channel::<Message>(MAX_PENDING_PACKETS);
         let pending = Arc::new(AtomicUsize::new(0));
@@ -67,12 +86,14 @@ impl CopyWorker {
         let worker = thread::Builder::new().name(format!("copy-output-{}", target.id)).spawn(move || {
             let status = &target.config.output_status;
             let run = || -> Result<()> {
-                let mut writer = target.open(&tracks, &cancellation)?;
+                let mut writer = open(&target, &cancellation)?;
                 let mut last_dts = [None; 2];
                 let mut running = false;
 
                 cancellation.mark_opened();
-                status.set_copy_tracks(target.id, selection);
+                if let Some(selection) = selection {
+                    status.set_copy_tracks(target.id, selection);
+                }
 
                 while let Ok(message) = receiver.recv() {
                     if aborted.load(Ordering::Acquire) {
@@ -126,6 +147,26 @@ impl CopyWorker {
 
                             output.set_copy_parameters(boundary, video.parameters, audio.parameters)?;
                             status.set_copy_tracks(target.id, selection);
+                        }
+                        Message::LadderConfiguration(boundary, tracks) => {
+                            let Writer::Hls { output, .. } = &mut writer else {
+                                return Err(anyhow!("copy stream cannot change variant configuration"));
+                            };
+                            let mut tracks = tracks.into_iter();
+                            let parameters = std::iter::from_fn(|| {
+                                let video = tracks.next()?;
+                                let audio = tracks.next().expect("paired copy ladder tracks");
+                                Some([video.parameters, audio.parameters])
+                            }).collect();
+
+                            output.set_copy_ladder_parameters(boundary, parameters)?;
+                        }
+                        Message::Boundary(boundary) => {
+                            let Writer::Hls { output, .. } = &mut writer else {
+                                return Err(anyhow!("copy stream cannot change playlist boundaries"));
+                            };
+
+                            output.cut_copy(boundary)?;
                         }
                         Message::Selection(selection) => {
                             status.set_copy_tracks(target.id, selection);

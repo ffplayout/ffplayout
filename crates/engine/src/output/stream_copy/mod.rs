@@ -7,7 +7,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use ffmpeg_next::{Dictionary, Packet, Rational, Rescale, codec, ffi, format, media, rescale};
 
+mod fallback;
 mod input;
+mod ladder;
 mod silence;
 #[cfg(test)]
 mod tests;
@@ -122,9 +124,15 @@ struct VideoFiller {
 pub struct StreamCopy {
     destinations: Vec<Destination>,
     tracks: Option<[Track; 2]>,
+    fallback_enabled: bool,
+    baseline: Option<[Track; 2]>,
+    ladder_mode: bool,
+    fixed_variants: Vec<crate::HlsVariant>,
+    ladder_transcoded: bool,
+    ladder: Option<ladder::Ladder>,
     timeline: i64,
     last_end: i64,
-    last_dts: [Option<i64>; 2],
+    last_dts: Vec<Option<i64>>,
     wall_start: Instant,
     control: PlaybackControl,
     paced: bool,
@@ -164,9 +172,15 @@ impl StreamCopy {
                 })
                 .collect(),
             tracks: None,
+            fallback_enabled: false,
+            baseline: None,
+            ladder_mode: false,
+            fixed_variants: Vec::new(),
+            ladder_transcoded: false,
+            ladder: None,
             timeline: 0,
             last_end: 0,
-            last_dts: [None; 2],
+            last_dts: vec![None; 2],
             wall_start: Instant::now(),
             control,
             paced,
@@ -179,7 +193,9 @@ impl StreamCopy {
 
     pub fn select_audio_track(&mut self, ordinal: u32) -> Result<()> {
         ensure!(
-            !self.opened && (1..=64).contains(&ordinal),
+            !self.opened
+                && (1..=64).contains(&ordinal)
+                && (ordinal == 1 || (!self.fallback_enabled && !self.ladder_mode)),
             "invalid copy audio track selection"
         );
 
@@ -255,6 +271,47 @@ impl StreamCopy {
         Ok(())
     }
 
+    pub fn enable_transcode_fallback(&mut self) -> Result<()> {
+        ensure!(
+            !self.opened
+                && self.audio_track == 0
+                && self.destinations.len() == 1
+                && matches!(self.destinations[0].target, CopyTarget::Hls { .. }),
+            "copy transcode fallback requires a single native HLS output and source audio track 1"
+        );
+        self.fallback_enabled = true;
+
+        Ok(())
+    }
+
+    pub fn enable_hls_source_variants(&mut self) -> Result<()> {
+        ensure!(
+            !self.opened
+                && self.audio_track == 0
+                && self.destinations.len() == 1
+                && matches!(self.destinations[0].target, CopyTarget::Hls { .. }),
+            "HLS source variants require a single native HLS output and source audio track 1"
+        );
+        self.destinations[0]
+            .config
+            .muxer_options
+            .insert("hls_copy_source_variants".into(), "1".into());
+        self.ladder_mode = true;
+
+        Ok(())
+    }
+
+    /// Keep the native HLS ladder fixed to the destination's encoder configuration.
+    pub fn configure_hls_copy_ladder(&mut self, variants: Vec<crate::HlsVariant>) -> Result<()> {
+        ensure!(
+            !self.opened && self.ladder_mode && self.fallback_enabled && !variants.is_empty(),
+            "a configured HLS copy ladder requires source variants and transcode fallback"
+        );
+        self.fixed_variants = variants;
+
+        Ok(())
+    }
+
     /// Returns false if playback was interrupted by a control request.
     pub fn play_clip(
         &mut self,
@@ -272,6 +329,14 @@ impl StreamCopy {
             "invalid copy clip range"
         );
 
+        if self.ladder_mode {
+            ensure!(
+                !self.fallback_enabled || !self.fixed_variants.is_empty(),
+                "combining source variants with fallback requires a configured HLS ladder"
+            );
+            return ladder::play(self, path, options, seek, duration);
+        }
+
         let control = self.control.clone();
         let deadline = self.slot_deadline;
         let input = match options.open_packets(path, move || {
@@ -282,6 +347,17 @@ impl StreamCopy {
             Err(_) if self.interrupted() => return Ok(false),
             Err(error) => return Err(error).context("opening copy input"),
         };
+        let single_track_pair = self.fallback_enabled
+            && input
+                .streams()
+                .filter(|s| s.parameters().medium() == media::Type::Video)
+                .count()
+                == 1
+            && input
+                .streams()
+                .filter(|s| s.parameters().medium() == media::Type::Audio)
+                .count()
+                <= 1;
         let video = Track::new(
             input
                 .streams()
@@ -311,6 +387,28 @@ impl StreamCopy {
                 Err(_) if self.interrupted() => return Ok(false),
                 result => result?,
             };
+        if self.fallback_enabled && self.slot_deadline.is_none() {
+            if let Some(baseline) = self.baseline.clone() {
+                if !tracks
+                    .iter()
+                    .zip(&baseline)
+                    .all(|(track, established)| track.matches(established))
+                {
+                    ensure!(
+                        single_track_pair && self.audio_track == 0 && !is_network_url(path),
+                        "copy transcode fallback requires a local clip with a single video/audio pair"
+                    );
+                    drop(input);
+
+                    log::info!(channel = self.destinations[0].config.channel_id.unwrap_or_default();
+                        "Transcoding clip because its tracks differ from the initial copy profile");
+
+                    return fallback::transcode(self, &baseline, path, options, seek, duration);
+                }
+            } else {
+                self.baseline = Some(tracks.clone());
+            }
+        }
         let silence = Silence::from_track(&tracks[1]);
 
         ensure!(
@@ -735,7 +833,7 @@ impl StreamCopy {
         origin: i64,
         length: i64,
         offset: i64,
-        ends: &mut [i64; 2],
+        ends: &mut [i64],
     ) -> Result<bool> {
         let pts = packet.pts().context("copy packet has no PTS")?;
         let duration = packet.duration();
@@ -990,60 +1088,7 @@ impl Destination {
 
     fn open(&self, tracks: &[Track; 2], network: &Arc<NetworkShutdown>) -> Result<Writer> {
         match &self.target {
-            CopyTarget::Hls {
-                path,
-                segment_seconds,
-                list_size,
-            } => {
-                copy_segment_type(&self.config, tracks)?;
-                let shared_audio = self
-                    .config
-                    .muxer_options
-                    .get("hls_shared_audio")
-                    .is_some_and(|value| value == "1");
-                let (resources, session) = if is_network_url(path) {
-                    (Resources::Http(network.clone()), None)
-                } else {
-                    let mut playlists = vec![path.clone()];
-                    let master = shared_audio
-                        .then(|| master_playlist_path(path).to_string_lossy().into_owned());
-
-                    if shared_audio {
-                        playlists.push(resolved_variant_playlist_path(
-                            path,
-                            ff_hls::SHARED_AUDIO_NAME,
-                        )?);
-                    }
-
-                    let session = HlsSession::acquire(&playlists, master.as_deref(), false)?;
-                    let replacement = session
-                        .requires_audio_group_replacement(Some(true), shared_audio, false)?
-                        .then(|| session.replacement(false))
-                        .transpose()?;
-
-                    (Resources::Local(replacement), Some(session))
-                };
-                let mut template = unopened_output(path, c"hls")?;
-
-                add_tracks(&mut template, tracks)?;
-
-                let mut writer = NativeHls::new(
-                    &template,
-                    path,
-                    &self.config,
-                    &[],
-                    None,
-                    (*segment_seconds, *list_size),
-                    resources,
-                )?;
-
-                writer.track_copy_codecs();
-
-                Ok(Writer::Hls {
-                    output: Box::new(writer),
-                    _session: session,
-                })
-            }
+            CopyTarget::Hls { .. } => self.open_hls(tracks, &[], &self.config, network, false),
             CopyTarget::Stream { path, muxer } => {
                 validate_muxer_codecs(muxer, tracks)?;
 
@@ -1090,6 +1135,91 @@ impl Destination {
             }
         }
     }
+
+    fn open_hls(
+        &self,
+        tracks: &[Track],
+        variants: &[crate::HlsVariant],
+        config: &OutputConfig,
+        network: &Arc<NetworkShutdown>,
+        source_bandwidths: bool,
+    ) -> Result<Writer> {
+        let CopyTarget::Hls {
+            path,
+            segment_seconds,
+            list_size,
+        } = &self.target
+        else {
+            anyhow::bail!("copy variant output requires native HLS");
+        };
+        let shared_audio = config
+            .muxer_options
+            .get("hls_shared_audio")
+            .is_some_and(|v| v == "1");
+        let (resources, session) = if is_network_url(path) {
+            (Resources::Http(network.clone()), None)
+        } else {
+            let mut playlists = if variants.is_empty() {
+                vec![path.clone()]
+            } else {
+                variants
+                    .iter()
+                    .map(|variant| resolved_variant_playlist_path(path, &variant.name))
+                    .collect::<Result<Vec<_>>>()?
+            };
+            let source_variants = config
+                .muxer_options
+                .get("hls_copy_source_variants")
+                .is_some_and(|value| value == "1");
+            let master = (shared_audio || !variants.is_empty() || source_variants)
+                .then(|| master_playlist_path(path).to_string_lossy().into_owned());
+
+            if shared_audio {
+                playlists.push(resolved_variant_playlist_path(
+                    path,
+                    ff_hls::SHARED_AUDIO_NAME,
+                )?);
+            }
+
+            let session = HlsSession::acquire(&playlists, master.as_deref(), false)?;
+            let replacement = session
+                .requires_audio_group_replacement(Some(true), shared_audio, false)?
+                .then(|| session.replacement(false))
+                .transpose()?;
+
+            (Resources::Local(replacement), Some(session))
+        };
+        let mut template = unopened_output(path, c"hls")?;
+
+        add_tracks(&mut template, tracks)?;
+
+        let mut writer = NativeHls::new(
+            &template,
+            path,
+            config,
+            variants,
+            None,
+            (*segment_seconds, *list_size),
+            resources,
+        )?;
+        writer.track_copy_codecs();
+        let shared_bitrate = variants
+            .first()
+            .filter(|_| shared_audio)
+            .map(|base| base.audio_bitrate);
+        writer.set_copy_bandwidths(variants.iter().map(|variant| {
+            if source_bandwidths {
+                variant.video_bitrate
+            } else {
+                ladder::configured_bandwidth(variant, shared_bitrate)
+            }
+        }));
+
+        Ok(Writer::Hls {
+            output: Box::new(writer),
+            _session: session,
+        })
+    }
 }
 
 fn validate_muxer_codecs(muxer: &str, tracks: &[Track; 2]) -> Result<()> {
@@ -1117,7 +1247,7 @@ fn validate_muxer_codecs(muxer: &str, tracks: &[Track; 2]) -> Result<()> {
     Ok(())
 }
 
-fn add_tracks(output: &mut format::context::Output, tracks: &[Track; 2]) -> Result<()> {
+fn add_tracks(output: &mut format::context::Output, tracks: &[Track]) -> Result<()> {
     for track in tracks {
         let mut stream = output.add_stream(codec::Id::None)?;
 

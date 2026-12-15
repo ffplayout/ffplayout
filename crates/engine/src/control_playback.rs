@@ -4,6 +4,7 @@ use std::{
         Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 
 use crate::utils::pipeline_queue::PipelineActivity;
@@ -26,6 +27,12 @@ pub struct PlaybackControl {
     restart: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
     navigation: Arc<Mutex<NavigationState>>,
+    copy_input: Option<CopyInputControl>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CopyInputControl {
+    deadline: Option<Instant>,
 }
 
 impl PlaybackControl {
@@ -170,6 +177,31 @@ impl PlaybackControl {
         Some(LiveSession {
             control: self.clone(),
         })
+    }
+
+    pub(crate) fn for_copy_input(&self, deadline: Option<Instant>) -> Self {
+        Self {
+            copy_input: Some(CopyInputControl { deadline }),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn copy_input_expired(&self) -> bool {
+        self.copy_input
+            .and_then(|input| input.deadline)
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    pub(crate) fn playback_input_interrupted(&self) -> bool {
+        if self.copy_input.is_some() {
+            return self.copy_input_expired() || self.copy_io_interrupted();
+        }
+
+        self.restart_or_shutdown_requested()
+    }
+
+    pub(crate) fn is_copy_input(&self) -> bool {
+        self.copy_input.is_some()
     }
 
     pub(crate) fn copy_io_interrupted(&self) -> bool {

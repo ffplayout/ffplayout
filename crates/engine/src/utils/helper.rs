@@ -189,16 +189,21 @@ pub(crate) fn open_playback_input(
     path: &str,
     control: &crate::PlaybackControl,
 ) -> Result<format::context::Input, FfmpegError> {
-    if !is_network_url(path) {
+    if !is_network_url(path) && !control.is_copy_input() {
         return open_media_input(path);
     }
 
+    let options = if is_network_url(path) {
+        network_input_options(path)
+    } else {
+        Dictionary::new()
+    };
     let control = control.clone();
 
     format::input_with_interrupt_and_dictionary(
         &path,
-        move || control.restart_or_shutdown_requested(),
-        network_input_options(path),
+        move || control.playback_input_interrupted(),
+        options,
     )
 }
 

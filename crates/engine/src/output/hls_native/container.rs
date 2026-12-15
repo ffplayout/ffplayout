@@ -88,8 +88,8 @@ impl ContainerWriter {
         }
     }
 
-    pub(super) fn set_copy_tracks(&mut self, tracks: [Track; 2]) {
-        self.tracks[0] = tracks;
+    pub(super) fn set_copy_tracks(&mut self, tracks: Vec<[Track; 2]>) {
+        self.tracks = tracks;
 
         if let Some(fragments) = &mut self.fragments {
             for initialization in fragments {

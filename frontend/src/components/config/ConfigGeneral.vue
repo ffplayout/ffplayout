@@ -18,6 +18,16 @@ const authStore = useAuth()
 const configStore = useConfig()
 const indexStore = useIndex()
 
+const configuredCopyLadder = computed(() =>
+    [configStore.playout.output, ...(configStore.playout.outputs ?? [])].some(
+        (output) =>
+            output.enabled &&
+            output.mode === 'hls' &&
+            output.muxer_options.ffplayout_packager === 'native' &&
+            output.muxer_options.hls_copy_source_variants === '1' &&
+            output.muxer_options.hls_copy_transcode_fallback === '1',
+    ),
+)
 const logLevels = ['INFO', 'WARNING', 'ERROR']
 const notificationLevels = ['INFO', 'WARNING', 'ERROR', 'FATAL']
 const processingMode = ['folder', 'playlist']
@@ -271,7 +281,7 @@ async function onSubmitPlayout() {
                         {{ t('config.processingHelp') }}
                     </div>
                 </label>
-                <fieldset v-if="configStore.playout.program && !configStore.playout.processing.stream_copy" class="fieldset grid gap-3 sm:grid-cols-3">
+                <fieldset v-if="configStore.playout.program && (!configStore.playout.processing.stream_copy || configuredCopyLadder)" class="fieldset grid gap-3 sm:grid-cols-3">
                     <legend class="fieldset-legend">{{ t('config.programFormat') }}</legend>
                     <label v-for="field in ['width', 'height'] as const" :key="field" class="fieldset">
                         <span class="fieldset-legend">{{ t(`config.${field}`) }}</span>

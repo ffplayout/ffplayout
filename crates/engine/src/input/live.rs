@@ -1173,6 +1173,7 @@ fn run_live_listener(
                                 logo_fade_plan,
                                 playback_control: &playback_control,
                                 preserve_source_timestamps: true,
+                                audio_track: None,
                             },
                             None,
                         )

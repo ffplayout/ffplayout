@@ -97,6 +97,72 @@ impl EncodingProfile {
         ))
     }
 
+    pub(in crate::output) fn open_copy_ladder(
+        program: &OutputConfig,
+        variants: &[crate::HlsVariant],
+        gop: VideoGop,
+        shared_audio: bool,
+    ) -> Result<(Self, Vec<RenditionParameters>)> {
+        let mut videos = Vec::with_capacity(variants.len());
+        let mut audio = Vec::with_capacity(variants.len());
+        let mut parameters = Vec::with_capacity(variants.len());
+        let mut shared = None;
+
+        for (index, variant) in variants.iter().enumerate() {
+            let video = open_video_encoder(
+                index * 2,
+                program,
+                true,
+                Some(variant),
+                (program.width, program.height),
+                Some(gop),
+                true,
+            )?;
+            let video_parameters = codec::Parameters::from(&video.encoder);
+            let audio_parameters = if let Some(shared) = &shared {
+                codec::Parameters::clone(shared)
+            } else {
+                let stream = open_audio_encoder(
+                    index * 2 + 1,
+                    program,
+                    true,
+                    Some(variant),
+                    program.program_audio_layout,
+                )?;
+                let parameters = codec::Parameters::from(&stream.encoder);
+                if shared_audio {
+                    shared = Some(parameters.clone());
+                }
+                audio.push(stream);
+
+                parameters
+            };
+
+            videos.push(video);
+            parameters.push(RenditionParameters {
+                video: video_parameters,
+                audio: vec![audio_parameters],
+            });
+        }
+
+        super::AudioOutputStream::use_frame_size(&mut audio, program.sample_rate);
+        let workers = EncodingWorkers::start(videos, audio)?;
+        let audio_buffer = Some(AudioFrameBuffer::new(
+            program.sample_rate,
+            workers.audio_frame_size,
+        ));
+
+        Ok((
+            Self {
+                audio_buffer,
+                workers,
+                video_time_base: program.video_time_base,
+                timing: None,
+            },
+            parameters,
+        ))
+    }
+
     pub(in crate::output) fn video_frame(
         &mut self,
         frame: &frame::Video,
@@ -145,6 +211,10 @@ impl EncodingProfile {
         }
 
         Ok(())
+    }
+
+    pub(in crate::output) fn audio_frame_size(&self) -> usize {
+        self.workers.audio_frame_size
     }
 
     pub(in crate::output) fn finish(

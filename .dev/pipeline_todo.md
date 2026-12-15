@@ -447,32 +447,31 @@ cuts follow the keyframe and packet boundaries described below.
   independent fMP4 fragment decoding after switching H.264 to HEVC or AAC
   to Opus and returning to the original codec.
 
-### Possible extensions
+### Optional extensions
 
-- [ ] Add an opt-in transcode fallback for incompatible clips, disabled by
-  default. Derive a stable output profile from the first clip or explicit
-  channel settings. Use the regular encoder to convert only incompatible
-  clips to that profile. Start each transcoded clip on an independent
-  keyframe, preserve the program clock, and log the decision per clip.
-  Define the disabled fallback policy and test copy-to-encode transitions.
-  Feed fallback packets into the same output workers as copied packets to
-  retain stream ownership and timestamps. Match codec initialization and
-  track layout as well as codec names. Require a discontinuity or reject a
-  transition when the destination cannot accept changed initialization.
-- [ ] Investigate preserving an HLS master source's variant ladder in an
-  explicitly enabled HLS output mode. Preserve rendition metadata and
-  alternate audio, align segment cuts, and maintain per-variant timestamps
-  and discontinuities across clips. Define how incompatible ladders are
-  rejected or converted. The current copy path supports one video variant
-  per HLS output. Treat the master and its media groups as source topology
-  rather than treating the demuxer's flattened stream list as a ladder.
-  Resolve matching program/audio groups, use bounded per-rendition queues on
-  a common clock, and publish a segment set only after every required
-  rendition has reached a compatible keyframe boundary.
+- [x] Add an opt-in transcode fallback for one native HLS output. Derive
+  codec families, dimensions, frame rate and sample rate from the first clip.
+  Support H.264, HEVC and AV1 with mono or stereo AAC or Opus where the output
+  container and installed encoders support them. Encode incompatible local
+  clips through the existing encoders and publish through the same HLS worker
+  and program clock.
+- [x] Preserve up to eight variants from a local fMP4 or MPEG-TS master source
+  with muxed audio or one shared audio rendition. Recover missing transport
+  parameters from compressed packets. Preserve variant order, bandwidth,
+  resolution, and the shared track title and language. Use aligned segment
+  cuts and discontinuities on clip changes. Reject incompatible ladders.
+- [x] Combine source ladder copy with a fixed HLS output configuration.
+  Start from a regular clip or HLS master. Decode one video/audio pair for
+  transcoding to the configured variants, then resume packet copy on compatible
+  masters. Encode shared audio once.
+- [ ] Extend the fallback to selected audio tracks, streaming outputs and
+  per-rendition frame rates, audio sample rates or audio layouts.
+- [ ] Add remote master sources and support for multiple alternate audio
+  renditions. Verify full-ladder playback and switching in target players.
 
 **Acceptance criteria:** retained source packets are copied with only the
 repackaging required by the output container. Compatible pre-encoded filler
 keeps the program on schedule without decoding or encoding during playout.
-Copy mode rejects filters, overlays, additional HLS variants, and incompatible
-clips or settings.
+Copy mode rejects filters and overlays. Configured HLS variants require both source variant copy and transcode fallback.
+It reports incompatible clips unless a configured fallback can handle them.
 The default encoding pipeline preserves its existing behavior.

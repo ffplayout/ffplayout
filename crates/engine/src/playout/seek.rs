@@ -14,7 +14,7 @@ pub(super) fn prepare(
     label: &str,
     seconds: f64,
     origin_us: i64,
-    external_audio: bool,
+    audio: Option<usize>,
     control: &PlaybackControl,
     input_options: Option<&crate::SourceInputOptions>,
 ) -> Result<Vec<Packet>> {
@@ -36,14 +36,6 @@ pub(super) fn prepare(
         seek_input_at(input, seconds, origin_us)?;
         return Ok(Vec::new());
     };
-    let audio = (!external_audio)
-        .then(|| {
-            input
-                .streams()
-                .best(media::Type::Audio)
-                .map(|stream| stream.index())
-        })
-        .flatten();
     let seek_us = seconds_to_microseconds(seconds);
     let target_us = origin_us.saturating_add(seek_us);
     let mut preroll_us = 1_000_000_i64;

@@ -24,8 +24,8 @@ use crate::{
     },
     utils::{
         config::{
-            ENGINE_AUDIO_SAMPLE_RATE, EncodingSource, HLS_COPY_CODEC_SWITCH, OutputMode,
-            PlayoutConfig,
+            ENGINE_AUDIO_SAMPLE_RATE, EncodingSource, HLS_COPY_CODEC_SWITCH,
+            HLS_COPY_SOURCE_VARIANTS, HLS_COPY_TRANSCODE_FALLBACK, OutputMode, PlayoutConfig,
         },
         control::{PlayerCtl, control_state},
         errors::ServiceError,
@@ -219,9 +219,29 @@ async fn play_stream_copy(
     let id = config.general.channel_id;
     let control = PlaybackControl::default();
     let mut targets = Vec::new();
+    let mut fixed_variants = None;
 
     for output in config.active_outputs() {
         let mut engine = OutputConfig::new(1920, 1080, 25, ENGINE_AUDIO_SAMPLE_RATE);
+        if output.has_configured_copy_ladder() {
+            let output = config.configured_copy_output(output);
+            let frame_rate = ff_engine::program_frame_rate(output.fps)
+                .ok_or_else(|| ServiceError::Conflict("invalid program frame rate".into()))?;
+            engine = OutputConfig::with_frame_rate(
+                output.width,
+                output.height,
+                frame_rate,
+                ENGINE_AUDIO_SAMPLE_RATE,
+            )
+            .with_encoding(
+                output.video_codec.clone(),
+                output.video_options.clone(),
+                output.audio_codec.clone(),
+                output.audio_options.clone(),
+                u64::from(output.audio_bitrate) * 1_000,
+            );
+            fixed_variants = Some(output.hls_streams().map_err(ServiceError::Conflict)?);
+        }
         engine.channel_id = Some(id);
         engine.ffmpeg_log_level = config
             .logging
@@ -278,6 +298,31 @@ async fn play_stream_copy(
 
     copy.select_audio_track(config.processing.stream_copy_audio_track)
         .map_err(engine_error)?;
+
+    if config.active_outputs().any(|output| {
+        output.mode == OutputMode::HLS
+            && output
+                .muxer_options
+                .get(HLS_COPY_TRANSCODE_FALLBACK)
+                .is_some_and(|value| value == "1")
+    }) {
+        copy.enable_transcode_fallback().map_err(engine_error)?;
+    }
+
+    if config.active_outputs().any(|output| {
+        output.mode == OutputMode::HLS
+            && output
+                .muxer_options
+                .get(HLS_COPY_SOURCE_VARIANTS)
+                .is_some_and(|value| value == "1")
+    }) {
+        copy.enable_hls_source_variants().map_err(engine_error)?;
+    }
+
+    if let Some(variants) = fixed_variants {
+        copy.configure_hls_copy_ladder(variants)
+            .map_err(engine_error)?;
+    }
 
     copy.set_filler(
         config

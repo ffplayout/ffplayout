@@ -23,18 +23,7 @@ pub(super) fn is_aac_lc(parameters: &ffmpeg_next::codec::Parameters) -> bool {
 }
 
 pub(super) fn segment_container(video: &str, audio: &str, container: Option<&str>) -> Result<bool> {
-    // Program encoding still validates AAC; a copied Opus track can be
-    // carried in fMP4 when the segment muxer supports its initialization.
-    if audio == "opus" && matches!(video, "h264" | "hevc" | "av1") {
-        ensure!(
-            matches!(container, None | Some("fmp4")),
-            "native HLS Opus requires fMP4"
-        );
-
-        return Ok(true);
-    }
-
-    crate::native_hls_uses_fmp4(video, audio, container).map_err(anyhow::Error::msg)
+    crate::native_hls_copy_uses_fmp4(video, audio, container).map_err(anyhow::Error::msg)
 }
 
 pub(super) enum Resources {
@@ -233,8 +222,14 @@ impl NativeHls {
                 language: subtitle.language.clone(),
                 default: subtitle.default,
             }),
-            master_playlist: (!variants.is_empty() || subtitle.is_some() || shared_audio)
-                .then(|| "master.m3u8".to_owned()),
+            master_playlist: (!variants.is_empty()
+                || subtitle.is_some()
+                || shared_audio
+                || config
+                    .muxer_options
+                    .get("hls_copy_source_variants")
+                    .is_some_and(|value| value == "1"))
+            .then(|| "master.m3u8".to_owned()),
             segment_seconds,
             video_fps: f64::from(config.frame_rate()).ceil() as u32,
             list_size,
@@ -280,6 +275,14 @@ impl NativeHls {
         })
     }
 
+    pub(super) fn cut_copy(&mut self, boundary: i64) -> Result<()> {
+        self.packager.change_configuration(boundary, |_| {})
+    }
+
+    pub(super) fn set_copy_bandwidths(&mut self, bandwidths: impl IntoIterator<Item = u64>) {
+        self.packager.set_copy_bandwidths(bandwidths);
+    }
+
     pub(super) fn track_copy_codecs(&mut self) {
         self.packager.track_copy_codecs();
     }
@@ -290,19 +293,34 @@ impl NativeHls {
         video: ffmpeg_next::codec::Parameters,
         audio: ffmpeg_next::codec::Parameters,
     ) -> Result<()> {
-        // SAFETY: video owns the live parameters through this read.
-        let (width, height) = unsafe {
-            let video = &*video.as_ptr();
-            (video.width as u32, video.height as u32)
-        };
-        let declaration = self.codecs.first_mut().map(|codecs| {
-            *codecs = Codecs::new(&video, &audio);
+        self.set_copy_ladder_parameters(boundary_us, vec![[video, audio]])
+    }
 
-            codecs.value().unwrap_or_default()
-        });
+    pub(super) fn set_copy_ladder_parameters(
+        &mut self,
+        boundary_us: i64,
+        parameters: Vec<[ffmpeg_next::codec::Parameters; 2]>,
+    ) -> Result<()> {
+        ensure!(
+            parameters.len() == self.renditions && !self.surround_audio,
+            "copy configuration must preserve the HLS track topology"
+        );
+        let mut metadata = Vec::with_capacity(parameters.len());
+        let mut tracks = Vec::with_capacity(parameters.len());
 
-        self.packager.change_configuration(boundary_us, |writer| {
-            writer.set_copy_tracks([
+        for (index, [video, audio]) in parameters.into_iter().enumerate() {
+            // SAFETY: video owns these parameters.
+            let (width, height) = unsafe {
+                let video = &*video.as_ptr();
+                (video.width as u32, video.height as u32)
+            };
+            let declaration = self.codecs.get_mut(index).map(|codecs| {
+                *codecs = Codecs::new(&video, &audio);
+
+                codecs.value().unwrap_or_default()
+            });
+            metadata.push((width, height, declaration.unwrap_or_default()));
+            tracks.push([
                 Track {
                     parameters: video,
                     time_base: rescale::TIME_BASE,
@@ -312,12 +330,15 @@ impl NativeHls {
                     time_base: rescale::TIME_BASE,
                 },
             ]);
-        })?;
-
-        self.packager.set_copy_video_size(width, height);
+        }
 
         self.packager
-            .set_codecs(0, declaration.unwrap_or_default())?;
+            .change_configuration(boundary_us, |writer| writer.set_copy_tracks(tracks))?;
+
+        for (index, (width, height, declaration)) in metadata.into_iter().enumerate() {
+            self.packager.set_copy_video_size(index, width, height);
+            self.packager.set_codecs(index, declaration)?;
+        }
 
         Ok(())
     }

@@ -212,7 +212,7 @@ impl SourceInputOptions {
         resolved.open_validated(path, true, move || {
             control
                 .as_ref()
-                .is_some_and(crate::PlaybackControl::restart_or_shutdown_requested)
+                .is_some_and(crate::PlaybackControl::playback_input_interrupted)
         })
     }
 

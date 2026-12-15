@@ -548,6 +548,7 @@ mod tests {
                 logo_fade_plan,
                 playback_control: &control,
                 preserve_source_timestamps: false,
+                audio_track: None,
             },
             None,
             Plan {
@@ -594,6 +595,8 @@ mod tests {
                 None,
                 Some(1.0),
                 &crate::PlaybackControl::default(),
+                None,
+                None,
             )
             .unwrap();
             let mut decoded = 0;

@@ -539,9 +539,9 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
     }
 
     /// Supply codec declarations discovered before the next playlist publication.
-    pub fn set_copy_video_size(&mut self, width: u32, height: u32) {
-        self.renditions[0].width = width;
-        self.renditions[0].height = height;
+    pub fn set_copy_video_size(&mut self, index: usize, width: u32, height: u32) {
+        self.renditions[index].width = width;
+        self.renditions[index].height = height;
     }
 
     pub fn set_codecs(&mut self, rendition: usize, codecs: String) -> Result<()> {
@@ -1141,6 +1141,12 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         let date = date.checked_add(offset)?;
 
         Ok(Some(date.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()))
+    }
+
+    pub fn set_copy_bandwidths(&mut self, bandwidths: impl IntoIterator<Item = u64>) {
+        for (rendition, bandwidth) in self.renditions.iter_mut().zip(bandwidths) {
+            rendition.bandwidth = bandwidth;
+        }
     }
 
     pub fn track_copy_codecs(&mut self) {

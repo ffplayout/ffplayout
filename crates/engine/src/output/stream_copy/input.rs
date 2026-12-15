@@ -125,7 +125,7 @@ impl PacketInput {
     }
 }
 
-fn video_parameters(track: &mut Track, packet: &Packet) -> Result<bool> {
+pub(super) fn video_parameters(track: &mut Track, packet: &Packet) -> Result<bool> {
     let data = packet.data().context("missing copy video packet data")?;
     let id = track.parameters.id();
     let Some(headers) = annex_b_headers(data, id) else {
@@ -188,7 +188,7 @@ fn video_parameters(track: &mut Track, packet: &Packet) -> Result<bool> {
     Ok(true)
 }
 
-struct Adts {
+pub(super) struct Adts {
     index: usize,
     time_base: Rational,
     sample_base: Rational,
@@ -223,7 +223,7 @@ impl Adts {
         ))
     }
 
-    fn from_packet(track: &mut Track, packet: &Packet) -> Result<Self> {
+    pub(super) fn from_packet(track: &mut Track, packet: &Packet) -> Result<Self> {
         let (config, _) = Self::header(packet.data().context("copy AAC packet is empty")?)?;
         let rate = ((config[0] & 7) << 1) | (config[1] >> 7);
         let layout = (config[1] >> 3) & 15;
@@ -262,7 +262,7 @@ impl Adts {
         })
     }
 
-    fn normalize(&mut self, packet: &mut Packet) -> Result<()> {
+    pub(super) fn normalize(&mut self, packet: &mut Packet) -> Result<()> {
         let data = packet.data().context("copy AAC packet is empty")?;
         let (config, header) = Self::header(data)?;
 

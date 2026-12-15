@@ -50,3 +50,9 @@ test('direct HTTP HLS uses an explicit playback URL', () => {
     assert.equal(hlsPreviewUrl(2, '', origin, remote), '')
     assert.equal(hlsPreviewUrl(2, playback, origin, remote), playback)
 })
+
+test('source variant mode uses the master only while stream copy is enabled', () => {
+    const sourceVariants = { ...hls, muxer_options: { hls_copy_source_variants: '1' } }
+    assert.equal(hlsPreviewUrl(2, '', origin, sourceVariants, false, true), '/public/2/live/master.m3u8')
+    assert.equal(hlsPreviewUrl(2, '', origin, sourceVariants), '/public/2/live/programme.m3u8')
+})

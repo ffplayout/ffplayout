@@ -107,6 +107,7 @@ pub struct FfmpegMuxer {
 pub enum FfmpegOutputTarget {
     Hls,
     HlsNative,
+    HlsNativeCopy,
     Rtmp,
     Srt,
     Udp,
@@ -239,7 +240,7 @@ fn output_muxer_supports_codec(
 fn muxer_for_target(target: FfmpegOutputTarget) -> Option<&'static str> {
     match target {
         FfmpegOutputTarget::Hls => Some("hls"),
-        FfmpegOutputTarget::HlsNative => Some("mp4"),
+        FfmpegOutputTarget::HlsNative | FfmpegOutputTarget::HlsNativeCopy => Some("mp4"),
         FfmpegOutputTarget::Rtmp => Some("flv"),
         FfmpegOutputTarget::Srt | FfmpegOutputTarget::Udp => Some("mpegts"),
         FfmpegOutputTarget::Matroska => Some("matroska"),
@@ -247,10 +248,16 @@ fn muxer_for_target(target: FfmpegOutputTarget) -> Option<&'static str> {
 }
 
 fn output_supports_codec(target: FfmpegOutputTarget, codec: &FfmpegCodec) -> bool {
-    if target == FfmpegOutputTarget::HlsNative {
+    if matches!(
+        target,
+        FfmpegOutputTarget::HlsNative | FfmpegOutputTarget::HlsNativeCopy
+    ) {
         return match codec.media_type {
             FfmpegMediaType::Video => matches!(codec.codec_id.as_str(), "h264" | "hevc" | "av1"),
-            FfmpegMediaType::Audio => codec.codec_id == "aac",
+            FfmpegMediaType::Audio => {
+                codec.codec_id == "aac"
+                    || (target == FfmpegOutputTarget::HlsNativeCopy && codec.codec_id == "opus")
+            }
             FfmpegMediaType::Subtitle => false,
         };
     }
@@ -322,6 +329,21 @@ pub fn native_hls_uses_fmp4(
         Some("mpegts") => Err("native HLS requires fMP4 for HEVC and AV1".into()),
         Some(value) => Err(format!("unknown native HLS segment type {value:?}")),
     }
+}
+
+pub fn native_hls_copy_uses_fmp4(
+    video: &str,
+    audio: &str,
+    container: Option<&str>,
+) -> Result<bool, String> {
+    if audio == "opus" && matches!(video, "h264" | "hevc" | "av1") {
+        return match container {
+            None | Some("fmp4") => Ok(true),
+            _ => Err("native HLS Opus requires fMP4".into()),
+        };
+    }
+
+    native_hls_uses_fmp4(video, audio, container)
 }
 
 /// Validates custom muxer options against the linked FFmpeg build without

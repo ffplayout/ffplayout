@@ -136,7 +136,14 @@ const previewUrl = computed(() => {
             ? [saved.output, ...(saved.outputs ?? [])].find((item) => item?.enabled && item.mode === 'hls')
             : undefined
 
-    return hlsPreviewUrl(channel.id, channel.preview_url, window.location.origin, output, saved.processing?.vtt_enable)
+    return hlsPreviewUrl(
+        channel.id,
+        channel.preview_url,
+        window.location.origin,
+        output,
+        saved.processing?.vtt_enable,
+        saved.processing?.stream_copy,
+    )
 })
 const timeDiv = useTemplateRef('timeDiv')
 const { width } = useElementSize(timeDiv)

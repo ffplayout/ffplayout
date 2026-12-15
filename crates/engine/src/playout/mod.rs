@@ -62,7 +62,10 @@ pub(crate) fn check_playback_control(playback_control: &PlaybackControl) -> Resu
         return Err(PlaybackRestart.into());
     }
 
-    if playback_control.take_skip_current() || playback_control.take_navigation() {
+    if playback_control.take_skip_current()
+        || playback_control.take_navigation()
+        || playback_control.copy_input_expired()
+    {
         return Err(PlaybackSkipped.into());
     }
 
@@ -198,11 +201,59 @@ pub(crate) fn play_clip_with_source_options<O: FrameOutput>(
     logo_fade: LogoFade,
     playback_control: &PlaybackControl,
 ) -> Result<()> {
+    play_clip_with_audio_track(
+        path,
+        external_audio_path,
+        input_options,
+        cfg,
+        timeline,
+        output,
+        seek_seconds,
+        duration_seconds,
+        subtitles_media_path,
+        logo_fade,
+        playback_control,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn play_clip_with_audio_track<O: FrameOutput>(
+    path: &str,
+    external_audio_path: Option<&str>,
+    input_options: &crate::SourceInputOptions,
+    cfg: &OutputConfig,
+    timeline: &mut Timeline,
+    output: &mut O,
+    seek_seconds: Option<f64>,
+    duration_seconds: Option<f64>,
+    subtitles_media_path: Option<&str>,
+    logo_fade: LogoFade,
+    playback_control: &PlaybackControl,
+    audio_track: Option<usize>,
+) -> Result<()> {
     let source_is_live = is_live_input(path);
     // Playlist timing can carry a source offset. Live transports have no
     // stable timeline to seek in, so always begin at their current edge.
     let source_seek_seconds = (!source_is_live).then_some(seek_seconds).flatten();
     let logo_fade_plan = LogoFadePlan::new(timeline.video_pts, duration_seconds, cfg, logo_fade);
+    // Renditions from the same HLS master share source timestamps. Resolve
+    // the external audio trim against the same video origin as playout.
+    let shared_origin = if external_audio_path.is_some() && audio_track.is_some() && !source_is_live
+    {
+        let input = input_options.open(path, Some(playback_control))?;
+
+        Some(
+            input
+                .streams()
+                .filter(|stream| stream.parameters().medium() == media::Type::Video)
+                .filter_map(|stream| pipeline::stream_start_us(&stream))
+                .min()
+                .unwrap_or(0),
+        )
+    } else {
+        None
+    };
     let mut external_audio = external_audio_path
         .map(|audio_path| {
             ExternalAudioInput::open(
@@ -212,6 +263,8 @@ pub(crate) fn play_clip_with_source_options<O: FrameOutput>(
                 seek_seconds,
                 duration_seconds,
                 playback_control,
+                audio_track,
+                shared_origin,
             )
             .with_context(|| format!("failed to open external audio {audio_path} for {path}"))
         })
@@ -231,6 +284,7 @@ pub(crate) fn play_clip_with_source_options<O: FrameOutput>(
             logo_fade_plan,
             playback_control,
             external_audio.as_mut(),
+            audio_track,
         )
     } else {
         let ictx = input_options.open(path, Some(playback_control))?;
@@ -248,6 +302,7 @@ pub(crate) fn play_clip_with_source_options<O: FrameOutput>(
                 logo_fade_plan,
                 playback_control,
                 preserve_source_timestamps: false,
+                audio_track,
             },
             external_audio.as_mut(),
         )
@@ -277,6 +332,7 @@ fn play_looped_clip<O: FrameOutput>(
     logo_fade_plan: LogoFadePlan,
     playback_control: &PlaybackControl,
     mut external_audio: Option<&mut ExternalAudioInput>,
+    audio_track: Option<usize>,
 ) -> Result<()> {
     if !duration_seconds.is_finite() {
         return Err(anyhow!("clip duration must be a finite number"));
@@ -307,6 +363,7 @@ fn play_looped_clip<O: FrameOutput>(
                 logo_fade_plan,
                 playback_control,
                 preserve_source_timestamps: false,
+                audio_track,
             },
             external_audio.as_deref_mut(),
         )?;
@@ -361,6 +418,19 @@ fn elapsed_timeline_seconds(
     video_elapsed.max(audio_elapsed)
 }
 
+fn selected_audio_stream(
+    input: &format::context::Input,
+    ordinal: Option<usize>,
+) -> Option<format::stream::Stream<'_>> {
+    match ordinal {
+        Some(ordinal) => input
+            .streams()
+            .filter(|stream| stream.parameters().medium() == media::Type::Audio)
+            .nth(ordinal),
+        None => input.streams().best(media::Type::Audio),
+    }
+}
+
 pub(crate) struct InputPlaybackOptions<'a> {
     pub(crate) input_options: Option<&'a crate::SourceInputOptions>,
     pub(crate) seek_seconds: Option<f64>,
@@ -369,6 +439,7 @@ pub(crate) struct InputPlaybackOptions<'a> {
     pub(crate) logo_fade_plan: LogoFadePlan,
     pub(crate) playback_control: &'a PlaybackControl,
     pub(crate) preserve_source_timestamps: bool,
+    pub(crate) audio_track: Option<usize>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -559,7 +630,7 @@ pub(crate) fn play_opened_input<O: FrameOutput>(
     let (has_video, embedded_audio, video_has_invalid_time_base, audio_has_invalid_time_base) = {
         let streams = ictx.streams();
         let video_stream = streams.best(media::Type::Video);
-        let audio_stream = streams.best(media::Type::Audio);
+        let audio_stream = selected_audio_stream(&ictx, options.audio_track);
         let video_has_invalid_time_base = video_stream
             .as_ref()
             .is_some_and(|stream| !has_valid_time_base(stream.time_base()));
@@ -583,6 +654,8 @@ pub(crate) fn play_opened_input<O: FrameOutput>(
         return Err(anyhow!("{label} contains no audio or video stream"));
     }
 
+    let selected_audio_index =
+        selected_audio_stream(&ictx, options.audio_track).map(|stream| stream.index());
     let source_origin_us = if timeline.source_timestamp_mode {
         0
     } else {
@@ -594,7 +667,13 @@ pub(crate) fn play_opened_input<O: FrameOutput>(
                 )
             })
             .filter(|stream| {
-                external_audio.is_none() || stream.parameters().medium() == media::Type::Video
+                if stream.parameters().medium() == media::Type::Video {
+                    return true;
+                }
+
+                external_audio.is_none()
+                    && (options.audio_track.is_none()
+                        || selected_audio_index == Some(stream.index()))
             })
             .filter_map(|stream| pipeline::stream_start_us(&stream))
             .min()
@@ -612,7 +691,7 @@ pub(crate) fn play_opened_input<O: FrameOutput>(
             label,
             seek_seconds,
             source_origin_us,
-            external_audio.is_some(),
+            selected_audio_index.filter(|_| external_audio.is_none()),
             options.playback_control,
             options.input_options,
         )?
@@ -621,7 +700,7 @@ pub(crate) fn play_opened_input<O: FrameOutput>(
     };
 
     let video_stream = ictx.streams().best(media::Type::Video);
-    let audio_stream = ictx.streams().best(media::Type::Audio);
+    let audio_stream = selected_audio_stream(&ictx, options.audio_track);
 
     let duration_us = options.duration_seconds.map(seconds_to_microseconds);
     let video_limit_pts = duration_us.map(|duration_us| {
@@ -757,10 +836,6 @@ fn subtitle_source_end_ms(
     };
 
     end_us.map(|end| end.max(0) / 1_000)
-}
-
-fn seek_input(ictx: &mut format::context::Input, seek_seconds: f64) -> Result<()> {
-    seek_input_at(ictx, seek_seconds, 0)
 }
 
 fn seek_input_at(
@@ -1992,6 +2067,7 @@ pub(crate) struct ExternalAudioInput {
     fade_plan: MediaFadePlan,
     decoder: AudioDecoder,
     eof: bool,
+    leading_silence: i64,
 }
 
 // SAFETY: the input, decoder and resampler are exclusively owned. The cached
@@ -2000,6 +2076,7 @@ pub(crate) struct ExternalAudioInput {
 unsafe impl Send for ExternalAudioInput {}
 
 impl ExternalAudioInput {
+    #[allow(clippy::too_many_arguments)]
     fn open(
         path: &str,
         cfg: &OutputConfig,
@@ -2007,29 +2084,43 @@ impl ExternalAudioInput {
         seek_seconds: Option<f64>,
         duration_seconds: Option<f64>,
         playback_control: &PlaybackControl,
+        audio_track: Option<usize>,
+        shared_origin_us: Option<i64>,
     ) -> Result<Self> {
         let mut input = open_playback_input(path, playback_control)?;
         let container_duration_us = (input.duration() > 0).then_some(input.duration());
         let seek_seconds = (!is_live_input(path)).then_some(seek_seconds).flatten();
 
-        if let Some(seek_seconds) = seek_seconds {
-            seek_input(&mut input, seek_seconds)
+        let relative_trim_us = seek_seconds.map(seconds_to_microseconds).unwrap_or(0);
+        // A seek in an audio-only HLS rendition can discard the initial PES
+        // timestamp. Decode the shared rendition up to the absolute trim
+        // while its original timestamps are still available.
+        if shared_origin_us.is_none()
+            && let Some(seek_seconds) = seek_seconds
+        {
+            seek_input_at(&mut input, seek_seconds, 0)
                 .with_context(|| format!("failed to seek external audio {path}"))?;
         }
 
-        let stream = input
-            .streams()
-            .best(media::Type::Audio)
+        let stream = selected_audio_stream(&input, audio_track)
             .ok_or_else(|| anyhow!("{path} contains no audio stream"))?;
         let stream_index = stream.index();
         let duration_us = stream_duration_us(&stream).or(container_duration_us);
-        let trim_start_us = seek_seconds
-            .map(seconds_to_microseconds)
-            .filter(|seek| *seek > 0);
+        let trim_start_us = shared_origin_us
+            .map(|origin| origin.saturating_add(relative_trim_us))
+            .or_else(|| (relative_trim_us > 0).then_some(relative_trim_us));
+        let leading_silence = shared_origin_us
+            .zip(pipeline::stream_start_us(&stream))
+            .map_or(0, |(origin, start)| {
+                start
+                    .saturating_sub(origin.saturating_add(relative_trim_us))
+                    .max(0)
+                    .rescale(rescale::TIME_BASE, Rational(1, cfg.sample_rate as i32))
+            });
         let decoder = AudioDecoder::new(&stream, cfg, path, trim_start_us)?;
         let fade_plan = MediaFadePlan::for_external_audio_trim(
             duration_seconds.map(seconds_to_microseconds),
-            trim_start_us.unwrap_or_default(),
+            relative_trim_us,
             duration_us,
             timeline,
             cfg,
@@ -2041,6 +2132,7 @@ impl ExternalAudioInput {
             fade_plan,
             decoder,
             eof: false,
+            leading_silence,
         })
     }
 
@@ -2053,6 +2145,29 @@ impl ExternalAudioInput {
         decoded_samples: &mut i64,
         playback_control: &PlaybackControl,
     ) -> Result<()> {
+        if self.leading_silence > 0 {
+            let samples = target_audio_pts.map_or(self.leading_silence, |target| {
+                self.leading_silence
+                    .min(target.saturating_sub(timeline.audio_pts).max(0))
+            });
+            if samples > 0 {
+                write_silence(
+                    cfg.sample_rate,
+                    cfg.program_audio_layout.ffmpeg(),
+                    timeline,
+                    output,
+                    samples,
+                )?;
+                self.leading_silence -= samples;
+                *decoded_samples += samples;
+            }
+            if self.leading_silence > 0
+                || target_audio_pts.is_some_and(|target| timeline.audio_pts >= target)
+            {
+                return Ok(());
+            }
+        }
+
         receive_audio_frames(
             &mut self.decoder,
             timeline,
@@ -3004,6 +3119,159 @@ mod tests {
         assert!(received_samples.load(Ordering::Relaxed) > 0);
     }
 
+    #[test]
+    fn copy_transcode_selects_the_first_audio_track_over_the_default() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("audio-selection.mkv");
+        let Ok(result) = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=64x64:rate=25",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=1000:sample_rate=48000",
+                "-t",
+                "1",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-map",
+                "2:a",
+                "-c:v",
+                "ffv1",
+                "-c:a",
+                "pcm_s16le",
+                "-disposition:a:0",
+                "0",
+                "-disposition:a:1",
+                "default",
+            ])
+            .arg(&source)
+            .output()
+        else {
+            return;
+        };
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+
+        let samples = Arc::new(AtomicUsize::new(0));
+        let received = Arc::clone(&samples);
+        let config = OutputConfig::new(64, 64, 25, 48_000).with_audio_frame_callback(Some(
+            AudioFrameCallback::new(move |frame| {
+                assert!(
+                    frame
+                        .plane::<f32>(0)
+                        .iter()
+                        .all(|sample| sample.abs() < 0.0001)
+                );
+                received.fetch_add(frame.samples(), Ordering::Relaxed);
+            }),
+        ));
+        super::play_clip_with_audio_track(
+            source.to_str().unwrap(),
+            None,
+            &Default::default(),
+            &config,
+            &mut Timeline::new(),
+            &mut RecordingOutput::default(),
+            Some(0.2),
+            Some(0.4),
+            None,
+            LogoFade::default(),
+            &PlaybackControl::default(),
+            Some(0),
+        )
+        .unwrap();
+
+        assert!(samples.load(Ordering::Relaxed) > 0);
+    }
+
+    #[test]
+    fn shared_transport_audio_trims_on_the_video_clock() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("audio.m3u8");
+        // The first half-second is silent. The selected interval must start in
+        // the tone even though MPEG-TS timestamps start well after zero.
+        let Ok(result) = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "aevalsrc=if(lt(t\\,0.5)\\,0\\,0.5*sin(2*PI*1000*t)):s=48000:d=2",
+                "-c:a",
+                "aac",
+                "-f",
+                "hls",
+                "-hls_time",
+                "2",
+            ])
+            .arg(&source)
+            .output()
+        else {
+            return;
+        };
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+
+        let input = ffmpeg_next::format::input(&source).unwrap();
+        let audio_stream = input.streams().best(media::Type::Audio).unwrap();
+        let origin = super::pipeline::stream_start_us(&audio_stream).unwrap();
+        assert!(origin >= 1_000_000);
+
+        let peak = Arc::new(AtomicUsize::new(0));
+        let capture = Arc::clone(&peak);
+        let config = OutputConfig::new(64, 64, 25, 48_000).with_audio_frame_callback(Some(
+            AudioFrameCallback::new(move |frame| {
+                for sample in frame.plane::<f32>(0) {
+                    capture.fetch_max((sample.abs() * 1000.0) as usize, Ordering::Relaxed);
+                }
+            }),
+        ));
+        let control = PlaybackControl::default();
+        let mut timeline = Timeline::new();
+        let mut input = super::ExternalAudioInput::open(
+            source.to_str().unwrap(),
+            &config,
+            &timeline,
+            Some(0.65),
+            None,
+            &control,
+            Some(0),
+            Some(origin),
+        )
+        .unwrap();
+
+        input
+            .decode_until(
+                &config,
+                &mut timeline,
+                &mut RecordingOutput::default(),
+                Some(4_800),
+                &mut 0,
+                &control,
+            )
+            .unwrap();
+        assert!(peak.load(Ordering::Relaxed) > 100);
+    }
+
     #[derive(Default)]
     struct RecordingOutput {
         video_frames: Vec<(u32, u32, i64)>,
@@ -3395,6 +3663,7 @@ mod tests {
                 logo_fade_plan: LogoFadePlan::none(0, &cfg),
                 playback_control: &PlaybackControl::default(),
                 preserve_source_timestamps: true,
+                audio_track: None,
             },
             None,
         )
@@ -3888,6 +4157,7 @@ mod tests {
                 logo_fade_plan: LogoFadePlan::none(0, &cfg),
                 playback_control: &control,
                 preserve_source_timestamps: true,
+                audio_track: None,
             },
             None,
         )
@@ -3938,6 +4208,7 @@ mod tests {
                 logo_fade_plan: LogoFadePlan::none(0, &cfg),
                 playback_control: &PlaybackControl::default(),
                 preserve_source_timestamps: true,
+                audio_track: None,
             },
             None,
         )
@@ -4009,6 +4280,7 @@ mod tests {
                 logo_fade_plan: LogoFadePlan::none(0, &cfg),
                 playback_control: &PlaybackControl::default(),
                 preserve_source_timestamps: true,
+                audio_track: None,
             },
             None,
         )
