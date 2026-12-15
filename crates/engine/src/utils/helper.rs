@@ -208,6 +208,7 @@ pub(crate) fn open_configured_input<F, K>(
     options: Dictionary,
     format_name: Option<&str>,
     required_options: impl IntoIterator<Item = K>,
+    discover_stream_info: bool,
 ) -> anyhow::Result<format::context::Input>
 where
     F: FnMut() -> bool + Send + 'static,
@@ -258,12 +259,16 @@ where
             );
         }
 
-        let result = ffi::avformat_find_stream_info(context, ptr::null_mut());
+        // Stream discovery may open decoders. Packet-only callers use demuxer
+        // headers and packet parsers instead.
+        if discover_stream_info {
+            let result = ffi::avformat_find_stream_info(context, ptr::null_mut());
 
-        if result < 0 {
-            ffi::avformat_close_input(&mut context);
+            if result < 0 {
+                ffi::avformat_close_input(&mut context);
 
-            return Err(ffmpeg_next::Error::from(result).into());
+                return Err(ffmpeg_next::Error::from(result).into());
+            }
         }
 
         Ok(format::context::Input::wrap_with_interrupt(

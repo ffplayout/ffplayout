@@ -90,7 +90,22 @@ pub async fn update_audio_effects(
         .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
 
     let _update = manager.configuration_update.lock().await;
-    let config_id = manager.config.read().await.general.id;
+    let config = manager.config.read().await;
+
+    if update.volume != 1.0
+        && (config.processing.stream_copy
+            || manager
+                .running_config()
+                .is_some_and(|running| running.processing.stream_copy))
+    {
+        return Err(ServiceError::Conflict(
+            "stream copy cannot adjust program volume".into(),
+        ));
+    }
+
+    let config_id = config.general.id;
+    drop(config);
+
     handles::update_configuration_volume(&state.pool, config_id, update.volume).await?;
 
     manager
@@ -136,6 +151,16 @@ pub async fn send_text_message(
         guard.get(id)
     }
     .ok_or_else(|| ServiceError::BadRequest(format!("Channel {id} not found!")))?;
+
+    if manager.config.read().await.processing.stream_copy
+        || manager
+            .running_config()
+            .is_some_and(|running| running.processing.stream_copy)
+    {
+        return Err(ServiceError::Conflict(
+            "stream copy cannot render text overlays".into(),
+        ));
+    }
 
     if data.persistent && data.id <= 0 {
         return Err(ServiceError::BadRequest(

@@ -499,6 +499,8 @@ pub struct Configuration {
     pub logging_ignore: String,
 
     pub processing_mode: String,
+    pub processing_stream_copy: bool,
+    pub processing_stream_copy_audio_track: u32,
     pub processing_add_logo: bool,
     pub processing_logo: String,
     pub processing_logo_scale: String,
@@ -577,6 +579,8 @@ impl Configuration {
             logging_detect_silence: config.logging.detect_silence,
             logging_ignore: config.logging.ignore_lines.join(";"),
             processing_mode: config.processing.mode.to_string(),
+            processing_stream_copy: config.processing.stream_copy,
+            processing_stream_copy_audio_track: config.processing.stream_copy_audio_track,
             processing_add_logo: config.processing.add_logo,
             processing_logo: config.processing.logo,
             processing_logo_scale: config.processing.logo_scale,

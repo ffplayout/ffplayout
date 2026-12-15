@@ -18,12 +18,15 @@ use crate::{
     player::{
         controller::{ChannelManager, ProcessingGuard, loudness_config},
         graphics::manual,
-        input::source_generator,
+        input::{CurrentProgram, source_generator},
         process_diagnostics::ProcessDiagnostics,
         utils::{Media, sec_to_time},
     },
     utils::{
-        config::{ENGINE_AUDIO_SAMPLE_RATE, EncodingSource, OutputMode, PlayoutConfig},
+        config::{
+            ENGINE_AUDIO_SAMPLE_RATE, EncodingSource, HLS_COPY_CODEC_SWITCH, OutputMode,
+            PlayoutConfig,
+        },
         control::{PlayerCtl, control_state},
         errors::ServiceError,
     },
@@ -61,6 +64,11 @@ pub async fn player(manager: ChannelManager) -> Result<(), ServiceError> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = None;
     validate_supported_config(&config)?;
+    if config.processing.stream_copy {
+        drop(configuration_update);
+
+        return play_stream_copy(manager, &config).await;
+    }
 
     manager
         .audio_effects
@@ -200,6 +208,184 @@ pub async fn player(manager: ChannelManager) -> Result<(), ServiceError> {
     }
     result?;
     finish_result
+}
+
+async fn play_stream_copy(
+    manager: ChannelManager,
+    config: &PlayoutConfig,
+) -> Result<(), ServiceError> {
+    use ff_engine::{CopyTarget, PlaybackControl, StreamCopy};
+
+    let id = config.general.channel_id;
+    let control = PlaybackControl::default();
+    let mut targets = Vec::new();
+
+    for output in config.active_outputs() {
+        let mut engine = OutputConfig::new(1920, 1080, 25, ENGINE_AUDIO_SAMPLE_RATE);
+        engine.channel_id = Some(id);
+        engine.ffmpeg_log_level = config
+            .logging
+            .ffmpeg_level
+            .parse()
+            .map_err(ServiceError::Conflict)?;
+        engine.ingest_log_level = config
+            .logging
+            .ingest_level
+            .parse()
+            .map_err(ServiceError::Conflict)?;
+        engine
+            .ffmpeg_ignore_lines
+            .clone_from(&config.logging.ignore_lines);
+        engine.protocol_options.clone_from(&output.protocol_options);
+        engine.muxer_options = output.engine_muxer_options();
+
+        if output.mode == OutputMode::HLS
+            && let Some(value) = output.muxer_options.get(HLS_COPY_CODEC_SWITCH)
+        {
+            engine
+                .muxer_options
+                .insert(HLS_COPY_CODEC_SWITCH.into(), value.clone());
+        }
+
+        engine.metadata_options.clone_from(&output.metadata_options);
+
+        let target = match output.mode {
+            OutputMode::HLS => CopyTarget::Hls {
+                path: hls_output_target(config, output, &mut engine)?,
+                segment_seconds: output.hls_segment_duration,
+                list_size: output.hls_list_size,
+            },
+            OutputMode::Stream => CopyTarget::Stream {
+                path: output.stream_url.trim().into(),
+                muxer: output
+                    .stream_type
+                    .engine_stream_type()
+                    .muxer(&output.stream_format)
+                    .into(),
+            },
+            _ => {
+                return Err(ServiceError::Conflict(
+                    "unsupported stream copy output".into(),
+                ));
+            }
+        };
+
+        engine.output_status = manager.output_status.clone();
+        targets.push((output.id, target, engine));
+    }
+
+    manager.output_status.clear();
+    *manager.navigation_target.lock().await = None;
+    *manager.playback_control.lock().await = control.clone();
+
+    let mut copy = StreamCopy::new(targets, control).map_err(engine_error)?;
+
+    copy.select_audio_track(config.processing.stream_copy_audio_track)
+        .map_err(engine_error)?;
+
+    copy.set_filler(
+        config
+            .storage
+            .filler_path
+            .is_file()
+            .then(|| config.storage.filler_path.to_string_lossy().into_owned()),
+    );
+    let mut sources = CurrentProgram::with_config(manager.clone(), config.clone()).await;
+    let mut playback_result = Ok(());
+
+    info!(channel = id; "Stream copy mode active, source audio track {}", config.processing.stream_copy_audio_track);
+
+    while manager.is_alive.load(Ordering::SeqCst) && !copy.stopping() {
+        let Some(node) = sources.next().await else {
+            break;
+        };
+
+        if node.skip || !manager.is_alive.load(Ordering::SeqCst) {
+            continue;
+        }
+
+        if !node.audio.is_empty() || node.graphics.is_some() {
+            playback_result = Err(ServiceError::Conflict(
+                "stream copy cannot use external audio or playlist graphics".into(),
+            ));
+
+            break;
+        }
+
+        let unavailable = node.source.is_empty()
+            || (!crate::player::utils::is_remote(&node.source)
+                && !Path::new(&node.source).is_file());
+        let use_filler = unavailable && config.storage.filler_path.is_file();
+        let source = if use_filler {
+            config.storage.filler_path.to_string_lossy().into_owned()
+        } else {
+            node.source.clone()
+        };
+
+        *manager.current_media.lock().await = Some((node.clone(), Instant::now()));
+
+        info!(channel = id; "[Stream copy] Play {} for {}", crate::player::utils::media_path_for_log(&source), sec_to_time(node.out - node.seek));
+
+        dispatch_clip_task(&manager, config).await;
+
+        let (returned, result) = tokio::task::spawn_blocking(move || {
+            let options = if use_filler {
+                ff_engine::SourceInputOptions::default()
+            } else {
+                node.effective_input_options
+            };
+            let seek = if use_filler { 0.0 } else { node.seek };
+            let result = if let Some(deadline) = node.fallback_deadline {
+                copy.pad_until(deadline).map(|()| true)
+            } else {
+                copy.play_clip(&source, &options, seek, node.out - node.seek)
+            };
+
+            (copy, result)
+        })
+        .await
+        .map_err(engine_error)?;
+
+        copy = returned;
+
+        if let Err(error) = result {
+            if !manager.is_alive.load(Ordering::SeqCst) || copy.stopping() {
+                break;
+            }
+
+            playback_result = Err(engine_error(error));
+
+            break;
+        }
+    }
+
+    let finish = tokio::task::spawn_blocking(move || copy.finish())
+        .await
+        .map_err(engine_error)?
+        .map_err(engine_error);
+
+    if let Err(error) = &playback_result {
+        for output in config.active_outputs() {
+            manager.output_status.fail(output.id, error);
+        }
+    }
+
+    playback_result.and(finish)
+}
+
+async fn dispatch_clip_task(manager: &ChannelManager, config: &PlayoutConfig) {
+    let id = config.general.channel_id;
+
+    if config.task.enable {
+        if config.task.path.is_file() {
+            manager.spawn_task_runner().await;
+        } else {
+            error!(channel = id;
+                "<span class=\"log-cmd\">{:?}</span> executable not exists!",
+                config.task.path
+            );
+        }
+    }
 }
 
 /// Play with a watchdog on the program clock of the parallel outputs.
@@ -389,16 +575,7 @@ async fn play_loop(
             );
         }
 
-        if config.task.enable {
-            if config.task.path.is_file() {
-                manager.spawn_task_runner().await;
-            } else {
-                error!(channel = id;
-                    "<span class=\"log-cmd\">{:?}</span> executable not exists!",
-                    config.task.path
-                );
-            }
-        }
+        dispatch_clip_task(&manager, config).await;
 
         let duration = playout_duration(&node);
         let is_ad = node.ad;
@@ -774,6 +951,12 @@ pub(super) fn desktop_control_callback(
 
 fn validate_supported_config(config: &PlayoutConfig) -> Result<(), ServiceError> {
     if config.output.discard {
+        if config.processing.stream_copy {
+            return Err(ServiceError::Conflict(
+                "the null output is unavailable in stream copy mode".into(),
+            ));
+        }
+
         config
             .output
             .for_playout()
@@ -826,13 +1009,17 @@ pub(super) fn hls_playlist_target(
     config: &PlayoutConfig,
     engine: &mut OutputConfig,
 ) -> Result<String, ServiceError> {
-    let playlist_name = config.output.hls_playlist_name.trim();
-    if let Some(target) = config
-        .output
-        .hls_http_url()
-        .map_err(ServiceError::Conflict)?
-    {
-        engine.hls_http_auth = config.output.hls_http_auth(config.general.channel_id);
+    hls_output_target(config, &config.output, engine)
+}
+
+fn hls_output_target(
+    config: &PlayoutConfig,
+    output: &crate::utils::config::Output,
+    engine: &mut OutputConfig,
+) -> Result<String, ServiceError> {
+    let playlist_name = output.hls_playlist_name.trim();
+    if let Some(target) = output.hls_http_url().map_err(ServiceError::Conflict)? {
+        engine.hls_http_auth = output.hls_http_auth(config.general.channel_id);
 
         return target
             .join(&format!("{playlist_name}.m3u8"))

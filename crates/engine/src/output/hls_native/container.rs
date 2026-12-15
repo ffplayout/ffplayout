@@ -9,7 +9,10 @@ use ff_hls::{MediaPacket, SegmentWriter, http::HttpTarget};
 use ffmpeg_next::{Dictionary, Packet, Rational, Rescale, codec, ffi, format, rescale};
 
 use crate::output::hls::HlsReplacement;
-use crate::{AudioTrackSettings, utils::ffmpeg::reference_packet};
+use crate::{
+    AudioTrackSettings,
+    utils::ffmpeg::{monotonic_mux_dts, reference_packet},
+};
 
 use super::{fmp4, memory::MemoryOutput};
 
@@ -82,6 +85,16 @@ impl ContainerWriter {
             replacement,
             http,
             remote_generation,
+        }
+    }
+
+    pub(super) fn set_copy_tracks(&mut self, tracks: [Track; 2]) {
+        self.tracks[0] = tracks;
+
+        if let Some(fragments) = &mut self.fragments {
+            for initialization in fragments {
+                *initialization = fmp4::Initialization::default();
+            }
         }
     }
 }
@@ -174,6 +187,18 @@ impl SegmentWriter<Packet> for ContainerWriter {
         (rendition == self.tracks.len() + 1)
             .then_some(self.surround_codec.as_deref())
             .flatten()
+    }
+
+    fn audio_channels(&self, track: usize) -> usize {
+        let audio = if track == 0 {
+            &self.tracks[0][1]
+        } else if let Some(surround) = &self.surround {
+            surround
+        } else {
+            return 0;
+        };
+        // SAFETY: the writer owns the current track parameters.
+        unsafe { (*audio.parameters.as_ptr()).ch_layout.nb_channels.max(0) as usize }
     }
 
     fn audio_labels(&self, track: usize) -> (&str, &str) {
@@ -316,6 +341,8 @@ impl SegmentWriter<Packet> for ContainerWriter {
             );
             drop(unused);
 
+            let mut last_dts = [None; 2];
+
             for packet in packets.iter().filter(|packet| {
                 if audio_only {
                     packet.stream == if surround { self.tracks.len() * 2 } else { 1 }
@@ -343,6 +370,17 @@ impl SegmentWriter<Packet> for ContainerWriter {
                     packet.set_pts(packet.pts().map(|pts| pts.saturating_add(offset)));
                     packet.set_dts(packet.dts().map(|dts| dts.saturating_add(offset)));
                 }
+                if let Some(dts) = packet.dts() {
+                    let adjusted = monotonic_mux_dts(dts, last_dts[index])?;
+
+                    if adjusted != dts {
+                        packet.set_dts(Some(adjusted));
+                        packet.set_pts(packet.pts().map(|pts| pts.max(adjusted)));
+                    }
+
+                    last_dts[index] = Some(adjusted);
+                }
+
                 packet.write_interleaved(output)?;
             }
 

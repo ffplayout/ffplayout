@@ -61,10 +61,23 @@ jobs:
           test "$(pkg-config --modversion libavformat | cut -d. -f1)" -ge 61
 
       - name: Install FFmpeg libraries on macOS
+        id: macos_ffmpeg
         if: runner.os == 'macOS'
         run: |
           brew update
           brew install ffmpeg pkg-config
+          ffmpeg_prefix="$(brew --prefix ffmpeg)"
+          export PKG_CONFIG_PATH="${ffmpeg_prefix}/lib/pkgconfig${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
+          echo "PKG_CONFIG_PATH=${PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+          echo "${ffmpeg_prefix}/bin" >> "$GITHUB_PATH"
+
+          libdir="$(pkg-config --variable=libdir libavutil)"
+          pkg-config --libs libavutil
+          test -f "${libdir}/libavutil.dylib"
+          # A Homebrew revision can change the keg path without changing ffmpeg -version.
+          keg="$(cd "$libdir" && pwd -P)"
+          keg_hash="$(printf '%s' "$keg" | shasum -a 256 | cut -d' ' -f1)"
+          echo "cache_suffix=-keg-${keg_hash}" >> "$GITHUB_OUTPUT"
 
       - name: Download FFmpeg on Windows
         if: runner.os == 'Windows'
@@ -97,7 +110,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           # FFmpeg bindings depend on native headers, which Cargo.lock does not track.
-          key: native-ffmpeg-v1-${{ matrix.os }}-${{ steps.ffmpeg.outputs.version }}
+          key: native-ffmpeg-v1-${{ matrix.os }}-${{ steps.ffmpeg.outputs.version }}${{ steps.macos_ffmpeg.outputs.cache_suffix }}
 
       - name: Frontend checks
         if: runner.os == 'Linux'

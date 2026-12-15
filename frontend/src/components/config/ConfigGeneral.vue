@@ -332,6 +332,37 @@ async function onSubmitPlayout() {
                     <p class="fieldset-label items-baseline">{{ t('config.processingVTTDummy') }}</p>
                 </fieldset>
 
+                <label class="fieldset">
+                    <span class="flex items-center gap-2">
+                        <input v-model="configStore.playout.processing.stream_copy" type="checkbox" class="toggle" />
+                        {{ t('config.streamCopy') }}
+                    </span>
+                    <span class="fieldset-label">{{ t('config.streamCopyHelp') }}</span>
+                </label>
+
+                <button
+                    v-if="
+                        configStore.playout.processing.stream_copy &&
+                        (configStore.playout.audio.program_layout ?? 'stereo') !== 'stereo'
+                    "
+                    type="button"
+                    class="btn btn-sm btn-outline"
+                    @click="configStore.playout.audio.program_layout = 'stereo'"
+                >
+                    {{ t('audio.programLayout') }} – {{ t('audio.resetDefault', { value: 'Stereo' }) }}
+                </button>
+                <label v-if="configStore.playout.processing.stream_copy" class="fieldset">
+                    <span class="fieldset-legend">{{ t('config.streamCopyAudioTrack') }}</span>
+                    <input
+                        v-model.number="configStore.playout.processing.stream_copy_audio_track"
+                        type="number"
+                        min="1"
+                        max="64"
+                        step="1"
+                        class="input input-sm w-24"
+                    />
+                </label>
+
                 <div v-if="configStore.playout.processing.vtt_enable" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                     <label class="fieldset">
                         <span class="fieldset-legend">{{ t('config.hlsSubtitleName') }}</span>

@@ -110,8 +110,15 @@ impl Initialization {
             );
         }
         if let Some(audio) = audio {
-            identifiers
-                .push(codecs::aac_codec(audio).context("invalid native fMP4 AAC configuration")?);
+            let identifier = match audio.id() {
+                codec::Id::OPUS => "opus".to_owned(),
+                codec::Id::AAC => {
+                    codecs::aac_codec(audio).context("invalid native fMP4 AAC configuration")?
+                }
+                _ => anyhow::bail!("unsupported native fMP4 audio codec"),
+            };
+
+            identifiers.push(identifier);
         }
         let init = fragment.with_extension("init.mp4");
         let uri = init

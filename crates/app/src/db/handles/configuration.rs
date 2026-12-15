@@ -75,6 +75,8 @@ pub async fn select_configuration(
         logging.detect_silence AS logging_detect_silence,
         logging.ignore_lines AS logging_ignore,
         processing.mode AS processing_mode,
+        processing.stream_copy AS processing_stream_copy,
+        processing.stream_copy_audio_track AS processing_stream_copy_audio_track,
         processing.add_logo AS processing_add_logo,
         processing.logo AS processing_logo,
         processing.logo_scale AS processing_logo_scale,
@@ -276,14 +278,14 @@ pub async fn update_configuration_on(
         .bind(id).bind(config.logging.ffmpeg_level).bind(config.logging.ingest_level)
         .bind(config.logging.detect_silence).bind(config.logging.ignore_lines.join(";"))
         .execute(&mut *connection).await?;
-    sqlx::query("UPDATE config_processing SET mode = $2, add_logo = $3, logo = $4, logo_scale = $5, logo_opacity = $6, logo_position = $7, vtt_enable = $8, vtt_dummy = $9, vtt_name = $10, vtt_language = $11, vtt_default = $12, logo_high_quality = $13, graphics_cache_mib = $14 WHERE config_id = $1")
+    sqlx::query("UPDATE config_processing SET mode = $2, add_logo = $3, logo = $4, logo_scale = $5, logo_opacity = $6, logo_position = $7, vtt_enable = $8, vtt_dummy = $9, vtt_name = $10, vtt_language = $11, vtt_default = $12, logo_high_quality = $13, graphics_cache_mib = $14, stream_copy = $15, stream_copy_audio_track = $16 WHERE config_id = $1")
         .bind(id).bind(config.processing.mode.to_string()).bind(config.processing.add_logo)
         .bind(config.processing.logo).bind(config.processing.logo_scale)
         .bind(config.processing.logo_opacity).bind(config.processing.logo_position)
         .bind(config.processing.vtt_enable).bind(config.processing.vtt_dummy)
         .bind(config.processing.vtt_name).bind(config.processing.vtt_language)
         .bind(config.processing.vtt_default)
-        .bind(config.processing.logo_high_quality).bind(config.processing.graphics_cache_mib).execute(&mut *connection).await?;
+        .bind(config.processing.logo_high_quality).bind(config.processing.graphics_cache_mib).bind(config.processing.stream_copy).bind(config.processing.stream_copy_audio_track).execute(&mut *connection).await?;
     update_configuration_audio(&mut *connection, id, &config.audio).await?;
     {
         let listeners = &config.ingest.listeners;

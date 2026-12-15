@@ -172,6 +172,19 @@ impl PlaybackControl {
         })
     }
 
+    pub(crate) fn copy_io_interrupted(&self) -> bool {
+        self.copy_output_open_interrupted()
+            || self
+                .navigation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .requested
+    }
+
+    pub(crate) fn copy_output_open_interrupted(&self) -> bool {
+        self.restart_or_shutdown_requested() || self.skip_current.load(Ordering::Acquire)
+    }
+
     pub(crate) fn take_skip_current(&self) -> bool {
         self.skip_current.swap(false, Ordering::SeqCst)
     }
@@ -363,10 +376,14 @@ mod tests {
         let control = PlaybackControl::default();
         let navigation = control.begin_navigation().unwrap();
         assert!(control.try_activate_live().is_none());
+        assert!(!control.copy_io_interrupted());
         assert!(!control.take_navigation());
         navigation.commit();
+        assert!(control.copy_io_interrupted());
+        assert!(!control.copy_output_open_interrupted());
         assert!(control.try_activate_live().is_none());
         assert!(control.take_navigation());
+        assert!(!control.copy_io_interrupted());
         assert!(
             !control.take_skip_current(),
             "navigation is a separate signal"

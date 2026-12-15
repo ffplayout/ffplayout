@@ -62,7 +62,10 @@ function changeDeviceBackend(event: Event) {
 const usesEncodingSource = computed(() => props.item.encoding_source_id !== null)
 const forwardsIngest = computed(() => props.item.forward_listener_id !== null)
 const showEncoder = computed(
-    () => !usesEncodingSource.value && (!forwardsIngest.value || props.item.forward_mode !== 'copy'),
+    () =>
+        !configStore.playout.processing.stream_copy &&
+        !usesEncodingSource.value &&
+        (!forwardsIngest.value || props.item.forward_mode !== 'copy'),
 )
 const supportsAudioMode = computed(
     () =>
@@ -218,10 +221,18 @@ const hlsSharedAudio = computed({
         else removeMuxerOption('hls_shared_audio')
     },
 })
+const hlsCopyCodecSwitch = computed({
+    get: () => editedOutput.value.muxer_options.hls_copy_codec_switch === '1',
+    set(enabled: boolean) {
+        if (enabled) setMuxerOption('hls_copy_codec_switch', '1')
+        else removeMuxerOption('hls_copy_codec_switch')
+    },
+})
 const visibleMuxerOptions = computed(() =>
     Object.entries(editedOutput.value.muxer_options).filter(
         ([key]) =>
             key !== 'ffplayout_packager' &&
+            key !== 'hls_copy_codec_switch' &&
             !dedicatedHlsOption(key) &&
             !(hlsPackager.value === 'native' && (key === 'hls_segment_type' || key === 'hls_shared_audio')),
     ),
@@ -302,6 +313,32 @@ function normalizeVideoOptions() {
         options[setting.key] = editedOutput.value.video_options?.[setting.key] ?? setting.default
     }
     editedOutput.value.video_options = options
+}
+
+const hasCopyEncoderOptions = computed(() => {
+    const item = editedOutput.value
+    return (
+        Object.keys(item.video_options).length > 0 ||
+        Object.keys(item.audio_options).length > 0 ||
+        (item.audio_mode ?? 'stereo') !== 'stereo' ||
+        Object.entries(item.audio_tracks ?? {}).some(
+            ([layout, settings]) =>
+                layout !== 'stereo' ||
+                settings.title ||
+                settings.language ||
+                settings.codec !== null ||
+                settings.bitrate !== null ||
+                settings.encoder_options !== null ||
+                Object.keys(settings.channel_map).length > 0,
+        )
+    )
+})
+
+function clearCopyEncoderOptions() {
+    editedOutput.value.video_options = {}
+    editedOutput.value.audio_options = {}
+    editedOutput.value.audio_mode = 'stereo'
+    editedOutput.value.audio_tracks = { stereo: { ...emptyTrack, channel_map: {} } }
 }
 
 function setVideoOption(key: string, value: string | number) {
@@ -479,9 +516,10 @@ watch(
         editedOutput.value.video_codec,
         codecOptions.value,
         usesEncodingSource.value,
+        configStore.playout.processing.stream_copy,
     ],
     () => {
-        if (usesEncodingSource.value) return
+        if (usesEncodingSource.value || configStore.playout.processing.stream_copy) return
         const video = codecOptions.value.video
         const audio = codecOptions.value.audio
 
@@ -669,6 +707,15 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             </label>
             <p class="text-sm">{{ t('config.encodingSourceHelp') }}</p>
         </fieldset>
+        <button
+            v-if="configStore.playout.processing.stream_copy && hasCopyEncoderOptions"
+            type="button"
+            class="btn btn-sm btn-outline"
+            @click="clearCopyEncoderOptions"
+        >
+            {{ t('config.streamCopyClearOptions') }}
+        </button>
+
         <fieldset v-if="showEncoder && !decklink" class="fieldset">
             <legend class="fieldset-legend">{{ t('config.outputFormat') }}</legend>
             <label class="fieldset-label text-base-content">
@@ -1192,6 +1239,18 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                 </span>
                 <span class="fieldset-label">{{ t('config.hlsSharedAudioHelp') }}</span>
             </label>
+            <label v-if="configStore.playout.processing.stream_copy && hlsPackager === 'native'" class="fieldset">
+                <span class="flex items-center gap-2">
+                    <input
+                        v-model="hlsCopyCodecSwitch"
+                        :disabled="!hlsCopyCodecSwitch && (hlsSegmentType !== 'fmp4' || hlsSharedAudio)"
+                        type="checkbox"
+                        class="toggle toggle-sm"
+                    />
+                    {{ t('config.hlsCopyCodecSwitch') }}
+                </span>
+                <span class="fieldset-label">{{ t('config.hlsCopyCodecSwitchHelp') }}</span>
+            </label>
             <details
                 v-if="hlsPackager === 'native'"
                 class="collapse collapse-plus bg-base-100/40 border-2 border-base-100"
@@ -1289,7 +1348,12 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                 </button>
             </div>
 
-            <button type="button" class="btn btn-sm btn-outline mt-1" @click="addHlsVariant">
+            <button
+                type="button"
+                class="btn btn-sm btn-outline mt-1"
+                :disabled="configStore.playout.processing.stream_copy"
+                @click="addHlsVariant"
+            >
                 {{ t('config.addHlsVariant') }}
             </button>
         </fieldset>

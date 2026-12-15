@@ -209,7 +209,7 @@ impl SourceInputOptions {
             .map_err(anyhow::Error::msg)?;
         let control = control.cloned();
 
-        resolved.open_validated(path, move || {
+        resolved.open_validated(path, true, move || {
             control
                 .as_ref()
                 .is_some_and(crate::PlaybackControl::restart_or_shutdown_requested)
@@ -224,12 +224,24 @@ impl SourceInputOptions {
         Self::default()
             .resolve(path, self)
             .map_err(anyhow::Error::msg)?
-            .open_validated(path, interrupt)
+            .open_validated(path, true, interrupt)
+    }
+
+    pub(crate) fn open_packets(
+        &self,
+        path: &str,
+        interrupt: impl FnMut() -> bool + Send + 'static,
+    ) -> Result<format::context::Input> {
+        Self::default()
+            .resolve(path, self)
+            .map_err(anyhow::Error::msg)?
+            .open_validated(path, false, interrupt)
     }
 
     fn open_validated(
         &self,
         path: &str,
+        discover_stream_info: bool,
         interrupt: impl FnMut() -> bool + Send + 'static,
     ) -> Result<format::context::Input> {
         let mut dictionary = if is_network_url(path) {
@@ -253,6 +265,7 @@ impl SourceInputOptions {
             dictionary,
             self.demuxer_options.get("format").map(String::as_str),
             pairs.map(|(name, _)| name),
+            discover_stream_info,
         )
     }
 }

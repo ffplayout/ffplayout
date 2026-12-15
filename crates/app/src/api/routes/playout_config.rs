@@ -960,6 +960,22 @@ pub async fn update_playout_audio(
     ff_engine::AudioEffectsControl::new(audio.volume)
         .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
     validate_loudness(&audio)?;
+    if (config.processing.stream_copy
+        || manager
+            .running_config()
+            .is_some_and(|running| running.processing.stream_copy))
+        && (audio.volume != 1.0
+            || audio.loudness_scope != "off"
+            || audio
+                .program_layout
+                .as_deref()
+                .is_some_and(|layout| layout != "stereo"))
+    {
+        return Err(ServiceError::BadRequest(
+            "stream copy requires unmodified program audio".into(),
+        ));
+    }
+
     validate_program_audio(&config, &audio)?;
     audio.loudness_enable = audio.loudness_scope != "off";
     handles::update_configuration_audio(&state.pool, config.general.id, &audio).await?;
@@ -1045,6 +1061,13 @@ fn inherit_output_audio(updated: &mut PlayoutConfig, current: &PlayoutConfig) {
             let updated_tracks = output.audio_tracks.get_or_insert_with(Default::default);
 
             for (layout, track) in tracks {
+                if updated.processing.stream_copy
+                    && output.enabled
+                    && layout == "5.1"
+                    && output.audio_mode == Some(crate::utils::config::OutputAudioMode::Stereo)
+                {
+                    continue;
+                }
                 updated_tracks
                     .entry(layout.clone())
                     .or_insert_with(|| track.clone());
@@ -1575,6 +1598,39 @@ mod tests {
         config.audio.program_layout = Some("5.1".into());
 
         assert!(super::validate_program_audio(&config, &config.audio).is_ok());
+    }
+
+    #[test]
+    fn stream_copy_reset_replaces_saved_stereo_and_surround_overrides() {
+        use crate::utils::config::OutputAudioMode;
+
+        let mut current = PlayoutConfig::default();
+        current.output.id = 1;
+        current.output.enabled = true;
+        current.output.audio_mode = Some(OutputAudioMode::StereoAndSurround);
+        current.output.audio_tracks = Some(
+            ["stereo", "5.1"]
+                .map(|layout| {
+                    (
+                        layout.into(),
+                        ff_engine::AudioTrackSettings {
+                            bitrate: Some(192_000),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .into(),
+        );
+        let mut updated = current.clone();
+        updated.processing.stream_copy = true;
+        updated.output.audio_mode = Some(OutputAudioMode::Stereo);
+        updated.output.audio_tracks = Some([("stereo".into(), Default::default())].into());
+
+        super::inherit_output_audio(&mut updated, &current);
+
+        let tracks = updated.output.audio_tracks.unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks["stereo"], ff_engine::AudioTrackSettings::default());
     }
 
     #[test]

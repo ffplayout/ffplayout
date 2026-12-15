@@ -29,6 +29,8 @@ pub(crate) const ENGINE_AUDIO_SAMPLE_RATE: u32 = 48_000;
 const HLS_HTTP_URL: &str = "hls_http_url";
 const HLS_HTTP_AUTH: &str = "hls_http_auth";
 
+pub(crate) const HLS_COPY_CODEC_SWITCH: &str = "hls_copy_codec_switch";
+
 pub(crate) fn new_hls_muxer_options() -> BTreeMap<String, String> {
     BTreeMap::from([
         ("ffplayout_packager".into(), "native".into()),
@@ -647,6 +649,10 @@ impl Logging {
 #[ts(export, export_to = "playout_config.d.ts")]
 pub struct Processing {
     pub mode: ProcessMode,
+    #[serde(default)]
+    pub stream_copy: bool,
+    #[serde(default = "default_copy_audio_track")]
+    pub stream_copy_audio_track: u32,
     pub add_logo: bool,
     pub logo: String,
     #[ts(skip)]
@@ -675,6 +681,8 @@ impl Default for Processing {
     fn default() -> Self {
         Self {
             mode: ProcessMode::default(),
+            stream_copy: false,
+            stream_copy_audio_track: default_copy_audio_track(),
             add_logo: false,
             logo: String::new(),
             logo_path: String::new(),
@@ -690,6 +698,10 @@ impl Default for Processing {
             vtt_default: false,
         }
     }
+}
+
+const fn default_copy_audio_track() -> u32 {
+    1
 }
 
 fn default_graphics_quality() -> bool {
@@ -711,7 +723,9 @@ fn default_vtt_language() -> String {
 impl Processing {
     fn new(config: &models::Configuration) -> Self {
         Self {
-            mode: ProcessMode::new(&config.processing_mode.clone()),
+            mode: ProcessMode::new(&config.processing_mode),
+            stream_copy: config.processing_stream_copy,
+            stream_copy_audio_track: config.processing_stream_copy_audio_track,
             add_logo: config.processing_add_logo,
             logo: config.processing_logo.clone(),
             logo_path: config.processing_logo.clone(),
@@ -1662,16 +1676,7 @@ impl Output {
             };
             let capabilities = ff_engine::ffmpeg_capabilities();
             let custom_format = self.stream_format.trim();
-            if self.mode == OutputMode::Stream && self.stream_type == StreamType::Custom {
-                if custom_format.is_empty() {
-                    return Err("custom stream format must not be empty".to_string());
-                }
-                if !capabilities.has_muxer_named(custom_format) {
-                    return Err(format!(
-                        "FFmpeg output format {custom_format:?} is not available"
-                    ));
-                }
-            }
+            self.validate_custom_muxer()?;
             let muxer_name = match self.mode {
                 OutputMode::HLS => "hls",
                 OutputMode::Stream => match self.stream_type {
@@ -1855,6 +1860,7 @@ impl Output {
 
         options.remove(HLS_HTTP_URL);
         options.remove(HLS_HTTP_AUTH);
+        options.remove(HLS_COPY_CODEC_SWITCH);
         options
     }
 
@@ -1898,6 +1904,10 @@ impl Output {
                 .get("hls_segment_type")
                 .map(String::as_str),
         )?;
+        self.validate_native_hls_names()
+    }
+
+    fn validate_native_hls_names(&self) -> Result<(), String> {
         if self.hls_shared_audio() {
             let variants = self.hls_streams()?;
             if variants.iter().any(|variant| {
@@ -1907,6 +1917,23 @@ impl Output {
             }) {
                 return Err("HLS variant name is reserved for shared audio".into());
             }
+        }
+
+        Ok(())
+    }
+
+    fn validate_custom_muxer(&self) -> Result<(), String> {
+        if self.mode != OutputMode::Stream || self.stream_type != StreamType::Custom {
+            return Ok(());
+        }
+
+        let format = self.stream_format.trim();
+
+        if format.is_empty() {
+            return Err("custom stream format must not be empty".into());
+        }
+        if !ff_engine::ffmpeg_capabilities().has_muxer_named(format) {
+            return Err(format!("FFmpeg output format {format:?} is not available"));
         }
 
         Ok(())
@@ -2112,12 +2139,145 @@ impl PlayoutConfig {
         Ok(effective)
     }
 
+    fn validate_stream_copy(&self) -> Result<(), String> {
+        if !(1..=64).contains(&self.processing.stream_copy_audio_track) {
+            return Err("stream copy audio track must be between 1 and 64".into());
+        }
+
+        if self.processing.mode != ProcessMode::Playlist {
+            return Err("stream copy requires playlist mode".into());
+        }
+
+        if self.processing.add_logo || self.processing.vtt_enable || self.text.preset_id.is_some() {
+            return Err("stream copy cannot use logo, text or WebVTT overlays".into());
+        }
+
+        if self.audio.volume != 1.0
+            || self.audio.loudness_scope != "off"
+            || self
+                .audio
+                .program_layout
+                .as_deref()
+                .is_some_and(|layout| layout != "stereo")
+        {
+            return Err("stream copy requires unmodified program audio".into());
+        }
+
+        if self.recording.enable
+            || self
+                .ingest
+                .listeners
+                .iter()
+                .any(|listener| listener.enabled)
+        {
+            return Err("stream copy cannot use recording or live takeover".into());
+        }
+
+        if self.active_outputs().next().is_none() {
+            return Err("stream copy requires an enabled output".into());
+        }
+
+        if std::iter::once(&self.output)
+            .chain(&self.outputs)
+            .any(|output| output.mode == OutputMode::HLS && !output.hls_variants.is_empty())
+        {
+            return Err("stream copy supports exactly one video variant per HLS output".into());
+        }
+
+        for output in self.active_outputs() {
+            if output.encoding_source_id.is_some()
+                || output.forward_listener_id.is_some()
+                || !output.video_options.is_empty()
+                || !output.audio_options.is_empty()
+                || output
+                    .audio_mode
+                    .is_some_and(|mode| mode != OutputAudioMode::Stereo)
+                || output.audio_tracks.as_ref().is_some_and(|tracks| {
+                    tracks.iter().any(|(layout, track)| {
+                        layout != "stereo" || track != &ff_engine::AudioTrackSettings::default()
+                    })
+                })
+            {
+                return Err(
+                    "stream copy cannot use encoder options or audio track processing".into(),
+                );
+            }
+
+            match output.mode {
+                OutputMode::HLS => {
+                    if output
+                        .muxer_options
+                        .get("ffplayout_packager")
+                        .map(String::as_str)
+                        != Some("native")
+                        || !output.metadata_options.is_empty()
+                    {
+                        return Err(
+                            "stream copy requires native HLS and does not support custom HLS metadata".into()
+                        );
+                    }
+
+                    if !(1..=60).contains(&output.hls_segment_duration)
+                        || !(1..=10_000).contains(&output.hls_list_size)
+                    {
+                        return Err("native HLS requires 1–60 second segments and a playlist size of 1–10000".into());
+                    }
+
+                    validate_hls_name(output.hls_playlist_name.trim())?;
+                    output.validate_native_hls_names()?;
+
+                    let url = output.hls_http_url()?;
+                    output.parse_hls_http_auth(url.as_ref())?;
+                    let options = output.engine_muxer_options();
+
+                    if let Some(value) = output.muxer_options.get(HLS_COPY_CODEC_SWITCH)
+                        && (value != "1"
+                            || options.get("hls_segment_type").map(String::as_str) != Some("fmp4")
+                            || output.hls_shared_audio())
+                    {
+                        return Err(
+                            "codec-family switches require native fMP4 HLS with muxed audio".into(),
+                        );
+                    }
+
+                    ff_engine::validate_muxer_options("hls", &options)?;
+                }
+                OutputMode::Stream => {
+                    output.validate_custom_muxer()?;
+                    let muxer = output
+                        .stream_type
+                        .engine_stream_type()
+                        .muxer(&output.stream_format);
+
+                    if output.stream_url.trim().is_empty() || muxer.trim().is_empty() {
+                        return Err("stream copy requires a stream URL and output format".into());
+                    }
+
+                    ff_engine::validate_output_protocol_options(
+                        output.stream_type.engine_stream_type(),
+                        &output.stream_url,
+                        &output.protocol_options,
+                    )?;
+                    ff_engine::validate_muxer_options(muxer, &output.muxer_options)?;
+                    ff_engine::validate_output_metadata(&output.metadata_options)?;
+                }
+                _ => return Err("stream copy supports native HLS and muxed stream outputs".into()),
+            }
+        }
+
+        Ok(())
+    }
+
     pub fn validate_outputs(&self) -> Result<(), String> {
         if self.outputs.len() >= 8 {
             return Err("at most eight outputs are supported".into());
         }
         if let Some(program) = &self.program {
             program.validate()?;
+        }
+
+        if self.processing.stream_copy {
+            self.validate_stream_copy()?;
         }
 
         let mut ids = HashSet::new();
@@ -2172,8 +2332,9 @@ impl PlayoutConfig {
                 .as_ref()
                 .map_or(self.output.fps, |program| program.fps);
 
-            if ff_engine::program_frame_rate(output.fps)
-                != ff_engine::program_frame_rate(program_fps)
+            if !self.processing.stream_copy
+                && ff_engine::program_frame_rate(output.fps)
+                    != ff_engine::program_frame_rate(program_fps)
             {
                 return Err("parallel outputs must use the same frame rate".into());
             }
@@ -2187,7 +2348,9 @@ impl PlayoutConfig {
 
                 continue;
             }
-            self.effective_output(output)?.validate()?;
+            if !self.processing.stream_copy {
+                self.effective_output(output)?.validate()?;
+            }
 
             if let Some(name) = output.ndi_source_name()
                 && !device_names.insert(name.to_ascii_lowercase())
@@ -2459,6 +2622,95 @@ mod output_tests {
     use crate::utils::args_parse::{Args, CliOutput};
 
     use super::{Output, OutputMode, PlayoutConfig, StreamType};
+
+    #[test]
+    fn stream_copy_rejects_hls_variants_and_encoder_options() {
+        let mut config = PlayoutConfig::default();
+        config.processing.stream_copy = true;
+        config.audio.volume = 1.0;
+        config.audio.loudness_scope = "off".into();
+        config.output = output(OutputMode::HLS);
+        config.output.video_options.clear();
+        config.output.audio_options.clear();
+        config
+            .output
+            .muxer_options
+            .insert("ffplayout_packager".into(), "native".into());
+
+        config.validate_outputs().unwrap();
+
+        config.output.audio_tracks = Some([("stereo".into(), Default::default())].into());
+        config.validate_outputs().unwrap();
+        config
+            .output
+            .audio_tracks
+            .as_mut()
+            .unwrap()
+            .get_mut("stereo")
+            .unwrap()
+            .bitrate = Some(192_000);
+        assert!(
+            config
+                .validate_outputs()
+                .unwrap_err()
+                .contains("audio track processing")
+        );
+        config.output.audio_tracks = None;
+
+        config.output.hls_variants.push("small:320x180:400k".into());
+        assert!(
+            config
+                .validate_outputs()
+                .unwrap_err()
+                .contains("exactly one video variant")
+        );
+        config.output.hls_variants.clear();
+        config
+            .output
+            .video_options
+            .insert("preset".into(), "ultrafast".into());
+        assert!(
+            config
+                .validate_outputs()
+                .unwrap_err()
+                .contains("encoder options")
+        );
+    }
+
+    #[test]
+    fn stream_copy_rejects_unavailable_muxers_and_reserved_hls_names() {
+        let mut config = PlayoutConfig::default();
+        config.processing.stream_copy = true;
+        config.audio.volume = 1.0;
+        config.audio.loudness_scope = "off".into();
+        config.output = output(OutputMode::HLS);
+        config.output.video_options.clear();
+        config.output.audio_options.clear();
+        config.output.muxer_options = super::new_hls_muxer_options();
+
+        for name in ["master", "a b", ff_engine::HLS_SHARED_AUDIO_NAME] {
+            config.output.hls_playlist_name = name.into();
+            config
+                .output
+                .muxer_options
+                .insert("hls_shared_audio".into(), "1".into());
+            let error = config.validate_outputs().unwrap_err();
+            assert!(error.contains("name"), "{error}");
+        }
+
+        config.output = output(OutputMode::Stream);
+        config.output.video_options.clear();
+        config.output.audio_options.clear();
+        config.output.stream_type = StreamType::Custom;
+        config.output.stream_format = "unknown-test-muxer".into();
+        config.output.muxer_options.clear();
+        assert!(
+            config
+                .validate_outputs()
+                .unwrap_err()
+                .contains("not available")
+        );
+    }
 
     fn output(mode: OutputMode) -> Output {
         Output {
