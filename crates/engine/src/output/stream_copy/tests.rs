@@ -1160,7 +1160,7 @@ fn check_connected_copy_fallback(url: &str, muxer: &'static str) -> Result<()> {
     let receive_url = if muxer == "flv" {
         url.to_owned()
     } else {
-        format!("{url}?mode=listener&listen_timeout=1500000&timeout=450000")
+        format!("{url}?mode=listener&listen_timeout=7000000&timeout=450000")
     };
     let (ready, listening) = std::sync::mpsc::channel();
     let receiver = thread::spawn(move || -> Result<Vec<(i64, i64, usize)>> {
