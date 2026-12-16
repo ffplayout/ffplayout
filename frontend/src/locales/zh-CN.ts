@@ -547,7 +547,7 @@ export default {
         streamCopyClearOptions: '清除编码器和音轨设置',
         streamCopyClearAudioTracks: '清除音轨选项',
         streamCopyAudioTrack: '源音轨编号',
-        streamCopyHelp: '无需重新编码即可重新封装播放列表媒体。原生 HLS 支持配置变体和转码。',
+        streamCopyHelp: '无需重新编码即可重新封装播放列表或文件夹中的媒体。原生 HLS 支持配置变体和转码。',
         processing: '处理',
         ingest: '接入',
         playlist: '节目单',

@@ -168,6 +168,7 @@ fn segment_gop(copy: &StreamCopy) -> Result<VideoGop> {
 }
 
 pub(super) fn transcode_fixed(copy: &mut StreamCopy, source: Source<'_>) -> Result<bool> {
+    copy.checking_folder_input = false;
     let mut config = copy.destinations[0].config.clone();
     let largest = copy
         .fixed_variants

@@ -562,7 +562,7 @@ export default {
         streamCopyClearOptions: 'Encoder- und Audiospuroptionen entfernen',
         streamCopyClearAudioTracks: 'Audiospuroptionen entfernen',
         streamCopyAudioTrack: 'Nummer der Quell-Audiospur',
-        streamCopyHelp: 'Playlist-Medien ohne Neukodierung umpacken. Varianten und Transkodierung lassen sich bei nativem HLS konfigurieren.',
+        streamCopyHelp: 'Medien aus einer Playlist oder einem Ordner ohne Neukodierung umpacken. Varianten und Transkodierung lassen sich bei nativem HLS konfigurieren.',
         processing: 'Verarbeitung',
         ingest: 'Live-Eingang',
         playlist: 'Wiedergabeliste',

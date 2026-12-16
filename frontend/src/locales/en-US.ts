@@ -553,7 +553,7 @@ export default {
         streamCopyClearOptions: 'Clear encoder and audio track options',
         streamCopyClearAudioTracks: 'Clear audio track options',
         streamCopyAudioTrack: 'Source audio track number',
-        streamCopyHelp: 'Repackage playlist media without re-encoding. Native HLS offers configurable variants and transcoding.',
+        streamCopyHelp: 'Repackage media from a playlist or folder without re-encoding. Native HLS offers configurable variants and transcoding.',
         processing: 'Processing',
         ingest: 'Ingest',
         playlist: 'Playlist',

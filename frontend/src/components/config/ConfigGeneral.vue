@@ -300,17 +300,11 @@ async function onSubmitPlayout() {
                 <fieldset class="fieldset">
                     <legend class="fieldset-legend">{{ t('config.mode') }}</legend>
                     <select v-model="configStore.playout.processing.mode" class="select select-sm w-full max-w-xs">
-                        <option v-for="mode in processingMode" :key="mode" :value="mode" :disabled="configStore.playout.processing.stream_copy && mode !== 'playlist'">
+                        <option v-for="mode in processingMode" :key="mode" :value="mode">
                             {{ t(`config.processingModes.${mode}`) }}
                         </option>
                     </select>
                 </fieldset>
-
-                <RouterLink
-                    :to="{ name: 'graphics-logo', query: { channel: configStore.channels[configStore.i]?.id } }"
-                    class="link block my-3"
-                    >{{ t('graphicsPage.logoLink') }}</RouterLink
-                >
 
                 <fieldset class="fieldset mt-2 rounded-box w-full">
                     <label class="fieldset-label text-base-content">

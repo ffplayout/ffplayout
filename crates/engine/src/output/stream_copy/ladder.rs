@@ -1245,6 +1245,7 @@ pub(super) fn configured_shared_audio(config: &crate::OutputConfig) -> bool {
 }
 
 pub(super) fn prepare_output(copy: &mut StreamCopy, ladder: &Ladder) -> Result<()> {
+    copy.checking_folder_input = false;
     let source_bandwidths = copy.fixed_variants.is_empty();
     let destination = &mut copy.destinations[0];
     if let Some(worker) = &destination.worker {

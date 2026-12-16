@@ -7,7 +7,7 @@ pub use playlist::CurrentProgram;
 
 use crate::{
     player::{controller::ChannelManager, input::folder::FolderSource, utils::Media},
-    utils::config::ProcessMode::*,
+    utils::config::{PlayoutConfig, ProcessMode::*},
 };
 
 pub enum SourceIterator {
@@ -27,6 +27,13 @@ impl SourceIterator {
 /// Create a source iterator from playlist, or from folder.
 pub async fn source_generator(manager: ChannelManager) -> SourceIterator {
     let config = manager.config.read().await.clone();
+    source_generator_with_config(manager, &config).await
+}
+
+pub(crate) async fn source_generator_with_config(
+    manager: ChannelManager,
+    config: &PlayoutConfig,
+) -> SourceIterator {
     let id = config.general.channel_id;
     let is_alive = manager.is_alive.clone();
     let current_list = manager.current_list.clone();
@@ -41,13 +48,13 @@ pub async fn source_generator(manager: ChannelManager) -> SourceIterator {
                 .watchman(config_clone, is_alive, current_list)
                 .await;
 
-            let folder_source = FolderSource::new(&config, manager);
+            let folder_source = FolderSource::for_playout(config, manager);
 
             SourceIterator::Folder(Box::new(folder_source.await))
         }
         Playlist => {
             info!(channel = id; "Playout in playlist mode");
-            let program = CurrentProgram::new(manager);
+            let program = CurrentProgram::with_config(manager, config.clone());
 
             SourceIterator::Playlist(Box::new(program.await))
         }

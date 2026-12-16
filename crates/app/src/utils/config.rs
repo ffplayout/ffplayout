@@ -2278,10 +2278,6 @@ impl PlayoutConfig {
             return Err("stream copy audio track must be between 1 and 64".into());
         }
 
-        if self.processing.mode != ProcessMode::Playlist {
-            return Err("stream copy requires playlist mode".into());
-        }
-
         if self.processing.add_logo || self.processing.vtt_enable || self.text.preset_id.is_some() {
             return Err("stream copy cannot use logo, text or WebVTT overlays".into());
         }
@@ -2797,7 +2793,25 @@ mod output_tests {
 
     use crate::utils::args_parse::{Args, CliOutput};
 
-    use super::{Output, OutputMode, PlayoutConfig, StreamType};
+    use super::{Output, OutputMode, PlayoutConfig, ProcessMode, StreamType};
+
+    #[test]
+    fn stream_copy_accepts_folder_mode() {
+        let mut config = PlayoutConfig::default();
+        config.processing.mode = ProcessMode::Folder;
+        config.processing.stream_copy = true;
+        config.audio.volume = 1.0;
+        config.audio.loudness_scope = "off".into();
+        config.output = output(OutputMode::HLS);
+        config.output.video_options.clear();
+        config.output.audio_options.clear();
+        config
+            .output
+            .muxer_options
+            .insert("ffplayout_packager".into(), "native".into());
+
+        config.validate_outputs().unwrap();
+    }
 
     #[test]
     fn stream_copy_rejects_hls_variants_and_encoder_options() {

@@ -120,6 +120,12 @@ struct VideoFiller {
     pending: Option<Packet>,
 }
 
+pub enum FolderClipResult {
+    Played,
+    Interrupted,
+    Skipped(anyhow::Error),
+}
+
 /// Owns muxers and the program clock across successive playlist items.
 pub struct StreamCopy {
     destinations: Vec<Destination>,
@@ -141,6 +147,7 @@ pub struct StreamCopy {
     filler: Option<String>,
     audio_track: usize,
     slot_deadline: Option<Instant>,
+    checking_folder_input: bool,
 }
 
 impl StreamCopy {
@@ -190,6 +197,7 @@ impl StreamCopy {
             filler: None,
             audio_track: 0,
             slot_deadline: None,
+            checking_folder_input: false,
         })
     }
 
@@ -369,6 +377,26 @@ impl StreamCopy {
         Ok(())
     }
 
+    /// A folder can skip an unusable input until the first output operation.
+    /// Once the worker or clock may have changed, propagate errors to the supervisor.
+    pub fn play_folder_clip(
+        &mut self,
+        path: &str,
+        options: &SourceInputOptions,
+        duration: f64,
+    ) -> Result<FolderClipResult> {
+        self.checking_folder_input = true;
+        let result = self.play_clip(path, options, 0.0, duration);
+        let checking = std::mem::take(&mut self.checking_folder_input);
+
+        match result {
+            Ok(true) => Ok(FolderClipResult::Played),
+            Ok(false) => Ok(FolderClipResult::Interrupted),
+            Err(error) if checking => Ok(FolderClipResult::Skipped(error)),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Returns false if playback was interrupted by a control request.
     pub fn play_clip(
         &mut self,
@@ -439,28 +467,27 @@ impl StreamCopy {
                 Err(_) if self.interrupted() => return Ok(false),
                 result => result?,
             };
-        if self.fallback_enabled && self.slot_deadline.is_none() {
-            if let Some(baseline) = &self.baseline {
-                if !tracks
-                    .iter()
-                    .zip(baseline)
-                    .all(|(track, established)| track.matches(established))
-                {
-                    ensure!(
-                        single_video_track && !is_network_url(path),
-                        "copy transcode fallback requires a local clip with a single video track"
-                    );
-                    drop(input);
+        if self.fallback_enabled
+            && self.slot_deadline.is_none()
+            && let Some(baseline) = &self.baseline
+            && !tracks
+                .iter()
+                .zip(baseline)
+                .all(|(track, established)| track.matches(established))
+        {
+            ensure!(
+                single_video_track && !is_network_url(path),
+                "copy transcode fallback requires a local clip with a single video track"
+            );
+            drop(input);
 
-                    log::info!(channel = self.destinations[0].config.channel_id.unwrap_or_default();
+            log::info!(channel = self.destinations[0].config.channel_id.unwrap_or_default();
                         "Transcoding clip because its tracks differ from the initial copy profile");
 
-                    return fallback::transcode(self, path, options, seek, duration);
-                }
-            } else {
-                self.baseline = Some(tracks.clone());
-            }
+            self.checking_folder_input = false;
+            return fallback::transcode(self, path, options, seek, duration);
         }
+
         let silence = Silence::from_track(&tracks[1]);
 
         ensure!(
@@ -533,6 +560,12 @@ impl StreamCopy {
                 }
 
                 self.configure(&tracks)?;
+
+                if self.fallback_enabled && self.slot_deadline.is_none() && self.baseline.is_none()
+                {
+                    self.baseline = Some(tracks.clone());
+                }
+
                 self.tracks = Some(tracks.clone());
                 if !self.opened {
                     self.wall_start = Instant::now();
@@ -1007,6 +1040,31 @@ impl StreamCopy {
                 .zip(previous)
                 .all(|(track, old)| track.matches(old))
         });
+
+        if self.checking_folder_input {
+            // Validate every active output before changing any worker. A bad
+            // source must not retire an otherwise healthy destination.
+            if !matching_parameters || restart_stream {
+                for destination in self.destinations.iter().filter(|target| !target.retired) {
+                    if let Some(previous) = previous
+                        && !reconnect
+                    {
+                        destination.validate_change(previous, tracks)?;
+                    } else {
+                        match &destination.target {
+                            CopyTarget::Hls { .. } => {
+                                copy_segment_type(&destination.config, tracks)?;
+                            }
+                            CopyTarget::Stream { muxer, .. } => {
+                                validate_muxer_codecs(muxer, tracks)?;
+                            }
+                        }
+                    }
+                }
+            }
+
+            self.checking_folder_input = false;
+        }
 
         if !restart_stream
             && matching_parameters

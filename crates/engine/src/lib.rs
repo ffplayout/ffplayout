@@ -69,7 +69,7 @@ pub use output::parallel::{
     OutputStatus, OutputTarget, OwnedEncodedFrame, PacketSink,
 };
 pub use output::resolved_variant_playlist_path;
-pub use output::stream_copy::{CopyTarget, StreamCopy};
+pub use output::stream_copy::{CopyTarget, FolderClipResult, StreamCopy};
 use output::{FrameOutput, Output, PlaybackStopped};
 use playout::{
     FallbackEnd, PlaybackRestart, PlaybackSkipped, Timeline, write_fallback, write_fallback_until,

@@ -454,15 +454,22 @@ until the replacement has media for all renditions, and their referenced files
 remain available for the retention period. Restarting with the same packager
 can resume a compatible window.
 
-## Playlist stream copy
+## Stream copy
 
-Enable **Stream copy** under **Processing** to remux playlist media from the
-source packets. Restart the channel to apply the change. The copy pipeline
+Enable **Stream copy** under **Processing** to remux source packets in Playlist or Folder mode. Restart the channel to apply the change. The copy pipeline
 uses the input codec, dimensions, frame rate, and audio configuration rather
 than the configured encoder settings. Clear any encoder options and audio
 track overrides before enabling it. Volume must be 100% and loudness
 processing must be off. Copy mode rejects live takeover, recording, output
 devices, external clip audio, and graphics or text overlays.
+
+Folder mode follows the channel's file order, shuffle setting, and file watcher.
+It skips files that cannot be probed or have no usable video or duration.
+If a source fails compatibility checks before output starts for that clip,
+the player skips it and keeps the output clock running. Previous searches
+backwards through the folder. If a full pass yields no playable file, the
+channel retries with backoff. Output errors and failures after a clip has
+started use the normal channel recovery path.
 
 Copy mode selects the first video track and the configured source audio track
 number, counting audio tracks from 1. In-points use the

@@ -320,7 +320,7 @@ existing CPU pipeline.
 
 ## 12. Copy mode (stream copy without re-encoding)
 
-The playlist copy path is available for native HLS and muxed stream outputs.
+Stream copy supports playlist and folder sources with native HLS and muxed stream outputs.
 It selects one audio track per channel. Mixed-codec fMP4 is opt-in with muxed
 audio and needs target-player interoperability testing. Multiple copied audio
 tracks and external clip audio are outside the current implementation.

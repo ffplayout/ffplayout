@@ -568,7 +568,7 @@ export default {
         streamCopyClearOptions: 'Limpar opções do codificador e das faixas de áudio',
         streamCopyClearAudioTracks: 'Limpar opções das faixas de áudio',
         streamCopyAudioTrack: 'Número da faixa de áudio de origem',
-        streamCopyHelp: 'Reempacote a mídia da playlist sem recodificar. O HLS nativo oferece variantes e transcodificação configuráveis.',
+        streamCopyHelp: 'Reempacote a mídia da playlist ou da pasta sem recodificar. O HLS nativo oferece variantes e transcodificação configuráveis.',
         processing: 'Processamento',
         ingest: 'Ingestão',
         playlist: 'Playlist',

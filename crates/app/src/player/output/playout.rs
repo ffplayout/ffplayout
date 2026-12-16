@@ -18,14 +18,14 @@ use crate::{
     player::{
         controller::{ChannelManager, ProcessingGuard, loudness_config},
         graphics::manual,
-        input::{CurrentProgram, source_generator},
+        input::{SourceIterator, source_generator, source_generator_with_config},
         process_diagnostics::ProcessDiagnostics,
         utils::{Media, sec_to_time},
     },
     utils::{
         config::{
             ENGINE_AUDIO_SAMPLE_RATE, EncodingSource, HLS_COPY_CODEC_SWITCH,
-            HLS_COPY_SOURCE_VARIANTS, OutputMode, PlayoutConfig,
+            HLS_COPY_SOURCE_VARIANTS, OutputMode, PlayoutConfig, ProcessMode,
         },
         control::{PlayerCtl, control_state},
         errors::ServiceError,
@@ -214,7 +214,7 @@ async fn play_stream_copy(
     manager: ChannelManager,
     config: &PlayoutConfig,
 ) -> Result<(), ServiceError> {
-    use ff_engine::{CopyTarget, PlaybackControl, StreamCopy};
+    use ff_engine::{CopyTarget, FolderClipResult, PlaybackControl, StreamCopy};
 
     let id = config.general.channel_id;
     let control = PlaybackControl::default();
@@ -336,13 +336,31 @@ async fn play_stream_copy(
             .is_file()
             .then(|| config.storage.filler_path.to_string_lossy().into_owned()),
     );
-    let mut sources = CurrentProgram::with_config(manager.clone(), config.clone()).await;
+    let mut sources = source_generator_with_config(manager.clone(), config).await;
     let mut playback_result = Ok(());
+    let folder = config.processing.mode == ProcessMode::Folder;
+    let mut retry = false;
 
     info!(channel = id; "Stream copy mode active, source audio track {}", config.processing.stream_copy_audio_track);
 
     while manager.is_alive.load(Ordering::SeqCst) && !copy.stopping() {
-        let Some(node) = sources.next().await else {
+        let candidate = match &mut sources {
+            SourceIterator::Folder(folder) if retry => folder.next_candidate().await,
+            _ => sources.next().await,
+        };
+        retry = false;
+
+        let Some(node) = candidate else {
+            if folder
+                && !copy.stopping()
+                && !manager.shutdown.is_cancelled()
+                && manager.is_alive.load(Ordering::SeqCst)
+            {
+                playback_result = Err(ServiceError::Conflict(
+                    "stream copy found no playable files in the channel folder".into(),
+                ));
+            }
+
             break;
         };
 
@@ -362,46 +380,56 @@ async fn play_stream_copy(
             || (!crate::player::utils::is_remote(&node.source)
                 && !Path::new(&node.source).is_file());
         let use_filler = unavailable && config.storage.filler_path.is_file();
+        let seek = if use_filler { 0.0 } else { node.seek };
+        let duration = node.out - node.seek;
+        let deadline = node.fallback_deadline;
         let source = if use_filler {
             config.storage.filler_path.to_string_lossy().into_owned()
         } else {
             node.source.clone()
         };
+        let options = if use_filler {
+            ff_engine::SourceInputOptions::default()
+        } else {
+            node.effective_input_options.clone()
+        };
 
-        *manager.current_media.lock().await = Some((node.clone(), Instant::now()));
+        *manager.current_media.lock().await = Some((node, Instant::now()));
 
-        info!(channel = id; "[Stream copy] Play {} for {}", crate::player::utils::media_path_for_log(&source), sec_to_time(node.out - node.seek));
+        info!(channel = id; "[Stream copy] Play {} for {}", crate::player::utils::media_path_for_log(&source), sec_to_time(duration));
 
         dispatch_clip_task(&manager, config).await;
 
-        let (returned, result) = tokio::task::spawn_blocking(move || {
-            let options = if use_filler {
-                ff_engine::SourceInputOptions::default()
+        let (returned, result, source) = tokio::task::spawn_blocking(move || {
+            let result = if folder {
+                copy.play_folder_clip(&source, &options, duration)
+            } else if let Some(deadline) = deadline {
+                copy.pad_until(deadline).map(|()| FolderClipResult::Played)
             } else {
-                node.effective_input_options
-            };
-            let seek = if use_filler { 0.0 } else { node.seek };
-            let result = if let Some(deadline) = node.fallback_deadline {
-                copy.pad_until(deadline).map(|()| true)
-            } else {
-                copy.play_clip(&source, &options, seek, node.out - node.seek)
+                copy.play_clip(&source, &options, seek, duration)
+                    .map(|_| FolderClipResult::Played)
             };
 
-            (copy, result)
+            (copy, result, source)
         })
         .await
         .map_err(engine_error)?;
 
         copy = returned;
 
-        if let Err(error) = result {
-            if !manager.is_alive.load(Ordering::SeqCst) || copy.stopping() {
+        match result {
+            Ok(FolderClipResult::Skipped(error)) => {
+                warn!(channel = id; "Skipping folder clip {} in stream copy: {error:#}", crate::player::utils::media_path_for_log(&source));
+                retry = true;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                if manager.is_alive.load(Ordering::SeqCst) && !copy.stopping() {
+                    playback_result = Err(engine_error(error));
+                }
+
                 break;
             }
-
-            playback_result = Err(engine_error(error));
-
-            break;
         }
     }
 

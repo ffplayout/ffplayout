@@ -10,6 +10,44 @@ fn fixture() -> String {
 }
 
 #[test]
+fn folder_copy_rejects_bad_inputs_without_retiring_the_running_output() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("copy.mp4");
+    let (target, config) = file_target(&path, "mp4");
+    let mut copy = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default())?;
+    let options = SourceInputOptions::default();
+    let incompatible = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests_assets/storage/media_mix/short_audio.mp4");
+
+    assert!(matches!(
+        copy.play_folder_clip(path.to_str().unwrap(), &options, 10.0)?,
+        FolderClipResult::Skipped(_)
+    ));
+    assert!(matches!(
+        copy.play_folder_clip(&fixture(), &options, 10.0)?,
+        FolderClipResult::Played
+    ));
+    assert!(matches!(
+        copy.play_folder_clip(incompatible.to_str().unwrap(), &options, 10.0)?,
+        FolderClipResult::Skipped(_)
+    ));
+    assert_eq!(copy.timeline, 10_000_000);
+    assert!(matches!(
+        copy.play_folder_clip(&fixture(), &options, 10.0)?,
+        FolderClipResult::Played
+    ));
+    assert_eq!(copy.timeline, 20_000_000);
+    copy.finish()?;
+
+    let (target, config) = file_target(&directory.path().join("missing/copy.mp4"), "mp4");
+    let mut broken = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default())?;
+
+    assert!(broken.play_folder_clip(&fixture(), &options, 10.0).is_err());
+
+    Ok(())
+}
+
+#[test]
 fn copies_two_clips_without_changing_mp4_packet_payloads() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory

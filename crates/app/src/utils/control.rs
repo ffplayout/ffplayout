@@ -134,6 +134,39 @@ pub async fn control_state(
             ));
         }
     };
+    let folder_copy = {
+        let config = manager.config.read().await;
+
+        config.processing.mode == ProcessMode::Folder && config.processing.stream_copy
+    };
+
+    if folder_copy {
+        // Folder entries have no scheduled start. Resolve the actual file
+        // in the iterator, where probing can skip unusable candidates.
+        let (operation, target) = match command {
+            PlayerCtl::Back => {
+                let count = manager.current_list.lock().await.len();
+                let index = manager.current_index.load(Ordering::SeqCst).min(count);
+                let previous = index
+                    .checked_sub(2)
+                    .unwrap_or_else(|| count.saturating_sub(1));
+
+                ("move_to_last", Some(previous))
+            }
+            PlayerCtl::Next => ("move_to_next", None),
+            PlayerCtl::Reset => {
+                manager.list_init.store(true, Ordering::SeqCst);
+
+                ("reset_playout_state", None)
+            }
+        };
+
+        *manager.navigation_target.lock().await = target;
+        navigation.commit();
+
+        return Ok(Map::from_iter([("operation".into(), json!(operation))]));
+    }
+
     let config = manager.config.read().await.clone();
     let id = config.general.channel_id;
     let current_date = manager.current_date.lock().await.clone();
