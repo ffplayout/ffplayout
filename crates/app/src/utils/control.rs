@@ -134,13 +134,9 @@ pub async fn control_state(
             ));
         }
     };
-    let folder_copy = {
-        let config = manager.config.read().await;
+    let config = manager.playback_config().await;
 
-        config.processing.mode == ProcessMode::Folder && config.processing.stream_copy
-    };
-
-    if folder_copy {
+    if config.processing.mode == ProcessMode::Folder && config.processing.stream_copy {
         // Folder entries have no scheduled start. Resolve the actual file
         // in the iterator, where probing can skip unusable candidates.
         let (operation, target) = match command {
@@ -167,7 +163,6 @@ pub async fn control_state(
         return Ok(Map::from_iter([("operation".into(), json!(operation))]));
     }
 
-    let config = manager.config.read().await.clone();
     let id = config.general.channel_id;
     let current_date = manager.current_date.lock().await.clone();
     let current_list = manager.current_list.lock().await.clone();
@@ -313,6 +308,47 @@ mod tests {
         *manager.current_date.lock().await = "2026-09-08".into();
         *manager.current_list.lock().await = vec![Media::default(); 3];
         manager
+    }
+
+    #[tokio::test]
+    async fn pending_mode_changes_do_not_switch_navigation_or_graphics() {
+        for active_copy in [false, true] {
+            let manager = manager().await;
+            let mut active = manager.config.read().await.clone();
+            active.processing.mode = ProcessMode::Folder;
+            active.processing.stream_copy = active_copy;
+            let _guard = manager.track_running_config(active);
+
+            {
+                let mut saved = manager.config.write().await;
+                saved.processing.mode = ProcessMode::Folder;
+                saved.processing.stream_copy = !active_copy;
+                saved.processing.graphics_cache_mib = 123;
+            }
+
+            let config = manager.playback_config().await;
+
+            assert_eq!(config.processing.stream_copy, active_copy);
+            assert_eq!(config.processing.graphics_cache_mib, 123);
+            assert_eq!(manager.stream_copy_active().await, active_copy);
+
+            sqlx::query("DROP TRIGGER reject_stat_update")
+                .execute(&manager.db_pool)
+                .await
+                .unwrap();
+            control_state(&manager.db_pool, &manager, &PlayerCtl::Back)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                *manager.navigation_target.lock().await,
+                active_copy.then_some(0)
+            );
+            assert_eq!(
+                manager.current_index.load(Ordering::SeqCst),
+                if active_copy { 2 } else { 0 }
+            );
+        }
     }
 
     #[tokio::test]

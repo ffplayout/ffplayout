@@ -510,6 +510,28 @@ impl ChannelManager {
             .clone()
     }
 
+    /// Keep restart-only source selection tied to the active player while
+    /// retaining live updates to the rest of the configuration.
+    pub(crate) async fn playback_config(&self) -> PlayoutConfig {
+        let mut config = self.config.read().await.clone();
+
+        if let Some(running) = self.running_config() {
+            config.processing.mode = running.processing.mode.clone();
+            config.processing.stream_copy = running.processing.stream_copy;
+            config.processing.stream_copy_audio_track = running.processing.stream_copy_audio_track;
+        }
+
+        config
+    }
+
+    pub(crate) async fn stream_copy_active(&self) -> bool {
+        if let Some(running) = self.running_config() {
+            return running.processing.stream_copy;
+        }
+
+        self.config.read().await.processing.stream_copy
+    }
+
     pub(crate) fn running_listener_label(&self, id: i32) -> Option<(String, String)> {
         self.live_listener_labels
             .lock()

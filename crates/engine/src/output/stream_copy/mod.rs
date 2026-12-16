@@ -148,6 +148,7 @@ pub struct StreamCopy {
     audio_track: usize,
     slot_deadline: Option<Instant>,
     checking_folder_input: bool,
+    on_folder_start: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl StreamCopy {
@@ -198,6 +199,7 @@ impl StreamCopy {
             audio_track: 0,
             slot_deadline: None,
             checking_folder_input: false,
+            on_folder_start: None,
         })
     }
 
@@ -385,8 +387,21 @@ impl StreamCopy {
         options: &SourceInputOptions,
         duration: f64,
     ) -> Result<FolderClipResult> {
+        self.play_folder_clip_with_start(path, options, duration, || {})
+    }
+
+    /// Notify the caller only once a destination has accepted the first packet.
+    pub fn play_folder_clip_with_start(
+        &mut self,
+        path: &str,
+        options: &SourceInputOptions,
+        duration: f64,
+        on_start: impl FnOnce() + Send + 'static,
+    ) -> Result<FolderClipResult> {
+        self.on_folder_start = Some(Box::new(on_start));
         self.checking_folder_input = true;
         let result = self.play_clip(path, options, 0.0, duration);
+        self.on_folder_start = None;
         let checking = std::mem::take(&mut self.checking_folder_input);
 
         match result {
@@ -484,7 +499,6 @@ impl StreamCopy {
             log::info!(channel = self.destinations[0].config.channel_id.unwrap_or_default();
                         "Transcoding clip because its tracks differ from the initial copy profile");
 
-            self.checking_folder_input = false;
             return fallback::transcode(self, path, options, seek, duration);
         }
 
@@ -978,6 +992,10 @@ impl StreamCopy {
         }
 
         ensure!(active, "all copy destinations failed");
+        if let Some(started) = self.on_folder_start.take() {
+            started();
+        }
+
         self.last_dts[index] = Some(dts);
         ends[index] = ends[index].max(pts + offset + duration);
         self.last_end = self.last_end.max(ends[index]);

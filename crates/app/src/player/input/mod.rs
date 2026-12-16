@@ -26,7 +26,7 @@ impl SourceIterator {
 
 /// Create a source iterator from playlist, or from folder.
 pub async fn source_generator(manager: ChannelManager) -> SourceIterator {
-    let config = manager.config.read().await.clone();
+    let config = manager.playback_config().await;
     source_generator_with_config(manager, &config).await
 }
 

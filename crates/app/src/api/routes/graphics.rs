@@ -62,11 +62,7 @@ pub async fn graphics_command(
     Json(request): Json<GraphicsRequest>,
 ) -> Result<Json<Value>, ServiceError> {
     let manager = channel_manager(&state, id, &user, &details).await?;
-    if manager.config.read().await.processing.stream_copy
-        || manager
-            .running_config()
-            .is_some_and(|running| running.processing.stream_copy)
-    {
+    if manager.stream_copy_active().await {
         return Err(ServiceError::Conflict(
             "stream copy cannot render graphics".into(),
         ));

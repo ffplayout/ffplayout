@@ -897,7 +897,7 @@ fn play_inner(
         }
     };
     let aligned = aligned_prefix(&mut input, &ladder, &copy.control, seek);
-    let (origin, mut prefix) = match aligned {
+    let (origin, prefix) = match aligned {
         Ok(aligned) => aligned,
         Err(_) if fixed && !copy.control.copy_io_interrupted() => {
             drop(input);
@@ -932,6 +932,20 @@ fn play_inner(
 
     prepare_output(copy, &ladder)?;
 
+    let result = play_packets(copy, &ladder, input, prefix, origin, length);
+    copy.ladder = Some(ladder);
+
+    result
+}
+
+fn play_packets(
+    copy: &mut StreamCopy,
+    ladder: &Ladder,
+    mut input: LadderInput,
+    mut prefix: VecDeque<(usize, Packet)>,
+    origin: i64,
+    length: i64,
+) -> Result<bool> {
     let mut ends = vec![copy.timeline; ladder.tracks.len()];
     let mut video_started = vec![false; ladder.variants.len()];
     let mut done = vec![false; ladder.tracks.len()];
@@ -944,7 +958,7 @@ fn play_inner(
 
         let (index, packet) = if let Some(item) = prefix.pop_front() {
             item
-        } else if let Some(item) = input.read(&ladder)? {
+        } else if let Some(item) = input.read(ladder)? {
             item
         } else {
             break;
@@ -1017,6 +1031,7 @@ fn aligned_prefix(
             .pts()
             .with_context(|| format!("HLS track {index} has no PTS at the in-point"))?;
         if ladder.is_video(index) && packet.is_key() {
+            let first_key = requested.is_none();
             let timestamp = *requested.get_or_insert_with(|| {
                 let timestamp = pts.saturating_add(offset);
                 prefix.retain(|(_, packet): &(usize, Packet)| {
@@ -1028,6 +1043,16 @@ fn aligned_prefix(
 
                 timestamp
             });
+
+            // Establish the absolute target from the first keyframe, including
+            // the transport timestamp offset, before seeking near the cut.
+            if first_key && offset > 4_000_000 {
+                input.seek_probe(timestamp.saturating_sub(1_000_000))?;
+                prefix.clear();
+                bytes = 0;
+                continue;
+            }
+
             ensure!(
                 pts <= timestamp.saturating_add(1),
                 "HLS source in-point is between keyframes"
@@ -1079,29 +1104,35 @@ fn verify_copy_interval(
     let mut window_start = origin;
     let mut grid = program_grid;
 
-    if let Some((program_start, segment)) = program_grid {
-        if length > segment * 3 + 1_000_000 {
-            let first = segment - program_start.rem_euclid(segment);
-            let middle = first + ((length / 2 - first) / segment) * segment;
+    let short_interval = program_grid.map_or(length <= 4_000_000, |(_, segment)| {
+        length <= segment * 3 + 1_000_000
+    });
 
-            for offset in [first, middle] {
-                let target = origin + offset;
+    if short_interval {
+        if seeked {
+            reader.seek_probe(origin.saturating_sub(500_000))?;
+        }
+    } else if let Some((program_start, segment)) = program_grid {
+        let first = segment - program_start.rem_euclid(segment);
+        let middle = first + ((length / 2 - first) / segment) * segment;
 
-                if offset != first || seeked {
-                    reader.seek_probe(target.saturating_sub(500_000).max(origin))?;
-                }
+        for offset in [first, middle] {
+            let target = origin + offset;
 
-                reader.verify_cut(&ladder, target)?;
+            if offset != first || seeked {
+                reader.seek_probe(target.saturating_sub(500_000).max(origin))?;
             }
 
-            let last = first + ((length - first - 1) / segment) * segment;
-            let offset = last - segment;
-
-            window_start = origin + offset;
-            grid = Some((program_start + offset, segment));
-            reader.seek_probe(window_start)?;
+            reader.verify_cut(&ladder, target)?;
         }
-    } else if length > 4_000_000 {
+
+        let last = first + ((length - first - 1) / segment) * segment;
+        let offset = last - segment;
+
+        window_start = origin + offset;
+        grid = Some((program_start + offset, segment));
+        reader.seek_probe(window_start)?;
+    } else {
         reader.seek_probe(end.saturating_sub(2_000_000))?;
     }
 
@@ -1298,7 +1329,6 @@ pub(super) fn prepare_output(copy: &mut StreamCopy, ladder: &Ladder) -> Result<(
         // presentation time continuous even when B-frames change DTS order.
         copy.last_dts.fill(None);
     }
-    copy.ladder = Some(ladder.clone());
 
     Ok(())
 }

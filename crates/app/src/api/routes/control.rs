@@ -152,11 +152,7 @@ pub async fn send_text_message(
     }
     .ok_or_else(|| ServiceError::BadRequest(format!("Channel {id} not found!")))?;
 
-    if manager.config.read().await.processing.stream_copy
-        || manager
-            .running_config()
-            .is_some_and(|running| running.processing.stream_copy)
-    {
+    if manager.stream_copy_active().await {
         return Err(ServiceError::Conflict(
             "stream copy cannot render text overlays".into(),
         ));

@@ -394,26 +394,46 @@ async fn play_stream_copy(
             node.effective_input_options.clone()
         };
 
-        *manager.current_media.lock().await = Some((node, Instant::now()));
+        let display_path = crate::player::utils::media_path_for_log(&source);
+        let report_start = async |started| {
+            *manager.current_media.lock().await = Some((node, started));
 
-        info!(channel = id; "[Stream copy] Play {} for {}", crate::player::utils::media_path_for_log(&source), sec_to_time(duration));
+            info!(channel = id; "[Stream copy] Play {} for {}", display_path, sec_to_time(duration));
+            dispatch_clip_task(&manager, config).await;
+        };
 
-        dispatch_clip_task(&manager, config).await;
+        let playback = if folder {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let playback = tokio::task::spawn_blocking(move || {
+                let result =
+                    copy.play_folder_clip_with_start(&source, &options, duration, move || {
+                        let _ = tx.send(Instant::now());
+                    });
 
-        let (returned, result, source) = tokio::task::spawn_blocking(move || {
-            let result = if folder {
-                copy.play_folder_clip(&source, &options, duration)
-            } else if let Some(deadline) = deadline {
-                copy.pad_until(deadline).map(|()| FolderClipResult::Played)
-            } else {
-                copy.play_clip(&source, &options, seek, duration)
-                    .map(|_| FolderClipResult::Played)
-            };
+                (copy, result, source)
+            });
 
-            (copy, result, source)
-        })
-        .await
-        .map_err(engine_error)?;
+            if let Ok(started) = rx.await {
+                report_start(started).await;
+            }
+
+            playback
+        } else {
+            report_start(Instant::now()).await;
+
+            tokio::task::spawn_blocking(move || {
+                let result = if let Some(deadline) = deadline {
+                    copy.pad_until(deadline).map(|()| FolderClipResult::Played)
+                } else {
+                    copy.play_clip(&source, &options, seek, duration)
+                        .map(|_| FolderClipResult::Played)
+                };
+
+                (copy, result, source)
+            })
+        };
+
+        let (returned, result, source) = playback.await.map_err(engine_error)?;
 
         copy = returned;
 

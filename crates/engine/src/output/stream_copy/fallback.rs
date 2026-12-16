@@ -168,7 +168,6 @@ fn segment_gop(copy: &StreamCopy) -> Result<VideoGop> {
 }
 
 pub(super) fn transcode_fixed(copy: &mut StreamCopy, source: Source<'_>) -> Result<bool> {
-    copy.checking_folder_input = false;
     let mut config = copy.destinations[0].config.clone();
     let largest = copy
         .fixed_variants
@@ -227,6 +226,7 @@ pub(super) fn transcode_fixed(copy: &mut StreamCopy, source: Source<'_>) -> Resu
     let stream_count = tracks.len();
     let ladder = super::ladder::Ladder::configured(copy, tracks);
     super::ladder::prepare_output(copy, &ladder)?;
+    copy.ladder = Some(ladder);
     copy.ladder_transcoded = true;
     play_encoded(
         copy,

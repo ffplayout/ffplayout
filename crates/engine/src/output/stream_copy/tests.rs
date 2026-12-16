@@ -16,6 +16,7 @@ fn folder_copy_rejects_bad_inputs_without_retiring_the_running_output() -> Resul
     let (target, config) = file_target(&path, "mp4");
     let mut copy = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default())?;
     let options = SourceInputOptions::default();
+    let (tx, rx) = std::sync::mpsc::channel();
     let incompatible = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests_assets/storage/media_mix/short_audio.mp4");
 
@@ -24,11 +25,17 @@ fn folder_copy_rejects_bad_inputs_without_retiring_the_running_output() -> Resul
         FolderClipResult::Skipped(_)
     ));
     assert!(matches!(
-        copy.play_folder_clip(&fixture(), &options, 10.0)?,
+        copy.play_folder_clip_with_start(&fixture(), &options, 10.0, move || tx.send(()).unwrap())?,
         FolderClipResult::Played
     ));
+    assert_eq!(rx.try_recv(), Ok(()));
     assert!(matches!(
-        copy.play_folder_clip(incompatible.to_str().unwrap(), &options, 10.0)?,
+        copy.play_folder_clip_with_start(
+            incompatible.to_str().unwrap(),
+            &options,
+            10.0,
+            || panic!("skipped clip reported as playing")
+        )?,
         FolderClipResult::Skipped(_)
     ));
     assert_eq!(copy.timeline, 10_000_000);
@@ -43,6 +50,50 @@ fn folder_copy_rejects_bad_inputs_without_retiring_the_running_output() -> Resul
     let mut broken = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default())?;
 
     assert!(broken.play_folder_clip(&fixture(), &options, 10.0).is_err());
+
+    Ok(())
+}
+
+#[test]
+fn folder_skips_unusable_fallback_profile_before_changing_output() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let target = CopyTarget::Hls {
+        path: directory
+            .path()
+            .join("copy.m3u8")
+            .to_string_lossy()
+            .into_owned(),
+        segment_seconds: 2,
+        list_size: 6,
+    };
+    let config = OutputConfig::new(1280, 720, 25, 48_000);
+    let mut copy = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default())?;
+    let options = SourceInputOptions::default();
+
+    copy.paced = false;
+    copy.enable_transcode_fallback()?;
+    assert!(matches!(
+        copy.play_folder_clip(&fixture(), &options, 2.0)?,
+        FolderClipResult::Played
+    ));
+
+    // Missing frame-rate metadata prevents building the fallback profile.
+    let baseline = copy.baseline.as_mut().unwrap();
+    let rate = baseline[0].frame_rate;
+    baseline[0].frame_rate = Rational(0, 1);
+
+    assert!(matches!(
+        copy.play_folder_clip(&fixture(), &options, 2.0)?,
+        FolderClipResult::Skipped(_)
+    ));
+    assert_eq!(copy.timeline, 2_000_000);
+    copy.baseline.as_mut().unwrap()[0].frame_rate = rate;
+    assert!(matches!(
+        copy.play_folder_clip(&fixture(), &options, 2.0)?,
+        FolderClipResult::Played
+    ));
+    assert_eq!(copy.timeline, 4_000_000);
+    copy.finish()?;
 
     Ok(())
 }
@@ -1901,6 +1952,16 @@ fn long_fixed_ladder_copies_beyond_the_packet_probe_budget() -> Result<()> {
         )?);
         assert!(!copy.ladder_transcoded, "{container}");
         assert_eq!(copy.timeline, 66_000_000);
+
+        // A short cut beyond the initial 4096 packets must stay in copy mode.
+        assert!(copy.play_clip(
+            master.to_str().unwrap(),
+            &SourceInputOptions::default(),
+            62.0,
+            2.0
+        )?);
+        assert!(!copy.ladder_transcoded, "short cut in {container}");
+        assert_eq!(copy.timeline, 68_000_000);
         copy.finish()?;
     }
 
