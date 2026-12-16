@@ -292,7 +292,12 @@ fn reconnect_stream<T>(
     network: &NetworkShutdown,
     mut open: impl FnMut() -> Result<T>,
 ) -> Result<T> {
-    let delays = [Duration::from_millis(100), Duration::from_millis(250)];
+    let delays = [
+        Duration::from_millis(100),
+        Duration::from_millis(250),
+        Duration::from_millis(500),
+        Duration::from_millis(1000),
+    ];
 
     for delay in delays {
         ensure!(!network.interrupted(), "copy output reconnect interrupted");
