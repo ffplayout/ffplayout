@@ -3,7 +3,7 @@ use std::{collections::VecDeque, fs::File, io::Read, path::Path, time::Instant};
 use anyhow::{Context, Result, ensure};
 use ffmpeg_next::{Packet, Rational, format, media, rescale};
 
-use crate::{HlsVariant, SourceInputOptions};
+use crate::{HlsVariant, SourceInputOptions, output::hls_native::CopyAudioRendition};
 
 use super::{
     CopyTarget, CopyWorker, Message, StreamCopy, Track,
@@ -23,25 +23,86 @@ pub(super) struct Ladder {
     shared_audio: bool,
     audio_title: String,
     audio_language: String,
+    copy_audio: Vec<CopyAudioRendition>,
 }
 
 struct Variant {
     name: String,
     bandwidth: u64,
     uri: String,
+    audio_group: Option<String>,
 }
 
 #[derive(Default)]
 struct Master {
     variants: Vec<Variant>,
-    audio: Option<AudioRendition>,
+    audio: Vec<AudioRendition>,
 }
 
 struct AudioRendition {
     group: String,
     title: String,
     language: String,
-    uri: String,
+    uri: Option<String>,
+    default: bool,
+    autoselect: bool,
+}
+
+impl Master {
+    fn rendition_uris(&self) -> impl Iterator<Item = &str> {
+        self.variants
+            .iter()
+            .map(|variant| variant.uri.as_str())
+            .chain(self.audio.iter().filter_map(|audio| audio.uri.as_deref()))
+    }
+
+    fn check_local_destination(&self, source: &Path, output: &Path) -> Result<()> {
+        let parent = |path: &Path| {
+            path.parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .to_owned()
+        };
+        let output_dir = match parent(output).canonicalize() {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        let source_dir = parent(source);
+        let playlists = std::iter::once(source.to_owned()).chain(
+            self.rendition_uris()
+                .filter(|uri| !is_network_url(uri))
+                .map(|uri| source_dir.join(uri)),
+        );
+
+        for playlist in playlists {
+            ensure!(
+                parent(&playlist).canonicalize().ok().as_ref() != Some(&output_dir)
+                    && !playlist
+                        .canonicalize()
+                        .is_ok_and(|path| path.parent() == Some(&output_dir)),
+                "HLS source playlists must use separate directories from the destination"
+            );
+        }
+
+        Ok(())
+    }
+
+    fn check_remote_destination(&self, base: &url::Url, output: &url::Url) -> Result<()> {
+        let output_dir = output.join(".")?;
+
+        for uri in std::iter::once(base.as_str()).chain(self.rendition_uris()) {
+            let source_dir = base.join(uri)?.join(".")?;
+
+            ensure!(
+                source_dir.origin() != output_dir.origin()
+                    || source_dir.path() != output_dir.path(),
+                "HLS source master and renditions must use separate directories from the destination"
+            );
+        }
+
+        Ok(())
+    }
 }
 
 fn attributes(mut text: &str) -> impl Iterator<Item = (&str, &str)> {
@@ -57,33 +118,42 @@ fn attributes(mut text: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-fn master(path: &Path, fixed: bool) -> Result<Master> {
+fn read_local_master(path: &Path) -> Result<String> {
     let mut text = String::new();
     File::open(path)?
         .take(MAX_MANIFEST_BYTES + 1)
         .read_to_string(&mut text)?;
+
+    Ok(text)
+}
+
+fn master(text: &str, fixed: bool) -> Result<Master> {
     ensure!(
         text.len() as u64 <= MAX_MANIFEST_BYTES && text.starts_with("#EXTM3U"),
         "invalid or oversized HLS master source"
     );
 
     let mut master = Master::default();
-    let mut groups = Vec::new();
     let mut lines = text.lines();
     while let Some(line) = lines.next().map(str::trim) {
         if let Some(text) = line.strip_prefix("#EXT-X-MEDIA:") {
             let attrs: std::collections::BTreeMap<_, _> = attributes(text).collect();
-            if fixed && attrs.get("TYPE") == Some(&"SUBTITLES") {
+            if fixed
+                && matches!(
+                    attrs.get("TYPE").copied(),
+                    Some("SUBTITLES" | "CLOSED-CAPTIONS")
+                )
+            {
                 continue;
             }
 
             ensure!(
-                master.audio.is_none()
+                master.audio.len() < MAX_VARIANTS
                     && attrs.get("TYPE") == Some(&"AUDIO")
-                    && attrs.contains_key("URI"),
-                "HLS source variants support at most one shared alternate audio rendition"
+                    && (fixed || attrs.contains_key("URI")),
+                "unsupported HLS media tag or more than eight audio renditions"
             );
-            master.audio = Some(AudioRendition {
+            master.audio.push(AudioRendition {
                 group: attrs
                     .get("GROUP-ID")
                     .context("shared HLS audio has no group ID")?
@@ -93,7 +163,10 @@ fn master(path: &Path, fixed: bool) -> Result<Master> {
                     .context("shared HLS audio has no name")?
                     .to_string(),
                 language: attrs.get("LANGUAGE").unwrap_or(&"").to_string(),
-                uri: attrs["URI"].into(),
+                uri: attrs.get("URI").map(ToString::to_string),
+                default: attrs.get("DEFAULT") == Some(&"YES"),
+                autoselect: attrs.get("AUTOSELECT") == Some(&"YES")
+                    || attrs.get("DEFAULT") == Some(&"YES"),
             });
         }
         let Some(text) = line.strip_prefix("#EXT-X-STREAM-INF:") else {
@@ -139,23 +212,39 @@ fn master(path: &Path, fixed: bool) -> Result<Master> {
             name,
             bandwidth,
             uri: uri.into(),
+            audio_group: attrs.get("AUDIO").map(ToString::to_string),
         });
-        groups.push(attrs.get("AUDIO").copied());
     }
 
-    let group = master.audio.as_ref().map(|audio| audio.group.as_str());
-    ensure!(
-        groups.into_iter().all(|value| value == group),
-        "HLS variants must use the same declared audio group"
-    );
+    for variant in &master.variants {
+        if let Some(group) = &variant.audio_group {
+            ensure!(
+                master.audio.iter().any(|audio| &audio.group == group),
+                "HLS source has an undeclared audio group"
+            );
+        }
+    }
 
     Ok(master)
 }
 
 impl Ladder {
     fn new(input: &format::context::Input, master: &Master, prefix: &str) -> Result<Self> {
+        let audio = master.audio.first();
+        ensure!(
+            master.variants.iter().all(|variant| {
+                variant.audio_group.as_deref() == audio.map(|audio| audio.group.as_str())
+            }) && master.audio.iter().all(|rendition| {
+                Some(rendition.group.as_str()) == audio.map(|audio| audio.group.as_str())
+                    && (master.audio.len() == 1 || rendition.uri.is_some())
+            }),
+            "HLS variant copy requires one common audio group or muxed audio"
+        );
+
         let mut tracks: Vec<Track> = Vec::new();
         let mut output = Vec::new();
+        let audio_count = master.audio.len().max(1);
+        let mut first_audio = Vec::new();
 
         // SAFETY: the live demuxer owns all AVPrograms and stream indexes.
         unsafe {
@@ -174,57 +263,90 @@ impl Ladder {
                     .as_ref()
                     .context("missing HLS source program")?;
                 ensure!(
-                    program.nb_stream_indexes == 2,
-                    "each HLS source variant requires one video and one audio stream"
+                    program.nb_stream_indexes as usize == audio_count + 1,
+                    "HLS source programs must contain a video and every declared audio stream"
                 );
-                let indexes = std::slice::from_raw_parts(program.stream_index, 2);
-                let mut streams = indexes.iter().map(|&id| {
-                    input
-                        .stream(id as usize)
-                        .context("invalid HLS program stream")
-                });
-                let first = streams.next().unwrap()?;
-                let second = streams.next().unwrap()?;
-                let (video, audio) = if first.parameters().medium() == media::Type::Video {
-                    (first, second)
-                } else {
-                    (second, first)
-                };
+                let indexes = std::slice::from_raw_parts(program.stream_index, audio_count + 1);
+                let mut video = None;
+                let mut audio = Vec::with_capacity(audio_count);
 
+                for &id in indexes {
+                    let stream = input
+                        .stream(id as usize)
+                        .context("invalid HLS program stream")?;
+                    let parameters = stream.parameters();
+                    match parameters.medium() {
+                        media::Type::Video
+                            if video.is_none()
+                                && matches!(
+                                    parameters.id(),
+                                    ffmpeg_next::codec::Id::H264
+                                        | ffmpeg_next::codec::Id::HEVC
+                                        | ffmpeg_next::codec::Id::AV1
+                                ) =>
+                        {
+                            video = Some(stream);
+                        }
+                        media::Type::Audio
+                            if matches!(
+                                parameters.id(),
+                                ffmpeg_next::codec::Id::AAC | ffmpeg_next::codec::Id::OPUS
+                            ) =>
+                        {
+                            audio.push(stream);
+                        }
+                        _ => anyhow::bail!("unsupported HLS source variant tracks"),
+                    }
+                }
+
+                let video = video.context("HLS source variant has no video")?;
                 ensure!(
-                    video.parameters().medium() == media::Type::Video
-                        && audio.parameters().medium() == media::Type::Audio
-                        && !tracks
+                    audio.len() == audio_count
+                        && tracks
                             .iter()
                             .step_by(2)
-                            .any(|track| track.index == video.index()),
+                            .all(|track| track.index != video.index()),
                     "invalid or duplicate HLS source video/audio pair"
                 );
-
-                ensure!(
-                    matches!(
-                        video.parameters().id(),
-                        ffmpeg_next::codec::Id::H264
-                            | ffmpeg_next::codec::Id::HEVC
-                            | ffmpeg_next::codec::Id::AV1
-                    ) && matches!(
-                        audio.parameters().id(),
-                        ffmpeg_next::codec::Id::AAC | ffmpeg_next::codec::Id::OPUS
-                    ),
-                    "unsupported HLS source variant codecs"
-                );
+                if audio_count > 1 {
+                    for (index, rendition) in master.audio.iter().enumerate() {
+                        if let Some(position) = audio.iter().position(|stream| {
+                            stream.metadata().get("comment") == Some(&rendition.title)
+                        }) {
+                            audio.swap(index, position);
+                        }
+                    }
+                    if first_audio.is_empty() {
+                        first_audio = audio
+                            .iter()
+                            .map(|stream| {
+                                Track::new(input.stream(stream.index()).expect("validated stream"))
+                            })
+                            .collect();
+                    } else {
+                        ensure!(
+                            audio
+                                .iter()
+                                .map(ffmpeg_next::Stream::index)
+                                .eq(first_audio.iter().map(|track| track.index)),
+                            "HLS source variants do not share the same audio streams"
+                        );
+                    }
+                }
                 output.push(HlsVariant {
                     name: format!("{prefix}_{}", variant.name),
                     width: 0,
                     height: 0,
                     video_bitrate: variant.bandwidth,
                     audio_bitrate: 0,
+                    format: Default::default(),
                 });
-                tracks.extend([Track::new(video), Track::new(audio)]);
+                tracks.extend([Track::new(video), Track::new(audio.remove(0))]);
             }
         }
 
-        let shared_audio = master.audio.is_some()
+        let external_audio = audio.is_some_and(|audio| audio.uri.is_some());
+        let shared_audio = external_audio
             && tracks
                 .as_chunks::<2>()
                 .0
@@ -245,14 +367,43 @@ impl Ladder {
         );
 
         ensure!(
-            master.audio.is_none() || shared_audio,
+            !external_audio || shared_audio,
             "declared HLS audio group did not resolve to one shared stream"
         );
 
-        let (audio_title, audio_language) = master.audio.as_ref().map_or_else(
+        let (audio_title, audio_language) = audio.map_or_else(
             || (String::new(), String::new()),
             |audio| (audio.title.clone(), audio.language.clone()),
         );
+
+        let mut copy_audio = Vec::new();
+        if audio_count > 1 {
+            let mut titles = std::collections::BTreeSet::new();
+            for (index, audio) in master.audio.iter().enumerate() {
+                ensure!(
+                    !audio.title.contains(['"', '\r', '\n'])
+                        && !audio.language.contains(['"', '\r', '\n'])
+                        && titles.insert(audio.title.as_str()),
+                    "invalid or duplicate HLS audio label"
+                );
+                copy_audio.push(CopyAudioRendition {
+                    name: if index == 0 {
+                        ff_hls::SHARED_AUDIO_NAME.into()
+                    } else {
+                        crate::HlsCopyAudioTrack::playlist_name(index - 1)
+                    },
+                    title: audio.title.clone(),
+                    language: audio.language.clone(),
+                    default: audio.default,
+                    autoselect: audio.autoselect,
+                });
+            }
+            ensure!(
+                copy_audio.iter().filter(|audio| audio.default).count() <= 1,
+                "more than one default HLS audio rendition"
+            );
+            tracks.extend(first_audio.into_iter().skip(1));
+        }
 
         Ok(Self {
             variants: output,
@@ -260,17 +411,39 @@ impl Ladder {
             shared_audio,
             audio_title,
             audio_language,
+            copy_audio,
         })
     }
 
     pub(super) fn configured(copy: &StreamCopy, tracks: Vec<Track>) -> Self {
         let config = &copy.destinations[0].config;
+        let mut copy_audio = Vec::new();
+        if !copy.fixed_audio.is_empty() {
+            copy_audio.push(CopyAudioRendition {
+                name: ff_hls::SHARED_AUDIO_NAME.into(),
+                title: "Program audio".into(),
+                language: String::new(),
+                default: true,
+                autoselect: true,
+            });
+            copy_audio.extend(copy.fixed_audio.iter().enumerate().map(|(index, audio)| {
+                CopyAudioRendition {
+                    name: crate::HlsCopyAudioTrack::playlist_name(index),
+                    title: audio.title.clone(),
+                    language: audio.language.clone(),
+                    default: false,
+                    autoselect: false,
+                }
+            }));
+        }
+
         Self {
             variants: copy.fixed_variants.clone(),
             tracks,
             shared_audio: configured_shared_audio(config),
             audio_title: config.audio_track_settings[0].title.clone(),
             audio_language: config.audio_track_settings[0].language.clone(),
+            copy_audio,
         }
     }
 
@@ -280,7 +453,30 @@ impl Ladder {
             .map(|encoder| encoder.id());
         let audio_id = ffmpeg_next::codec::encoder::find_by_name(&config.audio_codec)
             .map(|encoder| encoder.id());
-        self.shared_audio == configured_shared_audio(config)
+        let extras_match = if copy.fixed_audio.is_empty() {
+            self.copy_audio.is_empty()
+        } else {
+            self.copy_audio.len() == copy.fixed_audio.len() + 1
+                && copy
+                    .fixed_audio
+                    .iter()
+                    .enumerate()
+                    .all(|(index, track)| track.source_track as usize == index + 2)
+                && self
+                    .tracks
+                    .iter()
+                    .skip(self.variants.len() * 2)
+                    .all(|track| {
+                        // SAFETY: the source track owns its parameters.
+                        let parameters = unsafe { &*track.parameters.as_ptr() };
+                        audio_id == Some(track.parameters.id())
+                            && parameters.sample_rate == config.sample_rate as i32
+                            && ffmpeg_next::ChannelLayout::from(parameters.ch_layout)
+                                == ffmpeg_next::ChannelLayout::STEREO
+                    })
+        };
+        extras_match
+            && self.shared_audio == configured_shared_audio(config)
             && self.variants.len() == copy.fixed_variants.len()
             && self
                 .variants
@@ -295,21 +491,41 @@ impl Ladder {
                         .then(|| copy.fixed_variants[0].audio_bitrate);
                     let bandwidth = configured_bandwidth(target, shared_bitrate);
                     let layout = ffmpeg_next::ChannelLayout::from(parameters.ch_layout);
-                    let stereo = layout == ffmpeg_next::ChannelLayout::STEREO
-                        || (layout.is_empty() && layout.channels() == 2);
+                    let expected_layout = target
+                        .format
+                        .audio_layout
+                        .unwrap_or(crate::ProgramAudioLayout::Stereo)
+                        .ffmpeg();
+                    let compatible_layout = layout == expected_layout
+                        || (layout.is_empty() && layout.channels() == expected_layout.channels());
                     source.width == target.width
                         && source.height == target.height
                         && source.video_bitrate <= bandwidth
                         && video_id == Some(video.parameters.id())
-                        && video.frame_rate == config.frame_rate()
+                        && video.frame_rate
+                            == target
+                                .format
+                                .frame_rate
+                                .unwrap_or_else(|| config.frame_rate())
                         && audio_id == Some(audio.parameters.id())
-                        && parameters.sample_rate == config.sample_rate as i32
-                        && stereo
+                        && parameters.sample_rate
+                            == target.format.sample_rate.unwrap_or(config.sample_rate) as i32
+                        && compatible_layout
                 })
+    }
+
+    fn is_video(&self, index: usize) -> bool {
+        index < self.variants.len() * 2 && index.is_multiple_of(2)
+    }
+
+    fn active(&self, index: usize) -> bool {
+        !self.shared_audio || index <= 1 || index >= self.variants.len() * 2 || self.is_video(index)
     }
 
     fn accepts(&self, next: &Self) -> bool {
         self.shared_audio == next.shared_audio
+            && self.copy_audio == next.copy_audio
+            && self.tracks.len() == next.tracks.len()
             && self.audio_title == next.audio_title
             && self.audio_language == next.audio_language
             && self
@@ -354,7 +570,7 @@ impl LadderInput {
             reader.indices[track.index] = index;
             // SAFETY: the track owns these parameters.
             let parameters = unsafe { &*track.parameters.as_ptr() };
-            pending[index] = if index.is_multiple_of(2) {
+            pending[index] = if ladder.is_video(index) {
                 parameters.width <= 0
                     || parameters.height <= 0
                     || parameters.extradata_size == 0
@@ -377,8 +593,9 @@ impl LadderInput {
             );
 
             if pending[index] {
+                let is_video = ladder.is_video(index);
                 let track = &mut ladder.tracks[index];
-                let ready = if index.is_multiple_of(2) {
+                let ready = if is_video {
                     if need_frame_rate
                         && track.frame_rate.numerator() <= 0
                         && let Ok(duration) = i32::try_from(packet.duration())
@@ -412,7 +629,8 @@ impl LadderInput {
 
         if ladder.shared_audio {
             let audio = ladder.tracks[1].clone();
-            for track in ladder.tracks.iter_mut().skip(3).step_by(2) {
+            let pairs = ladder.variants.len() * 2;
+            for track in ladder.tracks[..pairs].iter_mut().skip(3).step_by(2) {
                 *track = audio.clone();
             }
         }
@@ -501,25 +719,64 @@ fn play_inner(
         path,
         options,
         external_audio: None,
+        audio_track: None,
+        additional_audio: None,
         seek,
         duration,
     };
-    if fixed && is_network_url(path) {
+    let remote = is_network_url(path);
+    let remote_url = remote
+        .then(|| url::Url::parse(path))
+        .transpose()
+        .ok()
+        .flatten();
+    let remote_master = remote_url.as_ref().is_some_and(|url| {
+        matches!(url.scheme(), "http" | "https") && has_playlist_extension(Path::new(url.path()))
+    });
+    if fixed && remote && !remote_master {
         return super::fallback::transcode_fixed(copy, source);
     }
     ensure!(
-        !is_network_url(path) && !path.is_empty(),
-        "HLS source variants require a local master playlist"
+        !remote || remote_master,
+        "HLS source variants require a local or HTTP(S) playlist"
     );
+
     let path_on_disk = Path::new(path);
-    let source_variants = if path_on_disk
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("m3u8"))
-    {
-        master(path_on_disk, fixed)?
+    let (source_variants, remote_base) = if remote_master {
+        let control = copy.control.for_copy_input(copy.slot_deadline);
+        let (text, effective_url) =
+            options.read_http_playlist(path, MAX_MANIFEST_BYTES as usize, move || {
+                control.playback_input_interrupted()
+            })?;
+
+        (master(&text, fixed)?, Some(effective_url))
+    } else if has_playlist_extension(path_on_disk) {
+        (master(&read_local_master(path_on_disk)?, fixed)?, None)
     } else {
-        Master::default()
+        (Master::default(), None)
     };
+    if let Some(base) = &remote_base
+        && let CopyTarget::Hls {
+            path: output_path, ..
+        } = &copy.destinations[0].target
+        && is_network_url(output_path)
+    {
+        source_variants.check_remote_destination(base, &url::Url::parse(output_path)?)?;
+    }
+
+    let destination = &copy.destinations[0];
+    let CopyTarget::Hls {
+        path: output_path,
+        segment_seconds,
+        ..
+    } = &destination.target
+    else {
+        anyhow::bail!("HLS source variants require native HLS");
+    };
+    if !remote && has_playlist_extension(path_on_disk) && !is_network_url(output_path) {
+        source_variants.check_local_destination(path_on_disk, Path::new(output_path))?;
+    }
+
     if source_variants.variants.is_empty() {
         if fixed {
             return super::fallback::transcode_fixed(copy, source);
@@ -539,42 +796,31 @@ fn play_inner(
         copy.tracks.is_none(),
         "HLS source changed from a single rendition to a master"
     );
-    let destination = &copy.destinations[0];
-    let CopyTarget::Hls {
-        path: output_path,
-        segment_seconds,
-        ..
-    } = &destination.target
-    else {
-        anyhow::bail!("HLS source variants require native HLS");
-    };
     let segment_us = i64::from(*segment_seconds) * 1_000_000;
     let output_path = Path::new(output_path);
     let output_stem = output_path
         .file_stem()
         .and_then(|name| name.to_str())
         .context("HLS output has no name")?;
-    if !is_network_url(output_path.to_str().context("invalid HLS output path")?) {
-        let output_dir = output_path.parent().unwrap_or_else(|| Path::new("."));
-        let source_dir = path_on_disk.parent().unwrap_or_else(|| Path::new("."));
-        ensure!(
-            !(output_dir
-                .canonicalize()
-                .ok()
-                .zip(source_dir.canonicalize().ok())
-                .is_some_and(|(a, b)| a == b)),
-            "HLS source and destination must use separate directories"
-        );
-    }
 
-    if fixed && copy.slot_deadline.is_some() {
-        return transcode_master(copy, &source_variants, path_on_disk, source);
+    // The fixed ladder's encoders produce one audio track per rendition or
+    // one shared track. Select from the first variant when transcoding.
+    if fixed
+        && (copy.audio_track != 0
+            || copy.slot_deadline.is_some()
+            || (source_variants.audio.len() > 1 && copy.fixed_audio.is_empty()))
+    {
+        return transcode_master(copy, &source_variants, remote_base.as_ref(), source);
     }
 
     let control = copy.control.for_copy_input(copy.slot_deadline);
     let prepared = options
         .open_packets(path, move || control.playback_input_interrupted())
         .and_then(|input| {
+            ensure!(
+                !remote || input.duration() > 0,
+                "remote HLS variant copy requires a finite source playlist"
+            );
             let mut ladder = Ladder::new(&input, &source_variants, output_stem)?;
             let reader = LadderInput::prepare(input, &mut ladder, fixed)?;
 
@@ -604,7 +850,7 @@ fn play_inner(
                 return Err(error);
             }
 
-            return transcode_master(copy, &source_variants, path_on_disk, source);
+            return transcode_master(copy, &source_variants, remote_base.as_ref(), source);
         }
     };
     let aligned = aligned_prefix(&mut input, &ladder, &copy.control, seek);
@@ -612,7 +858,7 @@ fn play_inner(
         Ok(aligned) => aligned,
         Err(_) if fixed && !copy.control.copy_io_interrupted() => {
             drop(input);
-            return transcode_master(copy, &source_variants, path_on_disk, source);
+            return transcode_master(copy, &source_variants, remote_base.as_ref(), source);
         }
         Err(error) => return Err(error),
     };
@@ -634,7 +880,7 @@ fn play_inner(
     if let Err(error) = checked {
         if fixed && !copy.control.copy_io_interrupted() {
             drop(input);
-            return transcode_master(copy, &source_variants, path_on_disk, source);
+            return transcode_master(copy, &source_variants, remote_base.as_ref(), source);
         }
 
         return Err(error);
@@ -660,7 +906,7 @@ fn play_inner(
             break;
         };
         let pts = packet.pts().context("HLS source packet has no PTS")?;
-        if index.is_multiple_of(2) && !video_started[index / 2] {
+        if ladder.is_video(index) && !video_started[index / 2] {
             if pts != origin || !packet.is_key() {
                 continue;
             }
@@ -671,9 +917,11 @@ fn play_inner(
         }
 
         if done[index] {
-            if done.iter().enumerate().all(|(index, done)| {
-                *done || (ladder.shared_audio && index > 1 && !index.is_multiple_of(2))
-            }) {
+            if done
+                .iter()
+                .enumerate()
+                .all(|(index, done)| *done || !ladder.active(index))
+            {
                 break;
             }
             continue;
@@ -692,10 +940,9 @@ fn play_inner(
 
     let end = origin + program_offset + length;
     ensure!(
-        ends.iter().enumerate().all(|(index, actual)| {
-            actual.abs_diff(end) <= 100_000
-                || (ladder.shared_audio && index > 1 && !index.is_multiple_of(2))
-        }),
+        ends.iter()
+            .enumerate()
+            .all(|(index, actual)| { actual.abs_diff(end) <= 100_000 || !ladder.active(index) }),
         "HLS source variants do not cover the same scheduled A/V interval"
     );
     copy.timeline = end;
@@ -725,7 +972,7 @@ fn aligned_prefix(
         let pts = packet
             .pts()
             .with_context(|| format!("HLS track {index} has no PTS at the in-point"))?;
-        if index.is_multiple_of(2) && packet.is_key() {
+        if ladder.is_video(index) && packet.is_key() {
             let timestamp = *requested.get_or_insert_with(|| {
                 let timestamp = pts.saturating_add(offset);
                 prefix.retain(|(_, packet): &(usize, Packet)| {
@@ -796,13 +1043,13 @@ fn verify_copy_interval(
     let mut audio_pts = vec![
         Vec::new();
         if ladder.shared_audio {
-            1
+            ladder.copy_audio.len().max(1)
         } else {
             ladder.variants.len()
         }
     ];
     let mut done = (0..spans.len())
-        .map(|index| ladder.shared_audio && index > 1 && !index.is_multiple_of(2))
+        .map(|index| !ladder.active(index))
         .collect::<Vec<_>>();
     let mut bytes = 0usize;
 
@@ -829,12 +1076,17 @@ fn verify_copy_interval(
             } else if pts >= origin {
                 ensure!(packet.duration() > 0, "HLS source packet has no duration");
                 if program_grid.is_some() {
-                    if index.is_multiple_of(2) {
+                    if ladder.is_video(index) {
                         if packet.is_key() {
                             keys[index / 2].insert(pts);
                         }
                     } else {
-                        audio_pts[index / 2].push(pts);
+                        let audio_index = if ladder.shared_audio && index > 1 {
+                            index - ladder.variants.len() * 2 + 1
+                        } else {
+                            index / 2
+                        };
+                        audio_pts[audio_index].push(pts);
                     }
                 }
                 if packet_end >= tail {
@@ -848,12 +1100,12 @@ fn verify_copy_interval(
     }
 
     for (index, spans) in spans.iter_mut().enumerate() {
-        if ladder.shared_audio && index > 1 && !index.is_multiple_of(2) {
+        if !ladder.active(index) {
             continue;
         }
 
         spans.sort_unstable();
-        let tolerance = if index.is_multiple_of(2) { 2 } else { 100_000 };
+        let tolerance = if ladder.is_video(index) { 2 } else { 100_000 };
         let mut covered = tail;
         for &(start, stop) in spans.iter() {
             if start > covered.saturating_add(tolerance) {
@@ -944,6 +1196,7 @@ pub(super) fn prepare_output(copy: &mut StreamCopy, ladder: &Ladder) -> Result<(
             destination,
             None,
             copy.control.clone(),
+            0,
             move |target, network| {
                 let mut config = target.config.clone();
                 config.muxer_options.insert(
@@ -958,6 +1211,7 @@ pub(super) fn prepare_output(copy: &mut StreamCopy, ladder: &Ladder) -> Result<(
                     &config,
                     network,
                     source_bandwidths,
+                    topology.copy_audio,
                 )
             },
         )?;
@@ -977,38 +1231,137 @@ pub(super) fn prepare_output(copy: &mut StreamCopy, ladder: &Ladder) -> Result<(
     Ok(())
 }
 
+fn has_playlist_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("m3u8"))
+}
+
 fn transcode_master(
     copy: &mut StreamCopy,
     master: &Master,
-    path: &Path,
+    remote_base: Option<&url::Url>,
     source: super::fallback::Source<'_>,
 ) -> Result<bool> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let resolve = |uri: &str| -> Result<_> {
+    let parent = Path::new(source.path)
+        .parent()
+        .unwrap_or_else(|| Path::new("."));
+    let resolve = |uri: &str| -> Result<String> {
+        if let Some(base) = remote_base {
+            let url = base.join(uri)?;
+            ensure!(
+                matches!(url.scheme(), "http" | "https"),
+                "invalid remote HLS rendition protocol"
+            );
+
+            return Ok(url.into());
+        }
+
         ensure!(
             !uri.contains("://"),
-            "ladder fallback requires local rendition playlists"
+            "local ladder fallback requires local rendition playlists"
         );
-        Ok(parent.join(uri))
+        parent
+            .join(uri)
+            .into_os_string()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("invalid HLS rendition path"))
     };
-    let video = resolve(&master.variants[0].uri)?;
-    let audio = master
+    let variant = &master.variants[0];
+    let video = resolve(&variant.uri)?;
+    let alternate: Vec<_> = master
         .audio
-        .as_ref()
-        .map(|track| resolve(&track.uri))
-        .transpose()?;
-    let audio = audio
-        .as_deref()
-        .map(|path| path.to_str().context("invalid audio rendition path"))
-        .transpose()?;
+        .iter()
+        .filter(|track| Some(track.group.as_str()) == variant.audio_group.as_deref())
+        .collect();
+    // A URI-less rendition has no stream identifier. Manifest order alone
+    // cannot tell which embedded stream carries each language.
+    ensure!(
+        alternate.iter().filter(|audio| audio.uri.is_none()).count() <= 1,
+        "ambiguous HLS audio group: multiple embedded renditions without a URI"
+    );
 
-    let video = video.to_str().context("invalid video rendition path")?;
+    let locate_audio = |ordinal: usize| -> Result<Option<(String, usize)>> {
+        if alternate.len() > 1 {
+            alternate
+                .get(ordinal)
+                .map(|audio| -> Result<_> {
+                    Ok((
+                        audio
+                            .uri
+                            .as_deref()
+                            .map(resolve)
+                            .transpose()?
+                            .unwrap_or_else(|| video.clone()),
+                        0,
+                    ))
+                })
+                .transpose()
+        } else {
+            let path = alternate
+                .first()
+                .and_then(|track| track.uri.as_deref())
+                .map(resolve)
+                .transpose()?;
+
+            Ok(Some((path.unwrap_or_else(|| video.clone()), ordinal)))
+        }
+    };
+    let primary = locate_audio(copy.audio_track)?;
+    if primary.is_none() && copy.fixed_audio.is_empty() {
+        anyhow::bail!("selected HLS alternate audio rendition is unavailable");
+    }
+    let additional = copy
+        .fixed_audio
+        .iter()
+        .map(|track| locate_audio((track.source_track - 1) as usize))
+        .collect::<Result<Vec<_>>>()?;
+    let additional = additional
+        .iter()
+        .map(|source| source.as_ref().map(|(path, index)| (path.as_str(), *index)))
+        .collect::<Vec<_>>();
+
     super::fallback::transcode_fixed(
         copy,
         super::fallback::Source {
-            path: video,
-            external_audio: audio,
+            path: &video,
+            external_audio: primary
+                .as_ref()
+                .map(|(path, _)| path.as_str())
+                .filter(|path| *path != video),
+            audio_track: Some(primary.as_ref().map_or(usize::MAX, |(_, ordinal)| *ordinal)),
+            additional_audio: Some(&additional),
             ..source
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use url::Url;
+
+    use super::*;
+
+    #[test]
+    fn remote_destination_checks_audio_uris_regardless_of_credentials() {
+        let source = master(
+            concat!(
+                "#EXTM3U\n",
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"main\",NAME=\"Main\",URI=\"../publish/audio.m3u8\"\n",
+                "#EXT-X-STREAM-INF:BANDWIDTH=400000,AUDIO=\"main\"\n",
+                "video.m3u8\n"
+            ),
+            true,
+        )
+        .unwrap();
+        let base = Url::parse("https://cdn.example/archive/master.m3u8?token=read").unwrap();
+        let overlapping = Url::parse("https://writer@cdn.example/publish/primary.m3u8").unwrap();
+        let separate = Url::parse("https://cdn.example/output/primary.m3u8").unwrap();
+
+        assert!(
+            source
+                .check_remote_destination(&base, &overlapping)
+                .is_err()
+        );
+        assert!(source.check_remote_destination(&base, &separate).is_ok());
+    }
 }

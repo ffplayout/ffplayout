@@ -128,6 +128,7 @@ impl Fixture {
                         height,
                         video_bitrate: 400_000,
                         audio_bitrate,
+                        format: Default::default(),
                     })
                     .collect(),
                 subtitle: Some(HlsSubtitle {
@@ -999,6 +1000,7 @@ fn check_native_fmp4_program_clock(
                         height,
                         video_bitrate: 400_000,
                         audio_bitrate: 96_000,
+                        format: Default::default(),
                     })
                     .collect(),
                 subtitle: Some(HlsSubtitle {
@@ -1215,6 +1217,7 @@ fn native_fmp4_replaces_incompatible_initialization_after_the_first_segment() {
                     height,
                     video_bitrate: 400_000,
                     audio_bitrate: 96_000,
+                    format: Default::default(),
                 }],
                 subtitle: None,
                 segment_seconds: 1,
@@ -2103,6 +2106,7 @@ fn native_hls_real_encoders_join_six_second_grid_at_arbitrary_pts_and_frame_rate
                     height,
                     video_bitrate: 200_000,
                     audio_bitrate: 96_000,
+                    format: Default::default(),
                 })
                 .collect();
             let mut output = EncodedOutput::open(

@@ -597,6 +597,7 @@ mod tests {
                 &crate::PlaybackControl::default(),
                 None,
                 None,
+                None,
             )
             .unwrap();
             let mut decoded = 0;

@@ -1088,6 +1088,7 @@ fn check_native_hls_during_live_dropout(lose_video: bool, automatic: bool) {
                     height: 90,
                     video_bitrate: 350_000,
                     audio_bitrate: 128_000,
+                    format: Default::default(),
                 }],
                 subtitle: None,
                 segment_seconds: 1,

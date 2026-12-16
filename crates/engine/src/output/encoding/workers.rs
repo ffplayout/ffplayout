@@ -56,10 +56,10 @@ impl EncodingWorkers {
             .map_or(0, |stream| stream.encoder.frame_size() as usize);
         let video_time_base = video_streams
             .first()
-            .map_or(Rational(1, 25), |stream| stream.encoder.time_base());
+            .map_or(Rational(1, 25), VideoOutputStream::input_time_base);
         let audio_time_base = audio_streams
             .first()
-            .map_or(Rational(1, 48_000), |stream| stream.encoder.time_base());
+            .map_or(Rational(1, 48_000), AudioOutputStream::input_time_base);
         let control = Arc::new(PipelineControl::default());
         let activity = control.activity();
         let video = PipelineQueue::new(

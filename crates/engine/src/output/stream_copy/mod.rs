@@ -31,7 +31,7 @@ use self::{
 
 use super::{
     hls::{HlsSession, master_playlist_path, resolved_variant_playlist_path},
-    hls_native::{NativeHls, Resources, segment_container},
+    hls_native::{CopyAudioRendition, NativeHls, Resources, segment_container},
     mux::NetworkShutdown,
     parallel::CopyTracks,
 };
@@ -128,6 +128,7 @@ pub struct StreamCopy {
     baseline: Option<[Track; 2]>,
     ladder_mode: bool,
     fixed_variants: Vec<crate::HlsVariant>,
+    fixed_audio: Vec<crate::HlsCopyAudioTrack>,
     ladder_transcoded: bool,
     ladder: Option<ladder::Ladder>,
     timeline: i64,
@@ -176,6 +177,7 @@ impl StreamCopy {
             baseline: None,
             ladder_mode: false,
             fixed_variants: Vec::new(),
+            fixed_audio: Vec::new(),
             ladder_transcoded: false,
             ladder: None,
             timeline: 0,
@@ -195,9 +197,11 @@ impl StreamCopy {
         ensure!(
             !self.opened
                 && (1..=64).contains(&ordinal)
-                && (ordinal == 1 || (!self.fallback_enabled && !self.ladder_mode)),
+                && (ordinal == 1 || !self.ladder_mode || self.fallback_enabled),
             "invalid copy audio track selection"
         );
+        crate::HlsCopyAudioTrack::validate_group(&self.fixed_audio, ordinal)
+            .map_err(anyhow::Error::msg)?;
 
         self.audio_track = (ordinal - 1) as usize;
 
@@ -274,11 +278,30 @@ impl StreamCopy {
     pub fn enable_transcode_fallback(&mut self) -> Result<()> {
         ensure!(
             !self.opened
-                && self.audio_track == 0
                 && self.destinations.len() == 1
-                && matches!(self.destinations[0].target, CopyTarget::Hls { .. }),
-            "copy transcode fallback requires a single native HLS output and source audio track 1"
+                && (matches!(self.destinations[0].target, CopyTarget::Hls { .. })
+                    || self.destinations[0].supports_stream_fallback()),
+            "copy transcode fallback requires one native HLS, RTMP, SRT or UDP output"
         );
+        let destination = &mut self.destinations[0];
+        if matches!(&destination.target, CopyTarget::Stream { muxer, .. } if muxer == "mpegts") {
+            destination
+                .config
+                .muxer_options
+                .entry("mpegts_flags".into())
+                .or_default()
+                .push_str("+initial_discontinuity");
+            destination
+                .config
+                .muxer_options
+                .insert("mpegts_copyts".into(), "1".into());
+        }
+        if destination.supports_stream_fallback() {
+            destination
+                .config
+                .muxer_options
+                .insert("avoid_negative_ts".into(), "disabled".into());
+        }
         self.fallback_enabled = true;
 
         Ok(())
@@ -287,10 +310,10 @@ impl StreamCopy {
     pub fn enable_hls_source_variants(&mut self) -> Result<()> {
         ensure!(
             !self.opened
-                && self.audio_track == 0
+                && (self.audio_track == 0 || self.fallback_enabled)
                 && self.destinations.len() == 1
                 && matches!(self.destinations[0].target, CopyTarget::Hls { .. }),
-            "HLS source variants require a single native HLS output and source audio track 1"
+            "HLS source variants require a single native HLS output and source audio track 1 or transcode fallback"
         );
         self.destinations[0]
             .config
@@ -307,7 +330,41 @@ impl StreamCopy {
             !self.opened && self.ladder_mode && self.fallback_enabled && !variants.is_empty(),
             "a configured HLS copy ladder requires source variants and transcode fallback"
         );
+        let destination = &self.destinations[0];
+        let CopyTarget::Hls {
+            segment_seconds, ..
+        } = destination.target
+        else {
+            anyhow::bail!("a configured HLS copy ladder requires native HLS");
+        };
+        for variant in &variants {
+            variant
+                .format
+                .validate(
+                    destination.config.frame_rate(),
+                    segment_seconds,
+                    ladder::configured_shared_audio(&destination.config),
+                )
+                .map_err(anyhow::Error::msg)?;
+        }
         self.fixed_variants = variants;
+
+        Ok(())
+    }
+
+    pub fn configure_hls_copy_audio(
+        &mut self,
+        tracks: Vec<crate::HlsCopyAudioTrack>,
+    ) -> Result<()> {
+        ensure!(
+            !self.opened
+                && !self.fixed_variants.is_empty()
+                && ladder::configured_shared_audio(&self.destinations[0].config),
+            "additional audio requires a fixed HLS copy ladder with shared audio"
+        );
+        crate::HlsCopyAudioTrack::validate_group(&tracks, (self.audio_track + 1) as u32)
+            .map_err(anyhow::Error::msg)?;
+        self.fixed_audio = tracks;
 
         Ok(())
     }
@@ -347,17 +404,12 @@ impl StreamCopy {
             Err(_) if self.interrupted() => return Ok(false),
             Err(error) => return Err(error).context("opening copy input"),
         };
-        let single_track_pair = self.fallback_enabled
+        let single_video_track = self.fallback_enabled
             && input
                 .streams()
                 .filter(|s| s.parameters().medium() == media::Type::Video)
                 .count()
-                == 1
-            && input
-                .streams()
-                .filter(|s| s.parameters().medium() == media::Type::Audio)
-                .count()
-                <= 1;
+                == 1;
         let video = Track::new(
             input
                 .streams()
@@ -395,8 +447,8 @@ impl StreamCopy {
                     .all(|(track, established)| track.matches(established))
                 {
                     ensure!(
-                        single_track_pair && self.audio_track == 0 && !is_network_url(path),
-                        "copy transcode fallback requires a local clip with a single video/audio pair"
+                        single_video_track && !is_network_url(path),
+                        "copy transcode fallback requires a local clip with a single video track"
                     );
                     drop(input);
 
@@ -918,6 +970,14 @@ impl StreamCopy {
     }
 
     fn configure(&mut self, tracks: &[Track; 2]) -> Result<()> {
+        self.configure_tracks(tracks, false)
+    }
+
+    fn configure_tracks(&mut self, tracks: &[Track; 2], transcoding: bool) -> Result<()> {
+        let reconnect = self.fallback_enabled
+            && self.destinations.len() == 1
+            && self.destinations[0].supports_stream_fallback();
+        let restart_stream = reconnect && transcoding;
         let previous = self.tracks.as_ref();
 
         let selection = CopyTracks {
@@ -940,7 +1000,8 @@ impl StreamCopy {
                 .all(|(track, old)| track.matches(old))
         });
 
-        if matching_parameters
+        if !restart_stream
+            && matching_parameters
             && previous.is_some_and(|previous| {
                 tracks
                     .iter()
@@ -959,7 +1020,7 @@ impl StreamCopy {
                 continue;
             }
 
-            let result = if matching_parameters {
+            let result = if matching_parameters && !restart_stream {
                 destination
                     .worker
                     .as_ref()
@@ -968,21 +1029,37 @@ impl StreamCopy {
                         worker.send(Message::Selection(selection), wait_for_capacity)
                     })
             } else if let Some(previous) = previous {
-                destination
-                    .validate_change(previous, tracks)
-                    .and_then(|()| {
-                        destination
-                            .worker
-                            .as_ref()
-                            .context("copy destination is not open")?
-                            .send(
-                                Message::Configuration(self.timeline, tracks.clone(), selection),
-                                wait_for_capacity,
-                            )
-                    })
+                let validation = if reconnect {
+                    let CopyTarget::Stream { muxer, .. } = &destination.target else {
+                        unreachable!("stream reconnect has a stream target");
+                    };
+                    validate_muxer_codecs(muxer, tracks)
+                } else {
+                    destination.validate_change(previous, tracks)
+                };
+
+                validation.and_then(|()| {
+                    destination
+                        .worker
+                        .as_ref()
+                        .context("copy destination is not open")?
+                        .send(
+                            Message::Configuration(self.timeline, tracks.clone(), selection),
+                            wait_for_capacity,
+                        )
+                })
             } else {
-                CopyWorker::start(destination, tracks.clone(), selection, self.control.clone())
-                    .map(|worker| destination.worker = Some(worker))
+                // Keep one transport clock offset across connections, leaving
+                // room for negative initial DTS from reordered video.
+                let stream_pts_offset = if reconnect { 1_000_000 } else { 0 };
+                CopyWorker::start(
+                    destination,
+                    tracks.clone(),
+                    selection,
+                    self.control.clone(),
+                    stream_pts_offset,
+                )
+                .map(|worker| destination.worker = Some(worker))
             };
 
             if let Err(error) = result {
@@ -999,6 +1076,11 @@ impl StreamCopy {
             return Err(
                 last_error.unwrap_or_else(|| anyhow::anyhow!("all copy destinations failed"))
             );
+        }
+
+        if reconnect && (!matching_parameters || restart_stream) {
+            // Every new muxer starts a decode sequence on the same program clock.
+            self.last_dts.fill(None);
         }
 
         Ok(())
@@ -1044,6 +1126,15 @@ fn copy_segment_type(config: &OutputConfig, tracks: &[Track; 2]) -> Result<bool>
 }
 
 impl Destination {
+    fn supports_stream_fallback(&self) -> bool {
+        let CopyTarget::Stream { path, muxer } = &self.target else {
+            return false;
+        };
+
+        crate::StreamType::from_network_url(path)
+            .is_some_and(|stream_type| stream_type.muxer("") == muxer)
+    }
+
     fn retire(&mut self, error: impl std::fmt::Display) {
         self.retired = true;
         log::warn!(channel = self.config.channel_id.unwrap_or_default(); "Copy output {} stopped: {error}", self.id);
@@ -1088,7 +1179,9 @@ impl Destination {
 
     fn open(&self, tracks: &[Track; 2], network: &Arc<NetworkShutdown>) -> Result<Writer> {
         match &self.target {
-            CopyTarget::Hls { .. } => self.open_hls(tracks, &[], &self.config, network, false),
+            CopyTarget::Hls { .. } => {
+                self.open_hls(tracks, &[], &self.config, network, false, Vec::new())
+            }
             CopyTarget::Stream { path, muxer } => {
                 validate_muxer_codecs(muxer, tracks)?;
 
@@ -1143,6 +1236,7 @@ impl Destination {
         config: &OutputConfig,
         network: &Arc<NetworkShutdown>,
         source_bandwidths: bool,
+        copy_audio: Vec<CopyAudioRendition>,
     ) -> Result<Writer> {
         let CopyTarget::Hls {
             path,
@@ -1181,9 +1275,24 @@ impl Destination {
                 )?);
             }
 
+            let extra_audio = copy_audio
+                .iter()
+                .skip(1)
+                .map(|audio| resolved_variant_playlist_path(path, &audio.name))
+                .collect::<Result<Vec<_>>>()?;
+            playlists.extend(extra_audio.iter().cloned());
             let session = HlsSession::acquire(&playlists, master.as_deref(), false)?;
+            let first_pair = tracks
+                .first_chunk::<2>()
+                .context("missing initial HLS video/audio tracks")?;
+            let fragmented = copy_segment_type(config, first_pair)?;
             let replacement = session
-                .requires_audio_group_replacement(Some(true), shared_audio, false)?
+                .requires_audio_group_replacement_with_tracks(
+                    Some(fragmented),
+                    shared_audio,
+                    false,
+                    &extra_audio,
+                )?
                 .then(|| session.replacement(false))
                 .transpose()?;
 
@@ -1193,14 +1302,14 @@ impl Destination {
 
         add_tracks(&mut template, tracks)?;
 
-        let mut writer = NativeHls::new(
+        let mut writer = NativeHls::new_with_copy_audio(
             &template,
             path,
             config,
             variants,
             None,
             (*segment_seconds, *list_size),
-            resources,
+            (resources, copy_audio),
         )?;
         writer.track_copy_codecs();
         let shared_bitrate = variants

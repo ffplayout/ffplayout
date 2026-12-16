@@ -31,11 +31,20 @@ pub(super) enum Resources {
     Http(Arc<super::mux::NetworkShutdown>),
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct CopyAudioRendition {
+    pub name: String,
+    pub title: String,
+    pub language: String,
+    pub default: bool,
+    pub autoselect: bool,
+}
+
 pub(super) struct NativeHls {
     packager: Packager<Packet, ContainerWriter>,
     time_bases: Vec<Rational>,
     renditions: usize,
-    surround_audio: bool,
+    additional_audio: usize,
     codecs: Vec<Codecs>,
 }
 
@@ -50,8 +59,28 @@ impl NativeHls {
         config: &OutputConfig,
         variants: &[HlsVariant],
         subtitle: Option<&HlsSubtitle>,
-        (segment_seconds, list_size): (u32, u32),
+        timing: (u32, u32),
         resources: Resources,
+    ) -> Result<Self> {
+        Self::new_with_copy_audio(
+            template,
+            path,
+            config,
+            variants,
+            subtitle,
+            timing,
+            (resources, Vec::new()),
+        )
+    }
+
+    pub(super) fn new_with_copy_audio(
+        template: &format::context::Output,
+        path: &str,
+        config: &OutputConfig,
+        variants: &[HlsVariant],
+        subtitle: Option<&HlsSubtitle>,
+        (segment_seconds, list_size): (u32, u32),
+        (resources, copy_audio): (Resources, Vec<CopyAudioRendition>),
     ) -> Result<Self> {
         let (replacement, http) = match resources {
             Resources::Local(replacement) => {
@@ -206,6 +235,30 @@ impl NativeHls {
                 rendition.bandwidth = rendition.bandwidth.saturating_add(difference);
             }
         }
+        let mut additional_audio: Vec<_> = surround.into_iter().collect();
+        for index in 1..copy_audio.len() {
+            let stream = template
+                .stream(count * 2 + index - 1)
+                .context("missing alternate HLS audio stream")?;
+            let parameters = stream.parameters();
+
+            ensure!(
+                segment_container(
+                    tracks[0][0].parameters.id().name(),
+                    parameters.id().name(),
+                    config
+                        .muxer_options
+                        .get("hls_segment_type")
+                        .map(String::as_str)
+                )? == fragmented.unwrap_or_default(),
+                "all HLS audio renditions must use the same segment container"
+            );
+            additional_audio.push(Track {
+                parameters,
+                time_base: stream.time_base(),
+            });
+        }
+        let additional_audio_count = additional_audio.len();
         let audio_settings = config.audio_track_settings.clone();
         let shared_audio = surround_audio
             || config
@@ -252,7 +305,7 @@ impl NativeHls {
             tracks,
             fragmented.unwrap_or_default(),
             config.shared_audio,
-            surround,
+            (additional_audio, copy_audio),
             audio_settings,
             replacement,
             http,
@@ -270,7 +323,7 @@ impl NativeHls {
                 .map(|stream| stream.time_base())
                 .collect(),
             renditions: count,
-            surround_audio,
+            additional_audio: additional_audio_count,
             codecs,
         })
     }
@@ -293,22 +346,32 @@ impl NativeHls {
         video: ffmpeg_next::codec::Parameters,
         audio: ffmpeg_next::codec::Parameters,
     ) -> Result<()> {
-        self.set_copy_ladder_parameters(boundary_us, vec![[video, audio]])
+        self.set_copy_ladder_parameters(boundary_us, vec![video, audio])
     }
 
     pub(super) fn set_copy_ladder_parameters(
         &mut self,
         boundary_us: i64,
-        parameters: Vec<[ffmpeg_next::codec::Parameters; 2]>,
+        mut parameters: Vec<ffmpeg_next::codec::Parameters>,
     ) -> Result<()> {
         ensure!(
-            parameters.len() == self.renditions && !self.surround_audio,
+            parameters.len() == self.renditions * 2 + self.additional_audio,
             "copy configuration must preserve the HLS track topology"
         );
-        let mut metadata = Vec::with_capacity(parameters.len());
-        let mut tracks = Vec::with_capacity(parameters.len());
+        let additional = parameters
+            .split_off(self.renditions * 2)
+            .into_iter()
+            .map(|parameters| Track {
+                parameters,
+                time_base: rescale::TIME_BASE,
+            })
+            .collect();
+        let mut metadata = Vec::with_capacity(self.renditions);
+        let mut tracks = Vec::with_capacity(self.renditions);
 
-        for (index, [video, audio]) in parameters.into_iter().enumerate() {
+        let mut parameters = parameters.into_iter();
+        let pairs = std::iter::from_fn(|| Some([parameters.next()?, parameters.next()?]));
+        for (index, [video, audio]) in pairs.enumerate() {
             // SAFETY: video owns these parameters.
             let (width, height) = unsafe {
                 let video = &*video.as_ptr();
@@ -332,8 +395,9 @@ impl NativeHls {
             ]);
         }
 
-        self.packager
-            .change_configuration(boundary_us, |writer| writer.set_copy_tracks(tracks))?;
+        self.packager.change_configuration(boundary_us, |writer| {
+            writer.set_copy_tracks(tracks, additional);
+        })?;
 
         for (index, (width, height, declaration)) in metadata.into_iter().enumerate() {
             self.packager.set_copy_video_size(index, width, height);
@@ -352,9 +416,10 @@ impl NativeHls {
         let pts = packet.pts().context("native HLS requires packet PTS")?;
         let pts_us = pts.rescale(time_base, rescale::TIME_BASE);
         let duration_us = packet.duration().rescale(time_base, rescale::TIME_BASE);
-        let is_surround = self.surround_audio && stream == self.renditions * 2;
+        let is_additional_audio =
+            (self.renditions * 2..self.renditions * 2 + self.additional_audio).contains(&stream);
 
-        if stream >= self.renditions * 2 && !is_surround {
+        if stream >= self.renditions * 2 && !is_additional_audio {
             return self.packager.write_cue(Cue {
                 start_ms: pts_us / 1000,
                 end_ms: (pts_us + duration_us) / 1000,
@@ -363,7 +428,7 @@ impl NativeHls {
             });
         }
 
-        if !is_surround
+        if !is_additional_audio
             && let Some(codecs) = self
                 .codecs
                 .get_mut(stream / 2)

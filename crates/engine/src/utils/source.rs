@@ -238,6 +238,97 @@ impl SourceInputOptions {
             .open_validated(path, false, interrupt)
     }
 
+    pub(crate) fn read_http_playlist(
+        &self,
+        path: &str,
+        limit: usize,
+        interrupted: impl FnMut() -> bool + Send + 'static,
+    ) -> Result<(String, url::Url)> {
+        let options = Self::default()
+            .resolve(path, self)
+            .map_err(anyhow::Error::msg)?;
+        let base = url::Url::parse(path)?;
+        anyhow::ensure!(
+            matches!(base.scheme(), "http" | "https"),
+            "invalid HLS playlist protocol"
+        );
+        let url = CString::new(path)?;
+        let interrupt = ffmpeg_next::util::interrupt::new(Box::new(interrupted));
+        let mut dictionary = network_input_options(path);
+        dictionary.set("protocol_whitelist", "http,https,tcp,tls");
+        for (name, value) in &options.protocol_options {
+            dictionary.set(name, value);
+        }
+
+        // SAFETY: the AVIO context and options are owned here. The interrupt
+        // guard outlives every read and avio_closep.
+        unsafe {
+            let mut input = std::ptr::null_mut();
+            let mut raw = dictionary.disown();
+            let result = ffi::avio_open2(
+                &mut input,
+                url.as_ptr(),
+                ffi::AVIO_FLAG_READ,
+                &interrupt.interrupt,
+                &mut raw,
+            );
+            drop(Dictionary::own(raw));
+            if result < 0 {
+                return Err(ffmpeg_next::Error::from(result).into());
+            }
+
+            let result = (|| {
+                let mut location = std::ptr::null_mut();
+                let status = ffi::av_opt_get(
+                    input.cast(),
+                    c"location".as_ptr(),
+                    ffi::AV_OPT_SEARCH_CHILDREN,
+                    &mut location,
+                );
+                let effective_url = if status >= 0 && !location.is_null() {
+                    let bytes = std::ffi::CStr::from_ptr(location.cast()).to_bytes();
+                    let parsed = std::str::from_utf8(bytes)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|location| base.join(location).map_err(Into::into));
+                    ffi::av_free(location.cast());
+                    parsed?
+                } else {
+                    base
+                };
+                anyhow::ensure!(
+                    matches!(effective_url.scheme(), "http" | "https"),
+                    "invalid redirected HLS playlist protocol"
+                );
+                let mut text = Vec::new();
+                let mut buffer = [0; 8192];
+
+                loop {
+                    let size = ffi::avio_read(input, buffer.as_mut_ptr(), buffer.len() as i32);
+                    if size < 0 {
+                        let error = ffmpeg_next::Error::from(size);
+                        if error == ffmpeg_next::Error::Eof {
+                            break;
+                        }
+                        return Err(error.into());
+                    }
+                    if size == 0 {
+                        break;
+                    }
+                    anyhow::ensure!(
+                        text.len() + size as usize <= limit,
+                        "oversized HLS master source"
+                    );
+                    text.extend_from_slice(&buffer[..size as usize]);
+                }
+
+                Ok((String::from_utf8(text)?, effective_url))
+            })();
+            ffi::avio_closep(&mut input);
+
+            result
+        }
+    }
+
     fn open_validated(
         &self,
         path: &str,

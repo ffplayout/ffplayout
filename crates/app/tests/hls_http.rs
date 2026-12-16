@@ -251,6 +251,7 @@ async fn native_packager_puts_hls_segments_and_playlists_directly() {
                         height: 90,
                         video_bitrate: 256_000,
                         audio_bitrate: 96_000,
+                        format: Default::default(),
                     });
                 }
             }
@@ -390,6 +391,7 @@ async fn failed_replacement_playlist_keeps_the_previous_master_and_renditions() 
                 height: 90,
                 video_bitrate: 256_000,
                 audio_bitrate: 96_000,
+                format: Default::default(),
             };
             let mut playout =
                 Playout::open_hls(&playlist, cfg, 1.0, &[variant], None, 1, 3).unwrap();
@@ -787,6 +789,7 @@ fn publish_resume_window(path: &str, fragmented: bool) {
             height: 90,
             video_bitrate: 256_000,
             audio_bitrate: 96_000,
+            format: Default::default(),
         }));
     }
 

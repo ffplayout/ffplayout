@@ -14,7 +14,7 @@ use crate::{
     utils::ffmpeg::{monotonic_mux_dts, reference_packet},
 };
 
-use super::{fmp4, memory::MemoryOutput};
+use super::{CopyAudioRendition, fmp4, memory::MemoryOutput};
 
 static LAST_REMOTE_FILE: AtomicU64 = AtomicU64::new(0);
 
@@ -41,9 +41,10 @@ pub(super) struct ContainerWriter {
     fragments: Option<Vec<fmp4::Initialization>>,
     offset_us: Option<i64>,
     shared_audio: bool,
-    surround: Option<Track>,
+    additional_audio: Vec<Track>,
+    copy_audio: Vec<CopyAudioRendition>,
     audio_settings: [AudioTrackSettings; 2],
-    surround_codec: Option<String>,
+    additional_codecs: Vec<Option<String>>,
     replacement: Option<HlsReplacement>,
     http: Option<HttpTarget>,
     remote_generation: Option<u64>,
@@ -54,19 +55,20 @@ impl ContainerWriter {
         tracks: Vec<[Track; 2]>,
         fragmented: bool,
         shared_audio: bool,
-        surround: Option<Track>,
+        (additional_audio, copy_audio): (Vec<Track>, Vec<CopyAudioRendition>),
         audio_settings: [AudioTrackSettings; 2],
         replacement: Option<HlsReplacement>,
         http: Option<HttpTarget>,
     ) -> Self {
         let fragments = fragmented.then(|| {
-            (0..tracks.len() + usize::from(shared_audio) + usize::from(surround.is_some()))
+            (0..tracks.len() + usize::from(shared_audio) + additional_audio.len())
                 .map(|_| fmp4::Initialization::default())
                 .collect()
         });
-        let surround_codec = surround
-            .as_ref()
-            .and_then(|track| super::codecs::aac_codec(&track.parameters));
+        let additional_codecs = additional_audio
+            .iter()
+            .map(|track| super::codecs::aac_codec(&track.parameters))
+            .collect();
 
         let remote_generation = http.as_ref().map(|_| {
             let now = u64::try_from(jiff::Timestamp::now().as_microsecond()).unwrap_or_default();
@@ -79,17 +81,29 @@ impl ContainerWriter {
             fragments,
             offset_us: None,
             shared_audio,
-            surround,
+            additional_audio,
+            copy_audio,
             audio_settings,
-            surround_codec,
+            additional_codecs,
             replacement,
             http,
             remote_generation,
         }
     }
 
-    pub(super) fn set_copy_tracks(&mut self, tracks: Vec<[Track; 2]>) {
+    pub(super) fn set_copy_tracks(
+        &mut self,
+        tracks: Vec<[Track; 2]>,
+        additional_audio: Vec<Track>,
+    ) {
         self.tracks = tracks;
+        if !self.copy_audio.is_empty() {
+            self.additional_codecs = additional_audio
+                .iter()
+                .map(|track| super::codecs::aac_codec(&track.parameters))
+                .collect();
+            self.additional_audio = additional_audio;
+        }
 
         if let Some(fragments) = &mut self.fragments {
             for initialization in fragments {
@@ -184,16 +198,16 @@ impl SegmentWriter<Packet> for ContainerWriter {
             return fragments.get(rendition)?.codecs();
         }
 
-        (rendition == self.tracks.len() + 1)
-            .then_some(self.surround_codec.as_deref())
-            .flatten()
+        self.additional_codecs
+            .get(rendition.checked_sub(self.tracks.len() + 1)?)?
+            .as_deref()
     }
 
     fn audio_channels(&self, track: usize) -> usize {
         let audio = if track == 0 {
             &self.tracks[0][1]
-        } else if let Some(surround) = &self.surround {
-            surround
+        } else if let Some(audio) = self.additional_audio.get(track - 1) {
+            audio
         } else {
             return 0;
         };
@@ -202,9 +216,27 @@ impl SegmentWriter<Packet> for ContainerWriter {
     }
 
     fn audio_labels(&self, track: usize) -> (&str, &str) {
+        if let Some(audio) = self.copy_audio.get(track) {
+            return (&audio.title, &audio.language);
+        }
         let settings = &self.audio_settings[track];
 
         (&settings.title, &settings.language)
+    }
+
+    fn additional_audio_names(&self) -> impl Iterator<Item = &str> {
+        self.copy_audio
+            .iter()
+            .skip(1)
+            .map(|audio| audio.name.as_str())
+    }
+
+    fn audio_selection(&self, track: usize) -> (bool, bool) {
+        self.copy_audio
+            .get(track)
+            .map_or((track == 0, track == 0), |audio| {
+                (audio.default, audio.autoselect)
+            })
     }
 
     fn presentation_offset_us(&self) -> i64 {
@@ -258,15 +290,16 @@ impl SegmentWriter<Packet> for ContainerWriter {
             0
         };
         let audio_only = self.shared_audio && rendition >= self.tracks.len();
-        let surround = audio_only && rendition > self.tracks.len();
-        let tracks = if surround {
-            std::slice::from_ref(
-                self.surround
-                    .as_ref()
-                    .context("missing HLS surround track")?,
-            )
-        } else if audio_only {
-            &self.tracks[0][1..]
+        let audio_index = audio_only.then(|| rendition - self.tracks.len());
+        let tracks = if let Some(index) = audio_index {
+            let track = if index == 0 {
+                &self.tracks[0][1]
+            } else {
+                self.additional_audio
+                    .get(index - 1)
+                    .context("missing additional HLS audio track")?
+            };
+            std::slice::from_ref(track)
         } else if self.shared_audio {
             &self.tracks[rendition][..1]
         } else {
@@ -344,8 +377,13 @@ impl SegmentWriter<Packet> for ContainerWriter {
             let mut last_dts = [None; 2];
 
             for packet in packets.iter().filter(|packet| {
-                if audio_only {
-                    packet.stream == if surround { self.tracks.len() * 2 } else { 1 }
+                if let Some(index) = audio_index {
+                    packet.stream
+                        == if index == 0 {
+                            1
+                        } else {
+                            self.tracks.len() * 2 + index - 1
+                        }
                 } else {
                     packet.stream / 2 == rendition
                         && (!self.shared_audio || packet.stream.is_multiple_of(2))

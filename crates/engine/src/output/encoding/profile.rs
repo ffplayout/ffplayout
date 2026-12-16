@@ -109,15 +109,25 @@ impl EncodingProfile {
         let mut shared = None;
 
         for (index, variant) in variants.iter().enumerate() {
-            let video = open_video_encoder(
+            let mut rendition;
+            let video_program = if let Some(rate) = variant.format.frame_rate {
+                rendition = program.clone();
+                rendition.video_time_base = rate.invert();
+                &rendition
+            } else {
+                program
+            };
+
+            let mut video = open_video_encoder(
                 index * 2,
-                program,
+                video_program,
                 true,
                 Some(variant),
                 (program.width, program.height),
                 Some(gop),
                 true,
             )?;
+            video.set_copy_source_time_base(program.video_time_base);
             let video_parameters = codec::Parameters::from(&video.encoder);
             let audio_parameters = if let Some(shared) = &shared {
                 codec::Parameters::clone(shared)
@@ -127,7 +137,10 @@ impl EncodingProfile {
                     program,
                     true,
                     Some(variant),
-                    program.program_audio_layout,
+                    variant
+                        .format
+                        .audio_layout
+                        .unwrap_or(crate::ProgramAudioLayout::Stereo),
                 )?;
                 let parameters = codec::Parameters::from(&stream.encoder);
                 if shared_audio {

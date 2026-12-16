@@ -240,6 +240,16 @@ impl HlsSession {
         shared_audio: bool,
         surround_audio: bool,
     ) -> Result<bool> {
+        self.requires_audio_group_replacement_with_tracks(native, shared_audio, surround_audio, &[])
+    }
+
+    pub(super) fn requires_audio_group_replacement_with_tracks(
+        &self,
+        native: Option<bool>,
+        shared_audio: bool,
+        surround_audio: bool,
+        additional_audio: &[String],
+    ) -> Result<bool> {
         if self.master_playlist.is_none()
             && self.owned_playlists.iter().any(|path| {
                 !self.media_playlists.contains(path)
@@ -281,6 +291,19 @@ impl HlsSession {
                     });
 
                     if master_has_surround_audio != surround_audio {
+                        return Ok(true);
+                    }
+
+                    let mut extra = content
+                        .lines()
+                        .filter(|line| line.starts_with("#EXT-X-MEDIA:TYPE=AUDIO,"))
+                        .filter_map(|line| playlist_attribute_uri(line, "URI"))
+                        .filter(|uri| *uri != audio_playlist && *uri != surround_playlist);
+                    if !extra.by_ref().map(Path::new).eq(additional_audio
+                        .iter()
+                        .filter_map(|path| Path::new(path).file_name())
+                        .map(Path::new))
+                    {
                         return Ok(true);
                     }
                 }
@@ -1203,6 +1226,7 @@ mod tests {
             height: 720,
             video_bitrate: 3_000_000,
             audio_bitrate: 128_000,
+            format: Default::default(),
         }
     }
 

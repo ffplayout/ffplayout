@@ -1364,6 +1364,7 @@ fn check_live_reception_hls(native: bool) {
                     height,
                     video_bitrate: 2_000_000,
                     audio_bitrate: 128_000,
+                    format: Default::default(),
                 })
                 .collect(),
             subtitle: None,

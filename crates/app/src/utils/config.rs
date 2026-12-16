@@ -30,8 +30,10 @@ const HLS_HTTP_URL: &str = "hls_http_url";
 const HLS_HTTP_AUTH: &str = "hls_http_auth";
 
 pub(crate) const HLS_COPY_SOURCE_VARIANTS: &str = "hls_copy_source_variants";
+const STREAM_COPY_TRANSCODE_FALLBACK: &str = "stream_copy_transcode_fallback";
 pub(crate) const HLS_COPY_TRANSCODE_FALLBACK: &str = "hls_copy_transcode_fallback";
 pub(crate) const HLS_COPY_CODEC_SWITCH: &str = "hls_copy_codec_switch";
+const HLS_COPY_AUDIO_RENDITIONS: &str = "hls_copy_audio_renditions";
 
 pub(crate) fn new_hls_muxer_options() -> BTreeMap<String, String> {
     BTreeMap::from([
@@ -1390,11 +1392,15 @@ impl Output {
         self.hls_variants
             .iter()
             .map(|spec| {
+                let sanitized;
                 let active_spec = if shared_audio {
-                    // The optional fourth field is inactive while audio is shared.
-                    spec.match_indices(':')
-                        .nth(2)
-                        .map_or(spec.as_str(), |(separator, _)| &spec[..separator])
+                    // Skip the inherited audio bitrate while preserving the FPS field.
+                    let mut fields = spec.split(':').collect::<Vec<_>>();
+                    if let Some(bitrate) = fields.get_mut(3) {
+                        *bitrate = "";
+                    }
+                    sanitized = fields.join(":");
+                    sanitized.as_str()
                 } else {
                     spec.as_str()
                 };
@@ -1439,6 +1445,7 @@ impl Output {
             height: self.height,
             video_bitrate: self.video_maxrate(),
             audio_bitrate: u64::from(self.audio_bitrate) * 1_000,
+            format: Default::default(),
         };
         validate_hls_name(&base.name)?;
 
@@ -1463,13 +1470,33 @@ impl Output {
         Ok(streams)
     }
 
-    fn validate_hls_audio_options(&self) -> Result<(), String> {
+    fn validate_hls_audio_options(&self, copy_ladder: bool) -> Result<(), String> {
+        let program_rate =
+            ff_engine::program_frame_rate(self.fps).ok_or("invalid output frame rate")?;
         for variant in self.hls_streams()?.iter().skip(1) {
-            ff_engine::validate_audio_options(
+            if !copy_ladder && variant.format != Default::default() {
+                return Err("variant frame rate, sample rate and audio layout require a fixed HLS copy ladder".into());
+            }
+            variant
+                .format
+                .validate(
+                    program_rate,
+                    self.hls_segment_duration,
+                    self.hls_shared_audio(),
+                )
+                .map_err(|error| format!("HLS variant {:?}: {error}", variant.name))?;
+            ff_engine::validate_audio_options_for_layout(
                 &self.audio_codec,
                 &self.audio_options,
-                ENGINE_AUDIO_SAMPLE_RATE,
+                variant
+                    .format
+                    .sample_rate
+                    .unwrap_or(ENGINE_AUDIO_SAMPLE_RATE),
                 variant.audio_bitrate,
+                variant
+                    .format
+                    .audio_layout
+                    .unwrap_or(ff_engine::ProgramAudioLayout::Stereo),
             )
             .map_err(|error| format!("HLS variant {:?}: {error}", variant.name))?;
         }
@@ -1587,6 +1614,13 @@ impl Output {
         &self,
         native_hls: ff_engine::FfmpegOutputTarget,
     ) -> Result<(), String> {
+        if self.muxer_options.contains_key(HLS_COPY_AUDIO_RENDITIONS)
+            && native_hls != ff_engine::FfmpegOutputTarget::HlsNativeCopy
+        {
+            return Err(
+                "additional HLS audio requires a fixed copy ladder with shared audio".into(),
+            );
+        }
         self.validate_audio_tracks()?;
 
         if self.mode == OutputMode::Device {
@@ -1775,7 +1809,9 @@ impl Output {
                 if self.hls_segment_duration == 0 {
                     return Err("HLS segment duration must be greater than zero".to_string());
                 }
-                self.validate_hls_audio_options()?;
+                self.validate_hls_audio_options(
+                    native_hls == ff_engine::FfmpegOutputTarget::HlsNativeCopy,
+                )?;
                 self.validate_hls_packager(native_hls)?;
             }
             OutputMode::Stream if self.stream_url.trim().is_empty() => {
@@ -1875,6 +1911,18 @@ impl Output {
         Ok(Some(auth))
     }
 
+    pub(crate) fn copy_transcode_fallback(&self) -> bool {
+        let option = match self.mode {
+            OutputMode::HLS => HLS_COPY_TRANSCODE_FALLBACK,
+            OutputMode::Stream => STREAM_COPY_TRANSCODE_FALLBACK,
+            _ => return false,
+        };
+
+        self.muxer_options
+            .get(option)
+            .is_some_and(|value| value == "1")
+    }
+
     pub(crate) fn engine_muxer_options(&self) -> BTreeMap<String, String> {
         let mut options = self.muxer_options.clone();
 
@@ -1882,8 +1930,45 @@ impl Output {
         options.remove(HLS_HTTP_AUTH);
         options.remove(HLS_COPY_CODEC_SWITCH);
         options.remove(HLS_COPY_TRANSCODE_FALLBACK);
+        options.remove(STREAM_COPY_TRANSCODE_FALLBACK);
         options.remove(HLS_COPY_SOURCE_VARIANTS);
+        options.remove(HLS_COPY_AUDIO_RENDITIONS);
         options
+    }
+
+    pub(crate) fn hls_copy_audio(
+        &self,
+        primary: u32,
+    ) -> Result<Vec<ff_engine::HlsCopyAudioTrack>, String> {
+        let Some(value) = self.muxer_options.get(HLS_COPY_AUDIO_RENDITIONS) else {
+            return Ok(Vec::new());
+        };
+        if !self.has_configured_copy_ladder() || !self.hls_shared_audio() {
+            return Err(
+                "additional HLS audio requires a fixed copy ladder with shared audio".into(),
+            );
+        }
+        if value.len() > 4096 {
+            return Err("additional HLS audio settings are too large".into());
+        }
+        let tracks: Vec<_> = serde_json::from_str(value)
+            .map_err(|error| format!("invalid additional HLS audio settings: {error}"))?;
+
+        ff_engine::HlsCopyAudioTrack::validate_group(&tracks, primary)?;
+
+        let variants = self.hls_streams()?;
+
+        for index in 0..tracks.len() {
+            let name = ff_engine::HlsCopyAudioTrack::playlist_name(index);
+
+            if variants.iter().any(|variant| variant.name == name) {
+                return Err(format!(
+                    "HLS variant name {name:?} is reserved for shared audio"
+                ));
+            }
+        }
+
+        Ok(tracks)
     }
 
     fn validate_hls_packager(&self, target: ff_engine::FfmpegOutputTarget) -> Result<(), String> {
@@ -2283,6 +2368,7 @@ impl PlayoutConfig {
                     let url = output.hls_http_url()?;
                     output.parse_hls_http_auth(url.as_ref())?;
                     let options = output.engine_muxer_options();
+                    output.hls_copy_audio(self.processing.stream_copy_audio_track)?;
 
                     if let Some(value) = output.muxer_options.get(HLS_COPY_CODEC_SWITCH)
                         && (value != "1"
@@ -2295,21 +2381,19 @@ impl PlayoutConfig {
                     }
 
                     if let Some(value) = output.muxer_options.get(HLS_COPY_TRANSCODE_FALLBACK)
-                        && (value != "1"
-                            || self.active_outputs().count() != 1
-                            || self.processing.stream_copy_audio_track != 1)
+                        && (value != "1" || self.active_outputs().count() != 1)
                     {
-                        return Err("copy transcode fallback requires one native HLS output and source audio track 1".into());
+                        return Err("copy transcode fallback requires one native HLS output".into());
                     }
 
                     if let Some(value) = output.muxer_options.get(HLS_COPY_SOURCE_VARIANTS)
                         && (value != "1"
                             || self.active_outputs().count() != 1
-                            || self.processing.stream_copy_audio_track != 1
+                            || (!configured_ladder && self.processing.stream_copy_audio_track != 1)
                             || output.muxer_options.contains_key(HLS_COPY_CODEC_SWITCH)
                             || (!configured_ladder && output.hls_shared_audio()))
                     {
-                        return Err("HLS source variants require one native HLS output, source audio track 1 and source-defined audio groups. Disable codec switching and manually configured shared audio.".into());
+                        return Err("HLS source variants require one native HLS output and cannot use codec switching. Enable transcode fallback to select a different source audio track or configure shared audio.".into());
                     }
 
                     if configured_ladder {
@@ -2337,7 +2421,20 @@ impl PlayoutConfig {
                         &output.stream_url,
                         &output.protocol_options,
                     )?;
-                    ff_engine::validate_muxer_options(muxer, &output.muxer_options)?;
+                    if let Some(value) = output.muxer_options.get(STREAM_COPY_TRANSCODE_FALLBACK)
+                        && (value != "1"
+                            || self.active_outputs().count() != 1
+                            || ff_engine::StreamType::from_network_url(&output.stream_url)
+                                != Some(output.stream_type.engine_stream_type()))
+                    {
+                        return Err(
+                            "stream copy transcode fallback requires one RTMP, SRT or UDP output"
+                                .into(),
+                        );
+                    }
+                    let mut muxer_options = output.muxer_options.clone();
+                    muxer_options.remove(STREAM_COPY_TRANSCODE_FALLBACK);
+                    ff_engine::validate_muxer_options(muxer, &muxer_options)?;
                     ff_engine::validate_output_metadata(&output.metadata_options)?;
                 }
                 _ => return Err("stream copy supports native HLS and muxed stream outputs".into()),
@@ -2800,6 +2897,62 @@ mod output_tests {
     }
 
     #[test]
+    fn stream_copy_transcode_fallback_requires_a_single_supported_stream() {
+        let mut config = PlayoutConfig::default();
+        config.processing.stream_copy = true;
+        config.audio.volume = 1.0;
+        config.audio.loudness_scope = "off".into();
+        config.output = output(OutputMode::Stream);
+        config.output.video_options.clear();
+        config.output.audio_options.clear();
+        config.output.muxer_options =
+            [(super::STREAM_COPY_TRANSCODE_FALLBACK.into(), "1".into())].into();
+
+        for (stream_type, url) in [
+            (StreamType::Rtmp, "rtmp://localhost/live/test"),
+            (StreamType::Rtmp, "rtmps://localhost/live/test"),
+            (StreamType::Srt, "srt://localhost:9000"),
+            (StreamType::Udp, "udp://localhost:9000"),
+        ] {
+            config.output.stream_type = stream_type;
+            config.output.stream_url = url.into();
+            config.validate_outputs().unwrap();
+            assert!(config.output.copy_transcode_fallback());
+            assert!(config.output.engine_muxer_options().is_empty());
+        }
+
+        config.output.stream_type = StreamType::Srt;
+        assert!(
+            config
+                .validate_outputs()
+                .unwrap_err()
+                .contains("requires one RTMP, SRT or UDP output")
+        );
+        config.output.stream_type = StreamType::Udp;
+
+        let mut second = config.output.clone();
+        second.id = 1;
+        second.muxer_options.clear();
+        config.outputs.push(second);
+        assert!(
+            config
+                .validate_outputs()
+                .unwrap_err()
+                .contains("requires one RTMP, SRT or UDP output")
+        );
+        config.outputs.clear();
+
+        config.output.stream_type = StreamType::Custom;
+        config.output.stream_format = "mpegts".into();
+        assert!(
+            config
+                .validate_outputs()
+                .unwrap_err()
+                .contains("requires one RTMP, SRT or UDP output")
+        );
+    }
+
+    #[test]
     fn copy_extensions_can_share_one_hls_destination() {
         let mut config = PlayoutConfig::default();
         config.processing.stream_copy = true;
@@ -2832,6 +2985,54 @@ mod output_tests {
             .insert("hls_shared_audio".into(), "1".into());
         config.validate_outputs().unwrap();
 
+        config.output.hls_variants[0] = "small:320x180:400k::15".into();
+        config.validate_outputs().unwrap();
+        config.output.muxer_options.insert(
+            super::HLS_COPY_AUDIO_RENDITIONS.into(),
+            r#"[{"source_track":2,"title":"Deutsch","language":"de"}]"#.into(),
+        );
+        config.validate_outputs().unwrap();
+        assert_eq!(config.output.hls_copy_audio(1).unwrap()[0].source_track, 2);
+        assert!(config.output.hls_copy_audio(2).is_err());
+
+        config.output.hls_variants[0] = "audio_2:320x180:400k".into();
+        assert!(config.validate_outputs().unwrap_err().contains("audio_2"));
+
+        config.output.hls_variants[0] = "audio_3:320x180:400k".into();
+        config.validate_outputs().unwrap();
+
+        let original = std::mem::replace(&mut config.output.hls_playlist_name, "audio_2".into());
+
+        assert!(config.validate_outputs().unwrap_err().contains("audio_2"));
+        config.output.hls_playlist_name = original;
+        assert!(
+            !config
+                .output
+                .engine_muxer_options()
+                .contains_key(super::HLS_COPY_AUDIO_RENDITIONS)
+        );
+        config
+            .output
+            .muxer_options
+            .remove(super::HLS_COPY_AUDIO_RENDITIONS);
+        config.output.hls_variants[0] = "small:320x180:400k::15:44100:mono".into();
+        assert!(
+            config
+                .validate_outputs()
+                .unwrap_err()
+                .contains("shared HLS audio")
+        );
+        config.output.muxer_options.remove("hls_shared_audio");
+        config.validate_outputs().unwrap();
+        config.output.hls_variants[0] = "small:320x180:400k::23.976".into();
+        assert!(
+            config
+                .validate_outputs()
+                .unwrap_err()
+                .contains("keyframe grid")
+        );
+        config.output.hls_variants[0] = "small:320x180:400k".into();
+
         config.output.video_codec = "missing-encoder".into();
         assert!(
             config
@@ -2841,13 +3042,31 @@ mod output_tests {
         );
         config.output.video_codec = "libx264".into();
         config.processing.stream_copy_audio_track = 2;
+        config.validate_outputs().unwrap();
 
+        config.output.hls_variants.clear();
+        config.output.video_options.clear();
+        config.output.muxer_options.remove("hls_shared_audio");
+        config
+            .output
+            .muxer_options
+            .remove(super::HLS_COPY_TRANSCODE_FALLBACK);
         assert!(
             config
                 .validate_outputs()
                 .unwrap_err()
-                .contains("audio track 1")
+                .contains("select a different source audio track")
         );
+
+        config
+            .output
+            .muxer_options
+            .remove(super::HLS_COPY_SOURCE_VARIANTS);
+        config
+            .output
+            .muxer_options
+            .insert(super::HLS_COPY_TRANSCODE_FALLBACK.into(), "1".into());
+        config.validate_outputs().unwrap();
     }
 
     fn output(mode: OutputMode) -> Output {
@@ -3499,12 +3718,12 @@ mod output_tests {
         output.hls_variants = vec!["low:640x360:1000k:129k".to_string()];
         assert!(
             output
-                .validate_hls_audio_options()
+                .validate_hls_audio_options(false)
                 .unwrap_err()
                 .contains("HLS variant")
         );
         output.hls_variants = vec!["low:640x360:1000k:96k".to_string()];
-        assert!(output.validate_hls_audio_options().is_ok());
+        assert!(output.validate_hls_audio_options(false).is_ok());
     }
 
     #[test]

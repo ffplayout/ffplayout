@@ -531,6 +531,7 @@ mod tests {
                                 height,
                                 video_bitrate: 800_000,
                                 audio_bitrate: 128_000,
+                                format: Default::default(),
                             })
                             .collect(),
                         subtitle: None,

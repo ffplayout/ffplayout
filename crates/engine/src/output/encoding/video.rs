@@ -2,7 +2,8 @@ use std::{ffi::CString, ptr};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use ffmpeg_next::{
-    self as ffmpeg, Packet, Rational, codec, frame, software::scaling, util::format::pixel::Pixel,
+    self as ffmpeg, Packet, Rational, Rescale, codec, frame, software::scaling,
+    util::format::pixel::Pixel,
 };
 
 use crate::{HlsVariant, OutputConfig, utils::config::video_codec_uses_bitrate};
@@ -15,6 +16,8 @@ pub(in crate::output) struct VideoOutputStream {
     vaapi_upload: Option<VaapiUpload>,
     cpu_format: Pixel,
     keyframe_grid: Option<KeyframeGrid>,
+    copy_source_time_base: Option<Rational>,
+    last_copy_pts: Option<i64>,
 }
 
 #[derive(Clone, Copy)]
@@ -66,7 +69,33 @@ impl KeyframeGrid {
 unsafe impl Send for VideoOutputStream {}
 
 impl VideoOutputStream {
+    pub(in crate::output) fn set_copy_source_time_base(&mut self, time_base: Rational) {
+        self.copy_source_time_base = (self.encoder.time_base() != time_base).then_some(time_base);
+    }
+
+    pub(in crate::output) fn input_time_base(&self) -> Rational {
+        self.copy_source_time_base
+            .unwrap_or_else(|| self.encoder.time_base())
+    }
+
     pub(in crate::output) fn submit(&mut self, frame: &frame::Video) -> Result<()> {
+        let mut converted = None;
+        if let Some(source) = self.copy_source_time_base {
+            let pts = frame
+                .pts()
+                .context("missing copy fallback video timestamp")?
+                .rescale(source, self.encoder.time_base());
+            if self.last_copy_pts.is_some_and(|last| pts <= last) {
+                return Ok(());
+            }
+
+            let mut reference = crate::utils::ffmpeg::reference_video_frame(frame)?;
+            reference.set_pts(Some(pts));
+            self.last_copy_pts = Some(pts);
+            converted = Some(reference);
+        }
+
+        let frame = converted.as_ref().unwrap_or(frame);
         let needs_scale = frame.width() != self.encoder.width()
             || frame.height() != self.encoder.height()
             || frame.format() != self.cpu_format;
@@ -386,6 +415,8 @@ pub(in crate::output) fn open_video_encoder(
         vaapi_upload,
         cpu_format: cpu_input_format,
         keyframe_grid: keyframe_grid.filter(|_| closed_gop),
+        copy_source_time_base: None,
+        last_copy_pts: None,
     })
 }
 /// Encoders in this pipeline receive CPU-backed frames. QSV accepts NV12 and
@@ -689,6 +720,7 @@ mod tests {
                 height: 90,
                 video_bitrate: 400_000,
                 audio_bitrate: 96_000,
+                format: Default::default(),
             };
             let mut encoder = open_video_encoder(
                 0,

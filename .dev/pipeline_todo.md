@@ -359,11 +359,9 @@ cuts follow the keyframe and packet boundaries described below.
 - [x] Restrict incompatible channel and output controls in the UI. Keep
   existing incompatible settings reachable so they can be cleared before
   saving the switch to copy mode.
-- [x] Allow exactly one video variant per HLS output in copy mode. Disable
-  adding HLS variants in the UI and reject configurations with additional
-  variants in backend validation, including when enabling copy mode on an
-  existing channel. Reject invalid configurations at startup as well so
-  imported or persisted settings cannot bypass the restriction.
+- [x] Allow one video variant per HLS output in basic copy mode. Validate
+  configured variants at save time and startup when source variant copy and
+  transcode fallback are both enabled.
 - [x] Open the source with the resolved protocol/demuxer options (package 1),
   create output streams from the input stream parameters, and forward
   packets with timestamps rescaled between time bases.
@@ -393,10 +391,14 @@ cuts follow the keyframe and packet boundaries described below.
 - [x] Assemble the master playlist `CODECS` declaration from the codec
   configurations still present in the published window. Omit the declaration
   if any retained media has unknown codec metadata.
-- [ ] Verify codec-family switches on the documented target players, including
+- [x] Verify codec-family switches on the documented target players, including
   uninterrupted playback and joining before and after the switch. See
   [RFC 8216](https://datatracker.ietf.org/doc/html/rfc8216#section-6.2.4)
   and [Apple's HLS authoring specification](https://developer.apple.com/streaming/hls-authoring-specification-for-apple-devices.html).
+  Firefox with HLS.js and native Safari played through H.264/HEVC and
+  AAC/Opus and joined on both sides without reported buffering in the local
+  tests. Brave played both with buffering events. FFmpeg playback failed
+  at the transitions, even though the fragments decoded independently.
 - [x] Seeking, in-points, and out-points: start only at keyframes (video
   cannot be cut frame-accurate without re-encoding). Document the
   deviation and either snap to the previous keyframe or reject the clip.
@@ -455,8 +457,8 @@ cuts follow the keyframe and packet boundaries described below.
   container and installed encoders support them. Encode incompatible local
   clips through the existing encoders and publish through the same HLS worker
   and program clock.
-- [x] Preserve up to eight variants from a local fMP4 or MPEG-TS master source
-  with muxed audio or one shared audio rendition. Recover missing transport
+- [x] Preserve up to eight variants from a local or finite HTTP(S) fMP4 or MPEG-TS master source
+  with muxed audio or up to eight renditions in one audio group. Recover missing transport
   parameters from compressed packets. Preserve variant order, bandwidth,
   resolution, and the shared track title and language. Use aligned segment
   cuts and discontinuities on clip changes. Reject incompatible ladders.
@@ -464,10 +466,26 @@ cuts follow the keyframe and packet boundaries described below.
   Start from a regular clip or HLS master. Decode one video/audio pair for
   transcoding to the configured variants, then resume packet copy on compatible
   masters. Encode shared audio once.
-- [ ] Extend the fallback to selected audio tracks, streaming outputs and
-  per-rendition frame rates, audio sample rates or audio layouts.
-- [ ] Add remote master sources and support for multiple alternate audio
-  renditions. Verify full-ladder playback and switching in target players.
+- [x] Use the configured source audio track for native HLS transcode fallback,
+  including with a fixed output ladder.
+- [x] Add an opt-in fallback for a single RTMP, SRT or UDP output. Reopen
+  the muxer on changes, keep the program clock and interleave audio and video
+  as they are encoded. Loopback tests cover UDP, RTMP and SRT, with
+  independent receiving sessions for connection-oriented transports.
+- [x] Allow per-rendition frame rates, audio sample rates and audio layouts
+  in the configured copy ladder. Require a common keyframe grid. Verify
+  25/15/20 fps, 48/44.1/32 kHz and stereo/mono/5.1 in fMP4 and MPEG-TS.
+- [x] Select an alternate audio rendition from the first source variant's
+  audio group when transcoding to a fixed ladder.
+- [x] Preserve multiple alternate audio renditions in source-ladder packet
+  copy. Use one common source group and retain labels and default selection.
+- [x] Configure additional audio tracks for a fixed copy ladder with shared audio.
+  Transcode the selected tracks on the program clock, fill missing tracks
+  with silence and resume packet copy when the full source group matches.
+- [x] Verify full-ladder playback and switching across target players. Brave
+  and Firefox with HLS.js and native Safari played both renditions of the fixed fMP4 and MPEG-TS
+  ladders and switched quality without buffering in the local tests. Automated
+  tests also decode each fixed rendition through its entire retained window.
 
 **Acceptance criteria:** retained source packets are copied with only the
 repackaging required by the output container. Compatible pre-encoded filler

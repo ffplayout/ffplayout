@@ -2,7 +2,8 @@ use std::{collections::VecDeque, ops::Range};
 
 use anyhow::{Context, Result, ensure};
 use ffmpeg_next::{
-    Packet, Rational, codec, ffi, frame, software::resampling, util::channel_layout::ChannelLayout,
+    Packet, Rational, Rescale, codec, ffi, frame, software::resampling,
+    util::channel_layout::ChannelLayout,
 };
 
 use crate::{
@@ -24,6 +25,21 @@ pub(in crate::output) struct AudioOutputStream {
     upmix: bool,
     reframe: Option<Box<AudioFrameBuffer>>,
     routing: Option<ChannelRouting>,
+    rate_conversion: Option<Box<RateConversion>>,
+}
+
+struct RateConversion {
+    resampler: resampling::Context,
+    buffer: AudioFrameBuffer,
+    next_pts: Option<i64>,
+}
+
+impl RateConversion {
+    fn frames(&mut self, frame: &mut frame::Audio) -> Result<AudioFrames> {
+        frame.set_pts(self.next_pts);
+        self.next_pts = self.next_pts.map(|pts| pts + frame.samples() as i64);
+        self.buffer.push(frame)
+    }
 }
 
 struct ChannelRouting {
@@ -49,19 +65,32 @@ impl ChannelRouting {
 }
 
 impl AudioOutputStream {
-    pub(in crate::output) fn submit(&mut self, frame: &frame::Audio) -> Result<()> {
-        let mut adapted = None;
+    pub(in crate::output) fn input_time_base(&self) -> Rational {
+        self.rate_conversion.as_ref().map_or_else(
+            || self.encoder.time_base(),
+            |conversion| Rational(1, conversion.resampler.input().rate as i32),
+        )
+    }
 
+    fn adapt(&mut self, frame: &frame::Audio) -> Result<Option<frame::Audio>> {
         if let Some(routing) = &self.routing {
-            adapted = Some(routing.apply(frame));
+            Ok(Some(routing.apply(frame)))
         } else if let Some(downmix) = &mut self.stereo_downmix {
-            adapted = Some(stereo_from_program(frame, downmix)?);
+            Ok(Some(stereo_from_program(frame, downmix)?))
         } else if self.upmix {
-            adapted = upmix_stereo_ranges(frame)?;
+            upmix_stereo_ranges(frame)
+        } else {
+            Ok(None)
         }
+    }
 
-        let frame = adapted.as_ref().unwrap_or(frame);
+    pub(in crate::output) fn submit(&mut self, frame: &frame::Audio) -> Result<()> {
+        let adapted = self.adapt(frame)?;
 
+        self.encode(adapted.as_ref().unwrap_or(frame))
+    }
+
+    fn encode(&mut self, frame: &frame::Audio) -> Result<()> {
         if let Some(resampler) = &mut self.resampler {
             let mut converted = frame::Audio::empty();
             resampler
@@ -85,7 +114,7 @@ impl AudioOutputStream {
         for stream in others {
             let size = stream.encoder.frame_size();
 
-            if size > 0 && size != primary_size {
+            if size > 0 && size != primary_size && stream.rate_conversion.is_none() {
                 stream.reframe = Some(Box::new(AudioFrameBuffer::new(sample_rate, size as usize)));
             }
         }
@@ -96,7 +125,23 @@ impl AudioOutputStream {
         frame: &frame::Audio,
         mut emit: impl FnMut(Packet, usize, Rational) -> Result<()>,
     ) -> Result<()> {
-        if let Some(buffer) = &mut self.reframe {
+        if self.rate_conversion.is_some() {
+            let adapted = self.adapt(frame)?;
+            let frame = adapted.as_ref().unwrap_or(frame);
+            let conversion = self.rate_conversion.as_mut().expect("checked conversion");
+            let mut converted =
+                crate::playout::resample_audio_frame(&mut conversion.resampler, frame)?;
+            if conversion.next_pts.is_none() {
+                conversion.next_pts = frame.pts().map(|pts| {
+                    pts.rescale(Rational(1, frame.rate() as i32), self.encoder.time_base())
+                });
+            }
+
+            for frame in conversion.frames(&mut converted)? {
+                self.encode(&frame)?;
+                self.drain(&mut emit)?;
+            }
+        } else if let Some(buffer) = &mut self.reframe {
             for frame in buffer.push(frame)? {
                 self.submit(&frame)?;
                 self.drain(&mut emit)?;
@@ -134,6 +179,40 @@ impl AudioOutputStream {
         &mut self,
         mut emit: impl FnMut(Packet, usize, Rational) -> Result<()>,
     ) -> Result<()> {
+        if self.rate_conversion.is_some() {
+            loop {
+                let conversion = self.rate_conversion.as_mut().expect("checked conversion");
+                let output = *conversion.resampler.output();
+                let mut converted = frame::Audio::new(
+                    output.format,
+                    self.encoder.frame_size().max(1024) as usize,
+                    output.channel_layout,
+                );
+                converted.set_rate(output.rate);
+                let delay = conversion.resampler.flush(&mut converted)?;
+
+                for frame in conversion.frames(&mut converted)? {
+                    self.encode(&frame)?;
+                    self.drain(&mut emit)?;
+                }
+
+                if delay.is_none() || converted.samples() == 0 {
+                    break;
+                }
+            }
+
+            let tail = self
+                .rate_conversion
+                .as_mut()
+                .expect("checked conversion")
+                .buffer
+                .finish()?;
+            for frame in tail {
+                self.encode(&frame)?;
+                self.drain(&mut emit)?;
+            }
+        }
+
         if let Some(buffer) = &mut self.reframe {
             for frame in buffer.finish()? {
                 self.submit(&frame)?;
@@ -303,14 +382,21 @@ pub(in crate::output) fn open_audio_encoder(
     }
     .with_context(|| format!("audio encoder {codec_name:?} not found"))?;
     let output_layout = layout.ffmpeg();
+    let output_rate = variant
+        .and_then(|variant| variant.format.sample_rate)
+        .unwrap_or(cfg.sample_rate);
     let audio_ctx = audio_encoder_context(
         audio_codec,
         settings.encoder_options_for(&cfg.audio_codec, &cfg.audio_options),
-        cfg.sample_rate,
+        output_rate,
         settings
             .bitrate
             .unwrap_or_else(|| variant.map_or(cfg.audio_bitrate, |variant| variant.audio_bitrate)),
-        cfg.audio_time_base,
+        if output_rate == cfg.sample_rate {
+            cfg.audio_time_base
+        } else {
+            Rational(1, output_rate as i32)
+        },
         output_layout,
         global_header,
     )
@@ -355,15 +441,31 @@ pub(in crate::output) fn open_audio_encoder(
     };
     let encoder_sample_format = audio_ctx.format();
     let audio_encoder = audio_ctx.open_as(audio_codec)?;
+    let rate_conversion = (output_rate != cfg.sample_rate)
+        .then(|| -> Result<_> {
+            Ok(Box::new(RateConversion {
+                resampler: resampling::Context::get(
+                    input_sample_format,
+                    input_layout,
+                    cfg.sample_rate,
+                    input_sample_format,
+                    input_layout,
+                    output_rate,
+                )?,
+                buffer: AudioFrameBuffer::new(output_rate, audio_encoder.frame_size() as usize),
+                next_pts: None,
+            }))
+        })
+        .transpose()?;
     let resampler = (encoder_sample_format != input_sample_format || input_layout != output_layout)
         .then(|| {
             resampling::Context::get(
                 input_sample_format,
                 input_layout,
-                cfg.sample_rate,
+                output_rate,
                 encoder_sample_format,
                 output_layout,
-                cfg.sample_rate,
+                output_rate,
             )
         })
         .transpose()?;
@@ -375,6 +477,7 @@ pub(in crate::output) fn open_audio_encoder(
         routing,
         resampler,
         stereo_downmix,
+        rate_conversion,
         upmix: program_layout == ChannelLayout::_5POINT1_BACK
             && output_layout == ChannelLayout::_5POINT1_BACK,
     })

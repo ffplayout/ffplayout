@@ -2103,6 +2103,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "transcribe-rs",
+ "url",
  "wgpu",
  "winit",
 ]

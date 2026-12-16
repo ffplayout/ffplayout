@@ -61,6 +61,14 @@ pub trait SegmentWriter<T> {
         ("", "")
     }
 
+    fn additional_audio_names(&self) -> impl Iterator<Item = &str> {
+        std::iter::empty()
+    }
+
+    fn audio_selection(&self, track: usize) -> (bool, bool) {
+        (track == 0, track == 0)
+    }
+
     fn presentation_offset_us(&self) -> i64 {
         0
     }

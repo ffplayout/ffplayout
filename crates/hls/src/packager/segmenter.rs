@@ -31,10 +31,10 @@ struct BufferBudget {
 }
 
 impl BufferBudget {
-    fn from_config(config: &Config) -> Self {
+    fn from_config(config: &Config, additional_audio: usize) -> Self {
         let video_tracks = config.renditions.len() as u64;
         let audio_tracks = if config.shared_audio {
-            1 + u64::from(config.surround_audio)
+            1 + u64::from(config.surround_audio) + additional_audio as u64
         } else {
             video_tracks
         };
@@ -71,7 +71,7 @@ struct Rendition {
 
 struct SharedAudio {
     playlist: Playlist,
-    name: &'static str,
+    name: String,
     stream: usize,
     latest_pts: Option<i64>,
 }
@@ -172,7 +172,12 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             "native HLS video frame rate must be positive"
         );
 
-        let buffer_budget = BufferBudget::from_config(&config);
+        let additional_audio = writer.additional_audio_names().count();
+        ensure!(
+            additional_audio == 0 || (config.shared_audio && !config.surround_audio),
+            "additional HLS audio requires a shared audio group"
+        );
+        let buffer_budget = BufferBudget::from_config(&config, additional_audio);
         let parent = &config.directory;
         // A master switches all tracks to a new timeline only after every
         // media playlist of that timeline is available.
@@ -310,21 +315,24 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         );
         let mut audio = Vec::new();
 
-        for (enabled, name, stream) in [
-            (config.shared_audio, SHARED_AUDIO_NAME, 1),
-            (
-                config.surround_audio,
-                SURROUND_AUDIO_NAME,
-                renditions.len() * 2,
-            ),
-        ] {
-            if !enabled {
-                continue;
-            }
-
+        let audio_names = [
+            (config.shared_audio, SHARED_AUDIO_NAME),
+            (config.surround_audio, SURROUND_AUDIO_NAME),
+        ]
+        .into_iter()
+        .filter_map(|(enabled, name)| enabled.then_some(name))
+        .chain(writer.additional_audio_names());
+        for (index, name) in audio_names.enumerate() {
+            let stream = if index == 0 {
+                1
+            } else {
+                renditions.len() * 2 + index - 1
+            };
             let filename = format!("{name}.m3u8");
             ensure!(
-                !names.contains(name) && config.master_playlist.as_deref() != Some(&filename),
+                safe_name(name)
+                    && names.insert(name.to_owned())
+                    && config.master_playlist.as_deref() != Some(&filename),
                 "HLS audio and video playlist names collide"
             );
             let mut playlist = load_playlist(name)?;
@@ -339,7 +347,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             }
             audio.push(SharedAudio {
                 playlist,
-                name,
+                name: name.into(),
                 stream,
                 latest_pts: None,
             });
@@ -644,7 +652,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                 track
                     .playlist
                     .path
-                    .set_file_name(remote::playlist_uri(track.name, Some(generation)));
+                    .set_file_name(remote::playlist_uri(&track.name, Some(generation)));
             }
             if let Some((_, playlist)) = &mut self.subtitles {
                 let name = format!("{}_vtt", self.renditions[0].name);
@@ -1047,7 +1055,10 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         // shorter. Keep every track from the earliest required media sequence.
         let list_size = self.list_size;
         let shared_audio = !self.audio.is_empty();
-        let surround_audio = self.audio.len() > 1;
+        let surround_audio = self
+            .audio
+            .get(1)
+            .is_some_and(|track| track.name == SURROUND_AUDIO_NAME);
         let common_start = if shared_audio {
             self.playlists()
                 .filter_map(|playlist| playlist.trim_start(list_size))
@@ -1230,10 +1241,11 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         let mut primary_title = None;
         for (index, track) in self.audio.iter().enumerate() {
             let channels = self.writer.audio_channels(index);
-            let (title, default) = match (index, self.audio.len()) {
-                (0, 1) => ("Program audio", "YES"),
-                (0, _) => ("Stereo", "YES"),
-                _ => ("5.1", "NO"),
+            let (default, autoselect) = self.writer.audio_selection(index);
+            let title = match (index, self.audio.len()) {
+                (0, 1) => "Program audio",
+                (0, _) => "Stereo",
+                _ => "5.1",
             };
 
             let (configured_title, language) = self.writer.audio_labels(index);
@@ -1257,7 +1269,9 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             };
             write!(
                 text,
-                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"program-audio\",NAME=\"{title}\",DEFAULT={default},AUTOSELECT={default}"
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"program-audio\",NAME=\"{title}\",DEFAULT={},AUTOSELECT={}",
+                if default { "YES" } else { "NO" },
+                if autoselect { "YES" } else { "NO" }
             )?;
             if channels > 0 {
                 write!(text, ",CHANNELS=\"{channels}\"")?;

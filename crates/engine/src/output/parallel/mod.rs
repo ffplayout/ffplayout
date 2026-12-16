@@ -1591,6 +1591,7 @@ mod tests {
                         height,
                         video_bitrate: 800_000,
                         audio_bitrate: 128_000,
+                        format: Default::default(),
                     })
                     .collect(),
                 subtitle: None,
@@ -2254,6 +2255,7 @@ mod tests {
                         width: 64,
                         height: 64,
                         audio_bitrate: 128_000,
+                        format: Default::default(),
                         video_bitrate: 400_000,
                     })
                     .collect(),
@@ -2983,6 +2985,7 @@ mod tests {
                 height: 240,
                 video_bitrate: 800_000,
                 audio_bitrate: 128_000,
+                format: Default::default(),
             },
             HlsVariant {
                 name: "low".into(),
@@ -2990,6 +2993,7 @@ mod tests {
                 height: 120,
                 video_bitrate: 400_000,
                 audio_bitrate: 128_000,
+                format: Default::default(),
             },
             HlsVariant {
                 name: "small".into(),
@@ -2997,6 +3001,7 @@ mod tests {
                 height: 60,
                 video_bitrate: 200_000,
                 audio_bitrate: 96_000,
+                format: Default::default(),
             },
         ];
         let captions = Some(HlsSubtitle {

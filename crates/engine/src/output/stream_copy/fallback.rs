@@ -2,21 +2,30 @@ use anyhow::{Context, Result, ensure};
 use ffmpeg_next::{Rescale, codec, frame, rescale};
 
 use crate::{
-    AudioOutputMode, EncodingConfig, LogoFade, OutputConfig, ProgramAudioLayout,
+    AudioOutputMode, EncodingConfig, LogoFade, OutputConfig, PlaybackControl, ProgramAudioLayout,
     SourceInputOptions,
-    playout::{PlaybackSkipped, Timeline, play_clip_with_audio_track},
+    playout::{
+        ExternalAudioInput, PlaybackSkipped, Timeline, copy_input_origin,
+        play_clip_with_audio_track,
+    },
 };
 
 use super::{StreamCopy, Track};
 use crate::output::{
     FrameOutput,
-    encoding::{EncodedPacket, EncodingProfile, video::VideoGop},
+    encoding::{
+        AudioOutputStream, EncodedPacket, EncodingProfile,
+        audio::{AudioFrameBuffer, open_audio_encoder},
+        video::VideoGop,
+    },
 };
 
 pub(super) struct Source<'a> {
     pub path: &'a str,
     pub options: &'a SourceInputOptions,
     pub external_audio: Option<&'a str>,
+    pub audio_track: Option<usize>,
+    pub additional_audio: Option<&'a [Option<(&'a str, usize)>]>,
     pub seek: f64,
     pub duration: f64,
 }
@@ -53,7 +62,7 @@ pub(super) fn transcode(
             ..baseline[1].clone()
         },
     ];
-    copy.configure(&tracks)?;
+    copy.configure_tracks(&tracks, true)?;
     copy.tracks = Some(tracks);
 
     play_encoded(
@@ -62,10 +71,13 @@ pub(super) fn transcode(
         &config,
         2,
         false,
+        Vec::new(),
         Source {
             path,
             options,
             external_audio: None,
+            audio_track: None,
+            additional_audio: None,
             seek,
             duration,
         },
@@ -77,7 +89,7 @@ fn profile(video: &Track, audio: &Track) -> Result<(OutputConfig, EncodingConfig
         codec::Id::H264 => &["libx264"],
         codec::Id::HEVC => &["libx265"],
         codec::Id::AV1 => &["libsvtav1", "libaom-av1"],
-        other => anyhow::bail!("no native HLS copy fallback encoder for {}", other.name()),
+        other => anyhow::bail!("no stream copy fallback encoder for {}", other.name()),
     };
     let video_codec = candidates
         .iter()
@@ -92,7 +104,7 @@ fn profile(video: &Track, audio: &Track) -> Result<(OutputConfig, EncodingConfig
     let audio_codec = match audio.parameters.id() {
         codec::Id::AAC => "aac",
         codec::Id::OPUS => "libopus",
-        other => anyhow::bail!("no native HLS copy fallback encoder for {}", other.name()),
+        other => anyhow::bail!("no stream copy fallback encoder for {}", other.name()),
     };
 
     // SAFETY: the baseline owns both parameter allocations.
@@ -141,13 +153,15 @@ fn profile(video: &Track, audio: &Track) -> Result<(OutputConfig, EncodingConfig
 }
 
 fn segment_gop(copy: &StreamCopy) -> Result<VideoGop> {
-    let super::CopyTarget::Hls {
-        segment_seconds, ..
-    } = copy.destinations[0].target
-    else {
-        anyhow::bail!("copy transcode fallback requires native HLS");
-    };
-    Ok(VideoGop::ProgramSeconds(segment_seconds))
+    match copy.destinations[0].target {
+        super::CopyTarget::Hls {
+            segment_seconds, ..
+        } => Ok(VideoGop::ProgramSeconds(segment_seconds)),
+        super::CopyTarget::Stream { .. } if copy.destinations[0].supports_stream_fallback() => {
+            Ok(VideoGop::ProgramSeconds(2))
+        }
+        _ => anyhow::bail!("unsupported copy transcode fallback output"),
+    }
 }
 
 pub(super) fn transcode_fixed(copy: &mut StreamCopy, source: Source<'_>) -> Result<bool> {
@@ -159,7 +173,15 @@ pub(super) fn transcode_fixed(copy: &mut StreamCopy, source: Source<'_>) -> Resu
         .context("configured HLS ladder is empty")?;
     config.width = largest.width;
     config.height = largest.height;
+    if copy
+        .fixed_variants
+        .iter()
+        .any(|variant| variant.format.audio_layout == Some(ProgramAudioLayout::Surround51))
+    {
+        config.program_audio_layout = ProgramAudioLayout::Surround51;
+    }
     let shared_audio = super::ladder::configured_shared_audio(&config);
+    let companions = prepare_companion_audio(copy, &config, &source)?;
     let (profile, parameters) = EncodingProfile::open_copy_ladder(
         &config,
         &copy.fixed_variants,
@@ -171,7 +193,10 @@ pub(super) fn transcode_fixed(copy: &mut StreamCopy, source: Source<'_>) -> Resu
         tracks.push(Track {
             index: index * 2,
             time_base: rescale::TIME_BASE,
-            frame_rate: config.frame_rate(),
+            frame_rate: copy.fixed_variants[index]
+                .format
+                .frame_rate
+                .unwrap_or_else(|| config.frame_rate()),
             parameters: parameters.video,
         });
         tracks.push(Track {
@@ -186,11 +211,90 @@ pub(super) fn transcode_fixed(copy: &mut StreamCopy, source: Source<'_>) -> Resu
         });
     }
 
+    for (index, audio) in companions.iter().enumerate() {
+        tracks.push(Track {
+            index: copy.fixed_variants.len() * 2 + index,
+            time_base: rescale::TIME_BASE,
+            frame_rate: ffmpeg_next::Rational(0, 1),
+            parameters: codec::Parameters::from(&audio.encoder.encoder),
+        });
+    }
+
     let stream_count = tracks.len();
     let ladder = super::ladder::Ladder::configured(copy, tracks);
     super::ladder::prepare_output(copy, &ladder)?;
     copy.ladder_transcoded = true;
-    play_encoded(copy, profile, &config, stream_count, shared_audio, source)
+    play_encoded(
+        copy,
+        profile,
+        &config,
+        stream_count,
+        shared_audio,
+        companions,
+        source,
+    )
+}
+
+fn prepare_companion_audio(
+    copy: &StreamCopy,
+    config: &OutputConfig,
+    source: &Source<'_>,
+) -> Result<Vec<CompanionAudio>> {
+    if copy.fixed_audio.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let control = copy.control.for_copy_input(copy.slot_deadline);
+    let embedded_track = source
+        .external_audio
+        .is_none()
+        .then_some(source.audio_track.unwrap_or(copy.audio_track));
+    let origin = copy_input_origin(source.path, source.options, &control, embedded_track)?;
+    copy.fixed_audio
+        .iter()
+        .enumerate()
+        .map(|(index, track)| {
+            let location = source.additional_audio.map_or(
+                Some((source.path, (track.source_track - 1) as usize)),
+                |mapped| mapped[index],
+            );
+            let input = match location {
+                Some((path, ordinal)) => ExternalAudioInput::open_copy_track(
+                    path,
+                    config,
+                    source.options,
+                    &control,
+                    (source.seek, source.duration),
+                    (
+                        ordinal,
+                        path == source.path
+                            && std::path::Path::new(path).is_file()
+                            && !std::path::Path::new(path)
+                                .extension()
+                                .is_some_and(|extension| extension.eq_ignore_ascii_case("m3u8")),
+                    ),
+                    origin,
+                )?,
+                None => None,
+            };
+            let encoder = open_audio_encoder(
+                copy.fixed_variants.len() * 2 + index,
+                config,
+                true,
+                None,
+                ProgramAudioLayout::Stereo,
+            )?;
+            let buffer =
+                AudioFrameBuffer::new(config.sample_rate, encoder.encoder.frame_size() as usize);
+
+            Ok(CompanionAudio {
+                input,
+                encoder,
+                buffer,
+                timeline: Timeline::new(),
+            })
+        })
+        .collect()
 }
 
 fn play_encoded(
@@ -199,17 +303,21 @@ fn play_encoded(
     config: &OutputConfig,
     stream_count: usize,
     shared_audio: bool,
+    companions: Vec<CompanionAudio>,
     source: Source<'_>,
 ) -> Result<bool> {
     let Source {
         path,
         options,
         external_audio,
+        audio_track,
+        additional_audio: _,
         seek,
         duration,
     } = source;
     let control = copy.control.for_copy_input(copy.slot_deadline);
-    let audio_track = copy.audio_track;
+    let audio_track = audio_track.unwrap_or(copy.audio_track);
+    let interleave = stream_count > 2 || copy.destinations[0].supports_stream_fallback();
     let start = copy.timeline;
     let length = (duration * 1_000_000.0).round() as i64;
     let mut sink = PacketSink {
@@ -217,18 +325,21 @@ fn play_encoded(
         start,
         length,
         ends: vec![start; stream_count],
-        first_video: vec![true; stream_count / 2],
-        video_duration: 1.rescale(config.video_time_base, rescale::TIME_BASE),
+        first_video: vec![true; (stream_count - companions.len()) / 2],
         pending: (0..stream_count)
             .map(|_| std::collections::VecDeque::new())
             .collect(),
         shared_audio,
+        interleave,
         buffered_bytes: 0,
         buffered_packets: 0,
     };
     let mut output = FallbackOutput {
         profile,
         sink: &mut sink,
+        companions,
+        config,
+        control: &control,
     };
     let played = play_clip_with_audio_track(
         path,
@@ -244,10 +355,20 @@ fn play_encoded(
         &control,
         Some(audio_track),
     );
-    let FallbackOutput { profile, .. } = output;
+    let FallbackOutput {
+        profile,
+        companions,
+        ..
+    } = output;
 
     let result = played
         .and_then(|()| profile.finish(|packet| sink.write(packet)))
+        .and_then(|()| {
+            for mut audio in companions {
+                audio.finish(&mut sink)?;
+            }
+            Ok(())
+        })
         .and_then(|()| sink.drain(true));
     if let Err(error) = result {
         sink.copy.timeline = sink.copy.timeline.max(sink.copy.last_end);
@@ -277,16 +398,19 @@ struct PacketSink<'a> {
     length: i64,
     ends: Vec<i64>,
     first_video: Vec<bool>,
-    video_duration: i64,
     pending: Vec<std::collections::VecDeque<ffmpeg_next::Packet>>,
     shared_audio: bool,
+    interleave: bool,
     buffered_bytes: usize,
     buffered_packets: usize,
 }
 
 impl PacketSink<'_> {
     fn active(&self, stream: usize) -> bool {
-        !self.shared_audio || stream <= 1 || stream.is_multiple_of(2)
+        !self.shared_audio
+            || stream <= 1
+            || stream >= self.first_video.len() * 2
+            || stream.is_multiple_of(2)
     }
 
     fn write(&mut self, encoded: EncodedPacket) -> Result<()> {
@@ -297,7 +421,7 @@ impl PacketSink<'_> {
         } = encoded;
 
         packet.rescale_ts(time_base, rescale::TIME_BASE);
-        if stream.is_multiple_of(2) {
+        if stream < self.first_video.len() * 2 && stream.is_multiple_of(2) {
             if self.first_video[stream / 2] {
                 ensure!(
                     packet.is_key() && packet.pts() == Some(0),
@@ -306,13 +430,13 @@ impl PacketSink<'_> {
                 self.first_video[stream / 2] = false;
             }
             if packet.duration() <= 0 {
-                packet.set_duration(self.video_duration);
+                packet.set_duration(1.rescale(time_base, rescale::TIME_BASE));
             }
         }
 
         // Keep the original single-output path. Multiple encoders can have
         // different delays, so wait for a packet from every active track.
-        if self.pending.len() == 2 {
+        if !self.interleave {
             return self.send(packet, stream);
         }
 
@@ -378,6 +502,9 @@ impl PacketSink<'_> {
 struct FallbackOutput<'a, 'b> {
     profile: EncodingProfile,
     sink: &'a mut PacketSink<'b>,
+    companions: Vec<CompanionAudio>,
+    config: &'a OutputConfig,
+    control: &'a PlaybackControl,
 }
 
 impl FrameOutput for FallbackOutput<'_, '_> {
@@ -392,6 +519,97 @@ impl FrameOutput for FallbackOutput<'_, '_> {
 
     fn encode_audio(&mut self, frame: &frame::Audio) -> Result<()> {
         self.profile
-            .audio(frame, false, |packet| self.sink.write(packet))
+            .audio(frame, false, |packet| self.sink.write(packet))?;
+        if !self.companions.is_empty() {
+            let end = frame
+                .pts()
+                .context("missing copy fallback audio timestamp")?
+                + frame.samples() as i64;
+            for companion in &mut self.companions {
+                let mut output = CompanionEncoder {
+                    encoder: &mut companion.encoder,
+                    buffer: &mut companion.buffer,
+                    sink: self.sink,
+                };
+                ExternalAudioInput::advance_copy_track(
+                    companion.input.as_mut(),
+                    self.config,
+                    &mut companion.timeline,
+                    &mut output,
+                    end,
+                    self.control,
+                )?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+struct CompanionAudio {
+    input: Option<ExternalAudioInput>,
+    encoder: AudioOutputStream,
+    buffer: AudioFrameBuffer,
+    timeline: Timeline,
+}
+
+impl CompanionAudio {
+    fn finish(&mut self, sink: &mut PacketSink<'_>) -> Result<()> {
+        for frame in self.buffer.finish()? {
+            self.encoder
+                .submit_and_drain(&frame, |packet, stream, time_base| {
+                    sink.write(EncodedPacket {
+                        packet,
+                        stream,
+                        time_base,
+                    })
+                })?;
+        }
+        self.encoder.flush_resampler(|packet, stream, time_base| {
+            sink.write(EncodedPacket {
+                packet,
+                stream,
+                time_base,
+            })
+        })?;
+        self.encoder.encoder.send_eof()?;
+        self.encoder.drain(|packet, stream, time_base| {
+            sink.write(EncodedPacket {
+                packet,
+                stream,
+                time_base,
+            })
+        })
+    }
+}
+
+struct CompanionEncoder<'a, 'b> {
+    encoder: &'a mut AudioOutputStream,
+    buffer: &'a mut AudioFrameBuffer,
+    sink: &'a mut PacketSink<'b>,
+}
+
+impl FrameOutput for CompanionEncoder<'_, '_> {
+    fn audio_frame_size(&self) -> usize {
+        self.encoder.encoder.frame_size() as usize
+    }
+
+    fn encode_video(&mut self, _frame: &frame::Video) -> Result<()> {
+        anyhow::bail!("unexpected video on an HLS alternate audio track")
+    }
+
+    fn encode_audio(&mut self, frame: &frame::Audio) -> Result<()> {
+        for frame in self.buffer.push(frame)? {
+            self.encoder
+                .submit_and_drain(&frame, |packet, stream, time_base| {
+                    self.sink.write(EncodedPacket {
+                        packet,
+                        stream,
+                        time_base,
+                    })
+                })?;
+        }
+
+        Ok(())
     }
 }

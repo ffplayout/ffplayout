@@ -48,13 +48,16 @@ pub(super) fn load<T>(config: &Config, writer: &impl SegmentWriter<T>) -> Result
 
         tracks.push((format!("{base}_vtt"), base.clone(), "vtt"));
     }
-    for (enabled, name) in [
+    let audio_names = [
         (config.shared_audio, SHARED_AUDIO_NAME),
         (config.surround_audio, SURROUND_AUDIO_NAME),
-    ] {
-        if enabled {
-            tracks.push((name.into(), format!("{name}_"), writer.extension()));
-        }
+    ]
+    .into_iter()
+    .filter_map(|(enabled, name)| enabled.then_some(name))
+    .chain(writer.additional_audio_names());
+
+    for name in audio_names {
+        tracks.push((name.into(), format!("{name}_"), writer.extension()));
     }
 
     if master.is_some() && tracks.len() != refs.len() {

@@ -352,6 +352,7 @@ impl EncodedOutput {
             height: cfg.height,
             video_bitrate: 0,
             audio_bitrate: 0,
+            format: Default::default(),
         }];
         let uses_var_stream_map = !hls_variants.is_empty() || vtt_subtitles || surround_hls;
         let variants_for_naming: &[HlsVariant] = if hls_variants.is_empty() && vtt_subtitles {
@@ -2496,6 +2497,7 @@ mod open_tests {
                 height: 240,
                 video_bitrate: 1_300_000,
                 audio_bitrate: 128_000,
+                format: Default::default(),
             },
             HlsVariant {
                 name: "low".to_string(),
@@ -2503,6 +2505,7 @@ mod open_tests {
                 height: 120,
                 video_bitrate: 600_000,
                 audio_bitrate: 96_000,
+                format: Default::default(),
             },
         ];
         let mut output = EncodedOutput::open(

@@ -25,7 +25,7 @@ use crate::{
     utils::{
         config::{
             ENGINE_AUDIO_SAMPLE_RATE, EncodingSource, HLS_COPY_CODEC_SWITCH,
-            HLS_COPY_SOURCE_VARIANTS, HLS_COPY_TRANSCODE_FALLBACK, OutputMode, PlayoutConfig,
+            HLS_COPY_SOURCE_VARIANTS, OutputMode, PlayoutConfig,
         },
         control::{PlayerCtl, control_state},
         errors::ServiceError,
@@ -220,6 +220,7 @@ async fn play_stream_copy(
     let control = PlaybackControl::default();
     let mut targets = Vec::new();
     let mut fixed_variants = None;
+    let mut fixed_audio = Vec::new();
 
     for output in config.active_outputs() {
         let mut engine = OutputConfig::new(1920, 1080, 25, ENGINE_AUDIO_SAMPLE_RATE);
@@ -241,6 +242,9 @@ async fn play_stream_copy(
                 u64::from(output.audio_bitrate) * 1_000,
             );
             fixed_variants = Some(output.hls_streams().map_err(ServiceError::Conflict)?);
+            fixed_audio = output
+                .hls_copy_audio(config.processing.stream_copy_audio_track)
+                .map_err(ServiceError::Conflict)?;
         }
         engine.channel_id = Some(id);
         engine.ffmpeg_log_level = config
@@ -299,13 +303,10 @@ async fn play_stream_copy(
     copy.select_audio_track(config.processing.stream_copy_audio_track)
         .map_err(engine_error)?;
 
-    if config.active_outputs().any(|output| {
-        output.mode == OutputMode::HLS
-            && output
-                .muxer_options
-                .get(HLS_COPY_TRANSCODE_FALLBACK)
-                .is_some_and(|value| value == "1")
-    }) {
+    if config
+        .active_outputs()
+        .any(crate::utils::config::Output::copy_transcode_fallback)
+    {
         copy.enable_transcode_fallback().map_err(engine_error)?;
     }
 
@@ -322,6 +323,10 @@ async fn play_stream_copy(
     if let Some(variants) = fixed_variants {
         copy.configure_hls_copy_ladder(variants)
             .map_err(engine_error)?;
+        if !fixed_audio.is_empty() {
+            copy.configure_hls_copy_audio(fixed_audio)
+                .map_err(engine_error)?;
+        }
     }
 
     copy.set_filler(

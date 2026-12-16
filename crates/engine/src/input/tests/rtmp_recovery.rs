@@ -389,6 +389,7 @@ fn rtmp_reception_pauses_and_reconnects_feed_three_hls_variants() -> Result<()> 
                 } else {
                     128_000
                 },
+                format: Default::default(),
             })
             .collect(),
             subtitle: server_profile.then(|| HlsSubtitle {

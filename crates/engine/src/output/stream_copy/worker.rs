@@ -52,11 +52,13 @@ impl CopyWorker {
         tracks: [Track; 2],
         selection: CopyTracks,
         control: PlaybackControl,
+        stream_pts_offset: i64,
     ) -> Result<Self> {
         Self::start_with(
             destination,
             Some(selection),
             control,
+            stream_pts_offset,
             move |target, network| target.open(&tracks, network),
         )
     }
@@ -65,6 +67,7 @@ impl CopyWorker {
         destination: &Destination,
         selection: Option<CopyTracks>,
         control: PlaybackControl,
+        stream_pts_offset: i64,
         open: impl FnOnce(&Destination, &Arc<NetworkShutdown>) -> Result<Writer> + Send + 'static,
     ) -> Result<Self> {
         let (sender, receiver) = mpsc::sync_channel::<Message>(MAX_PENDING_PACKETS);
@@ -111,6 +114,8 @@ impl CopyWorker {
                                     let index = packet.stream();
                                     let time_base = output.stream(index).context("copy output track missing")?.time_base();
 
+                                    packet.set_pts(packet.pts().map(|pts| pts.saturating_add(stream_pts_offset)));
+                                    packet.set_dts(packet.dts().map(|dts| dts.saturating_add(stream_pts_offset)));
                                     packet.rescale_ts(rescale::TIME_BASE, time_base);
 
                                     let dts = packet.dts().context("copy output packet has no DTS")?;
@@ -140,24 +145,35 @@ impl CopyWorker {
                                 running = true;
                             }
                         }
-                        Message::Configuration(boundary, [video, audio], selection) => {
-                            let Writer::Hls { output, .. } = &mut writer else {
-                                return Err(anyhow!("copy stream cannot change track configuration"));
-                            };
+                        Message::Configuration(boundary, tracks, selection) => {
+                            match writer {
+                                Writer::Hls { ref mut output, .. } => {
+                                    let [video, audio] = tracks;
+                                    output.set_copy_parameters(boundary, video.parameters, audio.parameters)?;
+                                }
+                                Writer::Stream(mut output) => {
+                                    cancellation.mark_opening();
+                                    status.set(target.id, "connecting", None);
+                                    if let Err(error) = output.write_trailer() {
+                                        log::warn!(channel = target.config.channel_id.unwrap_or_default();
+                                            "Copy output {} could not close the previous stream cleanly: {error}",
+                                            target.id);
+                                    }
+                                    drop(output);
 
-                            output.set_copy_parameters(boundary, video.parameters, audio.parameters)?;
+                                    writer = reconnect_stream(&cancellation, || target.open(&tracks, &cancellation))?;
+                                    cancellation.mark_opened();
+                                    last_dts.fill(None);
+                                    running = false;
+                                }
+                            }
                             status.set_copy_tracks(target.id, selection);
                         }
                         Message::LadderConfiguration(boundary, tracks) => {
                             let Writer::Hls { output, .. } = &mut writer else {
                                 return Err(anyhow!("copy stream cannot change variant configuration"));
                             };
-                            let mut tracks = tracks.into_iter();
-                            let parameters = std::iter::from_fn(|| {
-                                let video = tracks.next()?;
-                                let audio = tracks.next().expect("paired copy ladder tracks");
-                                Some([video.parameters, audio.parameters])
-                            }).collect();
+                            let parameters = tracks.into_iter().map(|track| track.parameters).collect();
 
                             output.set_copy_ladder_parameters(boundary, parameters)?;
                         }
@@ -272,6 +288,27 @@ impl CopyWorker {
     }
 }
 
+fn reconnect_stream<T>(
+    network: &NetworkShutdown,
+    mut open: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    let delays = [Duration::from_millis(100), Duration::from_millis(250)];
+
+    for delay in delays {
+        ensure!(!network.interrupted(), "copy output reconnect interrupted");
+        match open() {
+            Ok(writer) => return Ok(writer),
+            Err(error) if network.interrupted() => {
+                return Err(error).context("reopening copy output");
+            }
+            Err(_) => thread::sleep(delay),
+        }
+    }
+
+    ensure!(!network.interrupted(), "copy output reconnect interrupted");
+    open().context("reopening copy output")
+}
+
 impl Drop for CopyWorker {
     fn drop(&mut self) {
         self.abort();
@@ -281,6 +318,32 @@ impl Drop for CopyWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnects_after_a_temporary_failure_and_stops_when_cancelled() {
+        let network = NetworkShutdown::default();
+        let mut attempts = 0;
+        let result = reconnect_stream(&network, || {
+            attempts += 1;
+            if attempts == 1 {
+                anyhow::bail!("receiver still closing the previous connection");
+            }
+
+            Ok(())
+        });
+
+        assert!(result.is_ok());
+        assert_eq!(attempts, 2);
+
+        let result = reconnect_stream(&network, || -> Result<()> {
+            attempts += 1;
+            network.cancel();
+            anyhow::bail!("interrupted");
+        });
+
+        assert!(result.is_err());
+        assert_eq!(attempts, 3);
+    }
 
     #[test]
     fn quantized_dts_advances_in_the_muxer_time_base() {

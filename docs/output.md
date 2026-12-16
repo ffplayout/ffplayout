@@ -477,48 +477,94 @@ segment. MPEG-TS uses H.264 and AAC. Native fMP4 can copy H.264, HEVC or AV1 wit
 AAC or Opus when the destination player supports the combination. **Allow
 codec changes** is an explicit opt-in for native fMP4 with muxed audio. The
 player must support the codecs and their transitions during playback. Test
-the intended devices and browsers before using mixed-codec playlists.
+the intended devices and browsers before using mixed-codec playlists. A local
+FFmpeg playback test failed to decode across H.264/HEVC and AAC/Opus transitions
+even though the individual fragments decoded successfully.
 
-Two options are available for a channel with one native HLS output and source
-audio track 1. Enable one or both options under the output's HLS settings.
+Two options are available for a channel with one native HLS output. Enable one
+or both options under the output's HLS settings.
 
 - **Transcode incompatible clips** derives the output codec families, dimensions,
   frame rate and sample rate from the first clip. It supports H.264, HEVC and
   AV1 video plus mono or stereo AAC or Opus. Native MPEG-TS output still uses
   H.264 and AAC. A later incompatible local clip is transcoded and published
   with a discontinuity in the same HLS output. Compatible clips are copied.
-  Fallback sources can have one video and at most one audio track. The FFmpeg
-  build must provide the matching encoder: libx264, libx265, SVT-AV1 or
+  Fallback sources can have one video track and multiple audio tracks.
+  ffplayout uses the configured source audio track number when transcoding.
+  The FFmpeg build must provide the matching encoder: libx264, libx265, SVT-AV1 or
   libaom-av1 for video, and AAC or libopus for audio.
-- **Keep HLS source variants** reads local master playlists with up to eight
-  aligned fMP4 or MPEG-TS variants. The master can provide muxed audio or
-  declare one shared audio rendition. The output preserves variant order,
-  bandwidth, resolution and the shared track's title and language. ffplayout
-  reads missing MPEG-TS parameters from compressed packets. Use separate
-  source and output directories. Across clips, the playlist names, audio
+- **Keep HLS source variants** reads local or HTTP(S) master playlists with up
+  to eight aligned fMP4 or MPEG-TS variants. HTTP(S) variant copy requires a
+  finite source playlist. The master can provide muxed audio or a common
+  group of up to eight separate audio renditions. Packet copy preserves each
+  rendition's audio, name, language and selection flags when a group has
+  multiple tracks. It also preserves video variant order, bandwidth and resolution. ffplayout
+  reads missing MPEG-TS parameters from compressed packets. Keep the output
+  directory separate from the source master and its rendition playlists.
+  Across clips, the playlist names, audio
   groups and codec parameters must match for packet copy, and each variant
   must cover the scheduled interval. Use aligned keyframes for clip boundaries. The output
   is `master.m3u8`. A program with single-stream sources continues to use the
-  normal copy path.
+  normal copy path. Source variant copy on its own requires source audio track 1.
 
 Enable both options to use a fixed ladder from the output settings. Set the
 base resolution, program frame rate, video and audio encoders, encoder options
 and bitrates. Add up to seven additional variants with their own resolutions and
-bitrates. The selected encoders apply to every variant. MPEG-TS uses H.264
+bitrates. Each additional variant can override the frame rate, sample rate
+and channel layout. The frame rate cannot exceed the program rate and must
+align with the program clock at every segment boundary. For example, 25 and
+15 fps can share a two-second segment grid. Supported sample rates are 32,
+44.1 and 48 kHz, subject to encoder support. Layouts are mono, stereo and
+5.1. Shared audio uses one common format. The selected encoders apply to
+every variant. MPEG-TS uses H.264
 and AAC. fMP4 supports H.264, HEVC or AV1 with AAC or Opus. Enable shared
 audio to encode one stereo track for the whole ladder.
 
+The API stores each additional variant as a string. For example,
+`low:640x360:800k:96k:15:44100:mono` selects 15 fps and 44.1 kHz mono.
+Omitted fields use the existing program defaults.
+
 An ordinary media file can start the output. ffplayout transcodes it once
 through the program decoder and encodes the configured variants on a common
-clock. A compatible local HLS master with variants in the configured order,
+clock. A compatible HLS master with variants in the configured order,
 matching codecs, frame rate, resolution and audio topology can then be
 copied if the in-point is a common keyframe, the packets cover the
 requested interval through the out-point, and common keyframes meet the
 configured segment duration. ffplayout transcodes the first variant and its
 associated audio when these conditions cannot be verified within the packet
-probe budget. Subtitle groups in the source master are ignored.
+probe budget. When the source audio track number is greater than 1, ffplayout
+transcodes the first variant with the selected track. For a master with a
+single alternate audio rendition, the track number applies inside that
+rendition. If the first variant's audio group lists multiple alternatives,
+the number selects a rendition in manifest order and ffplayout transcodes its
+first audio track. At most one rendition in that group may omit its URI.
+Multiple embedded renditions cannot be mapped unambiguously to audio streams.
+The output audio layout still follows the output settings.
+
+With shared audio enabled, **Additional HLS audio tracks** adds up to seven
+tracks to the fixed ladder. Assign each track a source ordinal, a title and
+an optional language. The existing source audio track setting selects the
+default track. Additional tracks reserve the playlist names `audio_2` through `audio_8`
+as needed. For ordinary files the ordinal selects an embedded track.
+For a master with multiple alternate audios it selects a rendition from the
+first variant's group. An unavailable additional track plays silence for
+that clip. The output keeps the same names, sample rate and stereo layout
+across transcode clips. A source master whose track order and parameters
+match the configured ladder can still be copied.
+Subtitle and closed-caption groups in the source master are ignored when
+using a fixed ladder.
 The output names, resolutions, codec families and bitrates come from the
 configuration throughout.
+
+For a channel with one RTMP, SRT or UDP output, **Transcode incompatible
+clips** is available in the stream output settings. It derives the encoding
+profile from the first compatible clip and uses it to transcode incompatible
+local clips. The destination muxer must support the resulting codecs. On a
+track configuration change or when entering a fresh encoder, ffplayout reopens
+the muxer. It preserves the program clock across the transition. If the
+receiver briefly refuses the connection, ffplayout retries up to twice. RTMP
+and SRT receivers must accept a new connection, so viewers may see a brief interruption.
+UDP uses the MPEG-TS discontinuity indicator when the muxer reopens.
 
 The output status shows whether Stream copy is running, the selected audio
 track and the source codecs. For a known incompatible stream muxer, the

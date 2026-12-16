@@ -241,16 +241,12 @@ pub(crate) fn play_clip_with_audio_track<O: FrameOutput>(
     // the external audio trim against the same video origin as playout.
     let shared_origin = if external_audio_path.is_some() && audio_track.is_some() && !source_is_live
     {
-        let input = input_options.open(path, Some(playback_control))?;
-
-        Some(
-            input
-                .streams()
-                .filter(|stream| stream.parameters().medium() == media::Type::Video)
-                .filter_map(|stream| pipeline::stream_start_us(&stream))
-                .min()
-                .unwrap_or(0),
-        )
+        Some(copy_input_origin(
+            path,
+            input_options,
+            playback_control,
+            None,
+        )?)
     } else {
         None
     };
@@ -265,6 +261,7 @@ pub(crate) fn play_clip_with_audio_track<O: FrameOutput>(
                 playback_control,
                 audio_track,
                 shared_origin,
+                shared_origin.map(|_| input_options),
             )
             .with_context(|| format!("failed to open external audio {audio_path} for {path}"))
         })
@@ -313,6 +310,28 @@ pub(crate) fn play_clip_with_audio_track<O: FrameOutput>(
     }
 
     result
+}
+
+pub(crate) fn copy_input_origin(
+    path: &str,
+    options: &crate::SourceInputOptions,
+    control: &PlaybackControl,
+    embedded_track: Option<usize>,
+) -> Result<i64> {
+    let input = options.open(path, Some(control))?;
+    let audio_index = embedded_track
+        .and_then(|ordinal| selected_audio_stream(&input, Some(ordinal)))
+        .map(|stream| stream.index());
+
+    Ok(input
+        .streams()
+        .filter(|stream| {
+            stream.parameters().medium() == media::Type::Video
+                || audio_index == Some(stream.index())
+        })
+        .filter_map(|stream| pipeline::stream_start_us(&stream))
+        .min()
+        .unwrap_or(0))
 }
 
 fn should_loop_input(source_is_live: bool, duration_seconds: Option<f64>) -> bool {
@@ -2086,8 +2105,67 @@ impl ExternalAudioInput {
         playback_control: &PlaybackControl,
         audio_track: Option<usize>,
         shared_origin_us: Option<i64>,
+        input_options: Option<&crate::SourceInputOptions>,
     ) -> Result<Self> {
-        let mut input = open_playback_input(path, playback_control)?;
+        let input = match input_options {
+            Some(options) => options.open(path, Some(playback_control))?,
+            None => open_playback_input(path, playback_control)?,
+        };
+
+        Self::from_input(
+            input,
+            path,
+            cfg,
+            timeline,
+            seek_seconds,
+            duration_seconds,
+            audio_track,
+            shared_origin_us,
+        )
+    }
+
+    pub(crate) fn open_copy_track(
+        path: &str,
+        cfg: &OutputConfig,
+        options: &crate::SourceInputOptions,
+        control: &PlaybackControl,
+        (seek, duration): (f64, f64),
+        (ordinal, seekable): (usize, bool),
+        origin: i64,
+    ) -> Result<Option<Self>> {
+        let mut input = options.open(path, Some(control))?;
+        if selected_audio_stream(&input, Some(ordinal)).is_none() {
+            return Ok(None);
+        }
+        if seekable && seek > 0.0 {
+            seek_input_at(&mut input, seek, origin)
+                .with_context(|| format!("seeking additional copy audio track in {path}"))?;
+        }
+
+        Self::from_input(
+            input,
+            path,
+            cfg,
+            &Timeline::new(),
+            Some(seek),
+            Some(duration),
+            Some(ordinal),
+            Some(origin),
+        )
+        .map(Some)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_input(
+        mut input: format::context::Input,
+        path: &str,
+        cfg: &OutputConfig,
+        timeline: &Timeline,
+        seek_seconds: Option<f64>,
+        duration_seconds: Option<f64>,
+        audio_track: Option<usize>,
+        shared_origin_us: Option<i64>,
+    ) -> Result<Self> {
         let container_duration_us = (input.duration() > 0).then_some(input.duration());
         let seek_seconds = (!is_live_input(path)).then_some(seek_seconds).flatten();
 
@@ -2134,6 +2212,28 @@ impl ExternalAudioInput {
             eof: false,
             leading_silence,
         })
+    }
+
+    pub(crate) fn advance_copy_track<O: FrameOutput>(
+        input: Option<&mut Self>,
+        cfg: &OutputConfig,
+        timeline: &mut Timeline,
+        output: &mut O,
+        target: i64,
+        control: &PlaybackControl,
+    ) -> Result<()> {
+        if let Some(input) = input {
+            input.decode_until(cfg, timeline, output, Some(target), &mut 0, control)
+        } else {
+            let samples = target.saturating_sub(timeline.audio_pts);
+            write_silence(
+                cfg.sample_rate,
+                cfg.program_audio_layout.ffmpeg(),
+                timeline,
+                output,
+                samples,
+            )
+        }
     }
 
     fn decode_until<O: FrameOutput>(
@@ -3256,6 +3356,7 @@ mod tests {
             &control,
             Some(0),
             Some(origin),
+            None,
         )
         .unwrap();
 

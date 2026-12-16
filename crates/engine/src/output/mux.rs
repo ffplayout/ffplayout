@@ -42,6 +42,10 @@ impl NetworkShutdown {
         }
     }
 
+    pub(super) fn mark_opening(&self) {
+        self.opened.store(false, Ordering::Release);
+    }
+
     pub(super) fn mark_opened(&self) {
         self.opened.store(true, Ordering::Release);
     }

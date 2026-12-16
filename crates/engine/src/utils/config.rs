@@ -148,6 +148,91 @@ pub struct HlsVariant {
     pub height: u32,
     pub video_bitrate: u64,
     pub audio_bitrate: u64,
+    pub format: HlsVariantFormat,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HlsCopyAudioTrack {
+    pub source_track: u32,
+    pub title: String,
+    #[serde(default)]
+    pub language: String,
+}
+
+impl HlsCopyAudioTrack {
+    /// Zero-based index among the additional tracks, after the primary audio.
+    pub fn playlist_name(index: usize) -> String {
+        format!("audio_{}", index + 2)
+    }
+
+    pub fn validate_group(tracks: &[Self], primary: u32) -> Result<(), String> {
+        let mut ordinals = std::collections::BTreeSet::from([primary]);
+        let mut titles = std::collections::BTreeSet::from(["Program audio"]);
+
+        if tracks.len() > 7
+            || tracks.iter().any(|track| {
+                !(1..=64).contains(&track.source_track)
+                    || !ordinals.insert(track.source_track)
+                    || track.title.trim().is_empty()
+                    || track.title.len() > 128
+                    || track.title.contains(['"', '\r', '\n'])
+                    || !titles.insert(track.title.as_str())
+                    || track.language.len() > 35
+                    || !track
+                        .language
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            })
+        {
+            return Err("HLS copy supports up to seven additional audio tracks with unique source ordinals and titles and valid language tags".into());
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HlsVariantFormat {
+    pub frame_rate: Option<Rational>,
+    pub sample_rate: Option<u32>,
+    pub audio_layout: Option<ProgramAudioLayout>,
+}
+
+impl HlsVariantFormat {
+    pub fn validate(
+        self,
+        program_rate: Rational,
+        segment_seconds: u32,
+        shared_audio: bool,
+    ) -> Result<(), String> {
+        if shared_audio && (self.sample_rate.is_some() || self.audio_layout.is_some()) {
+            return Err("shared HLS audio uses one common sample rate and layout".into());
+        }
+
+        if self
+            .sample_rate
+            .is_some_and(|rate| !matches!(rate, 32_000 | 44_100 | 48_000))
+        {
+            return Err("variant sample rate must be 32000, 44100 or 48000 Hz".into());
+        }
+
+        if let Some(rate) = self.frame_rate
+            && (!(10.0..=60.0).contains(&f64::from(rate))
+                || program_rate.denominator() <= 0
+                || rate.denominator() <= 0
+                || f64::from(rate) > f64::from(program_rate)
+                || [program_rate, rate].iter().any(|r| {
+                    (i64::from(segment_seconds) * i64::from(r.numerator()))
+                        % i64::from(r.denominator())
+                        != 0
+                }) && rate != program_rate)
+        {
+            return Err("HLS variant frame rate must be at most the program rate and share its keyframe grid at each segment boundary".into());
+        }
+
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,10 +285,39 @@ impl FromStr for HlsVariant {
         let video_bitrate = parts
             .next()
             .ok_or_else(|| "missing variant video bitrate".to_string())?;
-        let audio_bitrate = parts.next().unwrap_or("128k");
+        let audio_bitrate = parts
+            .next()
+            .filter(|part| !part.is_empty())
+            .unwrap_or("128k");
+        let frame_rate = parts
+            .next()
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                part.parse::<f64>()
+                    .ok()
+                    .filter(|fps| (10.0..=60.0).contains(fps))
+                    .and_then(program_frame_rate)
+                    .ok_or("variant frame rate must be between 10 and 60 fps")
+            })
+            .transpose()?;
+        let sample_rate = parts
+            .next()
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                part.parse::<u32>()
+                    .ok()
+                    .filter(|rate| matches!(rate, 32_000 | 44_100 | 48_000))
+                    .ok_or("variant sample rate must be 32000, 44100 or 48000 Hz")
+            })
+            .transpose()?;
+        let audio_layout = parts
+            .next()
+            .filter(|part| !part.is_empty())
+            .map(str::parse)
+            .transpose()?;
 
         if parts.next().is_some() {
-            return Err("expected NAME:WIDTHxHEIGHT:VIDEO_BITRATE[:AUDIO_BITRATE]".to_string());
+            return Err("expected NAME:WIDTHxHEIGHT:VIDEO_BITRATE[:AUDIO_BITRATE[:FPS[:SAMPLE_RATE[:AUDIO_LAYOUT]]]]".to_string());
         }
 
         let (width, height) = resolution
@@ -225,6 +339,11 @@ impl FromStr for HlsVariant {
             height,
             video_bitrate: parse_bitrate(video_bitrate)?,
             audio_bitrate: parse_bitrate(audio_bitrate)?,
+            format: HlsVariantFormat {
+                frame_rate,
+                sample_rate,
+                audio_layout,
+            },
         })
     }
 }
@@ -542,6 +661,22 @@ pub enum StreamType {
 }
 
 impl StreamType {
+    /// Returns the built-in stream type for a supported transport URL.
+    pub fn from_network_url(url: &str) -> Option<Self> {
+        let (scheme, endpoint) = url.trim().split_once("://")?;
+
+        if endpoint.is_empty() {
+            return None;
+        }
+
+        match scheme {
+            "rtmp" | "rtmps" => Some(Self::Rtmp),
+            "srt" => Some(Self::Srt),
+            "udp" => Some(Self::Udp),
+            _ => None,
+        }
+    }
+
     pub fn muxer(self, custom_format: &str) -> &str {
         match self {
             Self::Rtmp => "flv",

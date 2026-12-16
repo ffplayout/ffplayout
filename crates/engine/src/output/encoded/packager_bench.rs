@@ -154,6 +154,7 @@ fn compare_hls_packagers() -> Result<()> {
         height,
         video_bitrate: bitrate,
         audio_bitrate: 128_000,
+        format: Default::default(),
     })
     .collect();
     let output_format = EncodedFormat::Hls {

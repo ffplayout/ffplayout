@@ -998,6 +998,367 @@ fn hls_transcodes_only_the_incompatible_clip() {
 }
 
 #[test]
+fn udp_copy_fallback_reopens_the_muxer_without_resetting_the_program_clock() -> Result<()> {
+    use std::{
+        net::UdpSocket,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests_assets/storage/media_mix/short_audio.mp4");
+    let alternative = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests_assets/storage/media_mix/with_audio.mp4");
+    let socket = UdpSocket::bind("127.0.0.1:0")?;
+    let address = socket.local_addr()?;
+    socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+    let stopped = Arc::new(AtomicBool::new(false));
+    let stop_receiver = Arc::clone(&stopped);
+    let receiver = thread::spawn(move || {
+        let mut transport = Vec::new();
+        let mut buffer = [0; 2048];
+
+        loop {
+            match socket.recv(&mut buffer) {
+                Ok(size) => transport.extend_from_slice(&buffer[..size]),
+                Err(_) if stop_receiver.load(Ordering::Acquire) => break transport,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(error) => panic!("receiving UDP output: {error}"),
+            }
+        }
+    });
+
+    let result = (|| -> Result<()> {
+        let target = CopyTarget::Stream {
+            path: format!("udp://{address}"),
+            muxer: "mpegts".into(),
+        };
+        let config = OutputConfig::new(1280, 720, 25, 48_000);
+        let mut copy = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default())?;
+        copy.paced = false;
+        copy.enable_transcode_fallback()?;
+        let options = SourceInputOptions::default();
+
+        assert!(copy.play_clip(source.to_str().unwrap(), &options, 0.0, 2.0)?);
+        let original = copy.tracks.as_ref().unwrap()[0].clone();
+        assert!(copy.play_clip(alternative.to_str().unwrap(), &options, 0.0, 2.0)?);
+        let encoded = &copy.tracks.as_ref().unwrap()[0];
+        assert_eq!(encoded.parameters.id(), original.parameters.id());
+        assert!(!encoded.matches(&original));
+        assert!(copy.play_clip(source.to_str().unwrap(), &options, 0.0, 2.0)?);
+        assert!(copy.tracks.as_ref().unwrap()[0].matches(&original));
+        assert!(copy.timeline.abs_diff(6_000_000) <= 10);
+        copy.finish()
+    })();
+
+    stopped.store(true, Ordering::Release);
+    let transport = receiver.join().unwrap();
+    result?;
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("received.ts");
+    fs::write(&path, transport)?;
+    let mut input = format::input(&path)?;
+    let mut video_pts = input
+        .packets()
+        .filter_map(|(stream, packet)| {
+            if stream.parameters().medium() == media::Type::Video {
+                packet
+                    .pts()
+                    .map(|pts| pts.rescale(stream.time_base(), rescale::TIME_BASE))
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    video_pts.sort_unstable();
+    assert!(video_pts.len() >= 145);
+    assert!(video_pts[0].abs_diff(1_000_000) <= 80_000);
+    assert!(
+        video_pts
+            .windows(2)
+            .all(|pair| (1..=160_000).contains(&(pair[1] - pair[0]))),
+        "video PTS must cover every reconnect without overlaps or gaps wider than four frames"
+    );
+    assert!(
+        video_pts.last().unwrap() - video_pts[0] >= 5_800_000,
+        "received timestamps from {} to {} across {} packets",
+        video_pts[0],
+        video_pts.last().unwrap(),
+        video_pts.len()
+    );
+
+    Ok(())
+}
+
+#[test]
+fn rtmp_copy_fallback_keeps_timestamps_across_connections() -> Result<()> {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    check_connected_copy_fallback(&format!("rtmp://127.0.0.1:{port}/live/copy"), "flv")
+}
+
+#[test]
+fn srt_copy_fallback_keeps_timestamps_across_connections() -> Result<()> {
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    check_connected_copy_fallback(&format!("srt://127.0.0.1:{port}"), "mpegts")
+}
+
+fn check_connected_copy_fallback(url: &str, muxer: &'static str) -> Result<()> {
+    use crate::utils::helper::{network_input_options, open_configured_input};
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests_assets/storage/media_mix/short_audio.mp4");
+    let alternative = source.with_file_name("with_audio.mp4");
+    let receive_url = if muxer == "flv" {
+        url.to_owned()
+    } else {
+        format!("{url}?mode=listener&listen_timeout=1500000&timeout=450000")
+    };
+    let (ready, listening) = std::sync::mpsc::channel();
+    let receiver = thread::spawn(move || -> Result<Vec<(i64, i64, usize)>> {
+        let mut spans = Vec::new();
+        for connection in 0..3 {
+            let mut options = network_input_options(&receive_url);
+            if muxer == "flv" {
+                options.set("listen", "1");
+                options.set("timeout", "2");
+            }
+
+            if connection == 0 {
+                ready.send(())?;
+            }
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let mut input = open_configured_input(
+                &receive_url,
+                move || Instant::now() > deadline,
+                options,
+                Some(muxer),
+                std::iter::empty::<&str>(),
+                false,
+            )
+            .with_context(|| format!("opening receiver connection {connection}"))?;
+            let mut pts = Vec::new();
+            let mut packet = Packet::empty();
+            while packet.read(&mut input).is_ok() {
+                if let Some(stream) = input.stream(packet.stream())
+                    && stream.parameters().medium() == media::Type::Video
+                    && let Some(timestamp) = packet.pts()
+                {
+                    pts.push(timestamp.rescale(stream.time_base(), rescale::TIME_BASE));
+                }
+                packet = Packet::empty();
+            }
+            spans.push((
+                *pts.iter().min().context("missing received video")?,
+                *pts.iter().max().context("missing received video")?,
+                pts.len(),
+            ));
+        }
+
+        Ok(spans)
+    });
+
+    listening.recv_timeout(Duration::from_secs(2))?;
+    // The demuxer enters its blocking accept immediately after signalling.
+    thread::sleep(Duration::from_millis(150));
+    let send = (|| -> Result<()> {
+        let target = CopyTarget::Stream {
+            path: url.into(),
+            muxer: muxer.into(),
+        };
+        let config = OutputConfig::new(1280, 720, 25, 48_000);
+        let mut copy = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default())?;
+        copy.enable_transcode_fallback()?;
+        for path in [&source, &alternative, &source] {
+            ensure!(
+                copy.play_clip(
+                    path.to_str().unwrap(),
+                    &SourceInputOptions::default(),
+                    0.0,
+                    2.0
+                )?,
+                "copy fallback interrupted"
+            );
+        }
+
+        assert_eq!(copy.timeline, 6_000_000);
+        copy.finish()
+    })();
+
+    let receive = receiver.join().expect("copy receiver thread panicked");
+    let spans = receive.with_context(|| format!("sender result: {send:?}"))?;
+    send?;
+
+    for (index, (first, last, packets)) in spans.into_iter().enumerate() {
+        let expected = 1_000_000 + index as i64 * 2_000_000;
+
+        ensure!(
+            first.abs_diff(expected) <= 120_000 && last >= expected + 1_680_000 && packets >= 40,
+            "unexpected {muxer} timestamps for connection {index}: {first} to {last} ({packets} packets)"
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn hls_transcode_fallback_encodes_the_selected_nondefault_audio_track() {
+    let directory = tempfile::tempdir().unwrap();
+    let baseline = directory.path().join("baseline.mp4");
+    let alternative = directory.path().join("alternative.mp4");
+
+    for (path, size, second_audio) in [
+        (
+            &baseline,
+            "color=size=1280x720:rate=25",
+            "anullsrc=r=48000:cl=stereo",
+        ),
+        (
+            &alternative,
+            "color=size=320x180:rate=25",
+            "sine=frequency=1000:sample_rate=48000",
+        ),
+    ] {
+        let Ok(result) = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                size,
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+                "-f",
+                "lavfi",
+                "-i",
+                second_audio,
+                "-t",
+                "3",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-map",
+                "2:a",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-c:a",
+                "aac",
+                "-ac",
+                "2",
+                "-disposition:a:0",
+                "default",
+                "-disposition:a:1",
+                "0",
+            ])
+            .arg(path)
+            .output()
+        else {
+            return;
+        };
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    for fixed in [false, true] {
+        let output = directory
+            .path()
+            .join(if fixed { "fixed" } else { "derived" });
+        fs::create_dir(&output).unwrap();
+        let playlist = output.join("primary.m3u8");
+        let target = CopyTarget::Hls {
+            path: playlist.to_string_lossy().into_owned(),
+            segment_seconds: 2,
+            list_size: 6,
+        };
+        let config = OutputConfig::new(1280, 720, 25, 48_000)
+            .with_muxer_options([("hls_segment_type".into(), "fmp4".into())].into());
+        let mut copy =
+            StreamCopy::new(vec![(1, target, config)], PlaybackControl::default()).unwrap();
+
+        copy.paced = false;
+        copy.select_audio_track(2).unwrap();
+        copy.enable_transcode_fallback().unwrap();
+        if fixed {
+            copy.enable_hls_source_variants().unwrap();
+            copy.configure_hls_copy_ladder(vec![crate::HlsVariant {
+                name: "primary".into(),
+                width: 1280,
+                height: 720,
+                video_bitrate: 800_000,
+                audio_bitrate: 128_000,
+                format: Default::default(),
+            }])
+            .unwrap();
+        } else {
+            assert!(
+                copy.play_clip(
+                    baseline.to_str().unwrap(),
+                    &SourceInputOptions::default(),
+                    0.0,
+                    2.0
+                )
+                .unwrap()
+            );
+        }
+
+        assert!(
+            copy.play_clip(
+                alternative.to_str().unwrap(),
+                &SourceInputOptions::default(),
+                0.0,
+                2.0
+            )
+            .unwrap()
+        );
+        copy.finish().unwrap();
+
+        let manifest = fs::read_to_string(&playlist).unwrap();
+        if !manifest.contains("#EXT-X-ENDLIST") {
+            fs::write(&playlist, format!("{manifest}\n#EXT-X-ENDLIST\n")).unwrap();
+        }
+
+        let pcm = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&playlist)
+            .args(["-map", "0:a", "-f", "s16le", "-"])
+            .output()
+            .unwrap();
+        assert!(
+            pcm.status.success(),
+            "{}",
+            String::from_utf8_lossy(&pcm.stderr)
+        );
+        assert!(
+            pcm.stdout
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .any(|&sample| { i16::from_le_bytes(sample).unsigned_abs() > 500 }),
+            "expected the tone from the selected second track"
+        );
+    }
+}
+
+#[test]
 fn hls_transcode_fallback_preserves_hevc_and_opus() {
     check_non_avc_fallback(
         "libx265",
@@ -1137,6 +1498,89 @@ fn configured_fmp4_ladder_starts_with_a_regular_clip() {
 }
 
 #[test]
+fn configured_ladder_converts_rendition_frame_rate_sample_rate_and_layout() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests_assets/storage/media_mix/short_audio.mp4");
+    let options = SourceInputOptions::default();
+    for container in ["fmp4", "mpegts"] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut copy = fixed_test_output(directory.path());
+        copy.paced = false;
+        copy.destinations[0]
+            .config
+            .muxer_options
+            .insert("hls_segment_type".into(), container.into());
+        let variants = [
+            "primary:160x96:400k:128k",
+            "low:80x48:200k:64k:15:44100:mono",
+            "surround:80x48:200k:256k:20:32000:5.1",
+        ]
+        .map(|spec| spec.parse::<crate::HlsVariant>().unwrap());
+
+        copy.configure_hls_copy_ladder(variants.to_vec()).unwrap();
+        assert!(
+            copy.play_clip(input.to_str().unwrap(), &options, 0.0, 4.0)
+                .unwrap()
+        );
+        assert_eq!(copy.timeline, 4_000_000);
+        copy.finish().unwrap();
+
+        for (name, fps, rate, channels) in [
+            ("primary", 25, 48000, 2),
+            ("low", 15, 44100, 1),
+            ("surround", 20, 32000, 6),
+        ] {
+            let playlist = directory.path().join(format!("{name}.m3u8"));
+            let manifest = fs::read_to_string(&playlist).unwrap();
+            assert_eq!(manifest.matches("#EXTINF:").count(), 2);
+
+            fs::write(&playlist, format!("{manifest}\n#EXT-X-ENDLIST\n")).unwrap();
+            let mut input = format::input(&playlist).unwrap();
+            let video = input.streams().best(media::Type::Video).unwrap();
+            let audio = input.streams().best(media::Type::Audio).unwrap();
+            let audio_index = audio.index();
+            let audio = audio.parameters();
+            // SAFETY: the live audio parameter wrapper owns the reference.
+            let audio = unsafe { &*audio.as_ptr() };
+            assert_eq!(
+                (audio.sample_rate, audio.ch_layout.nb_channels),
+                (rate, channels)
+            );
+
+            let video_index = video.index();
+            let mut keyframes = Vec::new();
+            let mut first_audio_pts = i64::MAX;
+            let mut last_audio_end = i64::MIN;
+            let mut count = 0;
+            for (stream, packet) in input.packets() {
+                let pts = packet
+                    .pts()
+                    .unwrap()
+                    .rescale(stream.time_base(), rescale::TIME_BASE);
+                if stream.index() == video_index {
+                    count += 1;
+                    if packet.is_key() {
+                        keyframes.push(pts);
+                    }
+                } else if stream.index() == audio_index {
+                    let duration = packet
+                        .duration()
+                        .rescale(stream.time_base(), rescale::TIME_BASE);
+                    first_audio_pts = first_audio_pts.min(pts);
+                    last_audio_end = last_audio_end.max(pts + duration);
+                }
+            }
+
+            assert_eq!(count, fps * 4);
+            assert_eq!(keyframes.len(), 2);
+            assert_eq!(keyframes[1] - keyframes[0], 2_000_000);
+            assert!(first_audio_pts.abs_diff(keyframes[0]) <= 80_000);
+            assert!(last_audio_end.abs_diff(keyframes[0] + 4_000_000) <= 100_000);
+        }
+    }
+}
+
+#[test]
 fn configured_transport_ladder_starts_with_a_regular_clip_and_shared_audio() {
     check_hls_source_ladder(true, "mpegts", "mpegts", true);
 }
@@ -1210,6 +1654,7 @@ fn configured_fmp4_ladder_uses_the_selected_video_and_opus_encoders() {
                     height,
                     video_bitrate: 400_000,
                     audio_bitrate: 96_000,
+                    format: Default::default(),
                 })
                 .collect(),
         )
@@ -1425,6 +1870,569 @@ fn configured_ladder_plays_rollover_filler() {
     assert!(media.matches("#EXTINF:").count() >= 2);
 }
 
+#[test]
+fn navigation_interrupts_a_stalled_http_master_without_stopping_the_ladder() -> Result<()> {
+    use std::{io::Read, net::TcpListener, sync::mpsc};
+
+    let directory = tempfile::tempdir()?;
+    let mut copy = fixed_test_output(directory.path());
+    let control = copy.control.clone();
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}/master.m3u8", listener.local_addr()?);
+    let (release, wait) = mpsc::channel();
+
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        socket.read_exact(&mut [0; 1]).unwrap();
+        control.begin_navigation().unwrap().commit();
+        wait.recv_timeout(Duration::from_secs(3)).unwrap();
+    });
+    let result = copy.play_clip(&url, &SourceInputOptions::default(), 0.0, 1.0);
+
+    release.send(())?;
+    server.join().unwrap();
+    assert!(!result?);
+    assert!(!copy.control.copy_io_interrupted());
+    assert_eq!(copy.timeline, 0);
+    assert!(!copy.opened);
+    assert!(
+        copy.play_clip("missing.m3u8", &SourceInputOptions::default(), 0.0, 1.0)
+            .is_err()
+    );
+
+    Ok(())
+}
+
+#[test]
+fn local_media_playlist_cannot_be_its_own_ladder_output() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let playlist = directory.path().join("primary.m3u8");
+    let text = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nclip.ts\n#EXT-X-ENDLIST\n";
+
+    fs::write(&playlist, text)?;
+
+    for fixed in [false, true] {
+        let mut copy = fixed_test_output(directory.path());
+
+        if !fixed {
+            copy.fixed_variants.clear();
+            copy.fallback_enabled = false;
+        }
+
+        let error = copy
+            .play_clip(
+                playlist.to_str().unwrap(),
+                &SourceInputOptions::default(),
+                0.0,
+                2.0,
+            )
+            .unwrap_err();
+
+        assert!(error.to_string().contains("separate directories"));
+        assert!(!copy.opened);
+        assert_eq!(fs::read_to_string(&playlist)?, text);
+    }
+
+    Ok(())
+}
+
+#[test]
+fn fixed_ladder_rejects_ambiguous_embedded_audio_before_opening_the_video() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let output = directory.path().join("output");
+    let playlist = directory.path().join("master.m3u8");
+    let mut copy = fixed_test_output(&output);
+
+    fs::create_dir(&output)?;
+    fs::write(
+        &playlist,
+        concat!(
+            "#EXTM3U\n",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"main\",NAME=\"Deutsch\"\n",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"main\",NAME=\"English\"\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=400000,AUDIO=\"main\"\nvideo.m3u8\n"
+        ),
+    )?;
+    copy.select_audio_track(2)?;
+
+    let error = copy
+        .play_clip(
+            playlist.to_str().unwrap(),
+            &SourceInputOptions::default(),
+            0.0,
+            2.0,
+        )
+        .unwrap_err();
+
+    assert!(error.to_string().contains("ambiguous HLS audio group"));
+    assert!(!copy.opened);
+
+    Ok(())
+}
+
+#[test]
+fn http_master_uses_redirected_base_and_selects_alternate_audio() -> Result<()> {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::{TcpListener, TcpStream},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    let directory = tempfile::tempdir()?;
+    let media = directory.path().join("media");
+    let output = directory.path().join("output");
+    fs::create_dir(&media)?;
+    fs::create_dir(&output)?;
+
+    if !write_alternate_audio_master(&media, "fmp4")? {
+        return Ok(());
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let stopped = Arc::new(AtomicBool::new(false));
+    let stop_server = Arc::clone(&stopped);
+    let server = thread::spawn(move || -> std::io::Result<()> {
+        for socket in listener.incoming() {
+            if stop_server.load(Ordering::Acquire) {
+                break;
+            }
+
+            let mut socket = BufReader::new(socket?);
+            socket
+                .get_mut()
+                .set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut line = String::new();
+            socket.read_line(&mut line)?;
+            let Some(path) = line.split_whitespace().nth(1).map(str::to_owned) else {
+                continue;
+            };
+
+            loop {
+                line.clear();
+                if socket.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+
+            let socket = socket.get_mut();
+            if let Some(name) = path.strip_prefix("/media/") {
+                if let Ok(data) = fs::read(media.join(name)) {
+                    let _ = write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        data.len()
+                    )
+                    .and_then(|()| socket.write_all(&data));
+                } else {
+                    let _ = socket.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            } else if path == "/archive/master.m3u8" {
+                let manifest = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000\n../media/v2.m3u8\n";
+
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{manifest}",
+                    manifest.len()
+                );
+            } else if matches!(path.as_str(), "/single.m3u8" | "/multiple.m3u8") {
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 302 Found\r\nLocation: /media{path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+            } else {
+                let _ = socket.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        }
+
+        Ok(())
+    });
+
+    let played = (|| -> Result<()> {
+        let mut overlapping = fixed_test_output(&output);
+        overlapping.destinations[0].target = CopyTarget::Hls {
+            path: format!("http://{address}/media/v2.m3u8"),
+            segment_seconds: 2,
+            list_size: 6,
+        };
+        let error = overlapping
+            .play_clip(
+                &format!("http://{address}/archive/master.m3u8"),
+                &SourceInputOptions::default(),
+                0.0,
+                2.0,
+            )
+            .unwrap_err();
+
+        assert!(error.to_string().contains("source master and renditions"));
+        assert!(overlapping.destinations[0].worker.is_none());
+
+        for (ordinal, name) in [(1, "single"), (2, "multiple")] {
+            let path = output.join(name);
+            fs::create_dir(&path)?;
+            let mut copy = fixed_test_output(&path);
+            copy.destinations[0]
+                .config
+                .muxer_options
+                .insert("hls_shared_audio".into(), "1".into());
+            copy.fixed_variants[0].width = 160;
+            copy.fixed_variants[0].height = 96;
+            copy.fixed_variants.push(crate::HlsVariant {
+                name: "low".into(),
+                width: 80,
+                height: 48,
+                video_bitrate: 300_000,
+                audio_bitrate: 128_000,
+                format: Default::default(),
+            });
+            copy.paced = false;
+            copy.select_audio_track(ordinal)?;
+
+            let master = format!("http://{address}/{name}.m3u8");
+            ensure!(
+                copy.play_clip(&master, &SourceInputOptions::default(), 0.0, 2.0)?,
+                "remote clip interrupted"
+            );
+            ensure!(
+                copy.ladder_transcoded == (ordinal == 2),
+                "unexpected remote playback path for {name}"
+            );
+            copy.finish()?;
+
+            for name in ["primary.m3u8", "low.m3u8"] {
+                let manifest = fs::read_to_string(path.join(name))?;
+                ensure!(
+                    manifest.contains("#EXTINF:"),
+                    "remote variant produced no media"
+                );
+
+                assert_copy_fragments_decode(&path, &manifest);
+            }
+
+            if ordinal == 2 {
+                let audio = path.join(format!("{}.m3u8", ff_hls::SHARED_AUDIO_NAME));
+                ensure!(
+                    audio_playlist_has_tone(&audio)?,
+                    "expected the selected alternate audio tone"
+                );
+            }
+        }
+
+        Ok(())
+    })();
+
+    stopped.store(true, Ordering::Release);
+    let _ = TcpStream::connect(address);
+    server.join().unwrap()?;
+    played
+}
+
+fn write_alternate_audio_master(media: &Path, container: &str) -> Result<bool> {
+    let Ok(result) = std::process::Command::new("ffmpeg")
+        .current_dir(media)
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=size=160x96:rate=25",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=stereo",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:sample_rate=48000",
+            "-t",
+            "4",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-map",
+            "0:v",
+            "-filter:v:1",
+            "scale=80:48",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-g",
+            "50",
+            "-c:a",
+            "aac",
+            "-ac",
+            "2",
+            "-f",
+            "hls",
+            "-hls_time",
+            "2",
+            "-hls_segment_type",
+            container,
+            "-var_stream_map",
+            "a:0,agroup:main a:1,agroup:main v:0,agroup:main v:1,agroup:main",
+            "v%v.m3u8",
+        ])
+        .output()
+    else {
+        return Ok(false);
+    };
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    let audio =
+        "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"main\",NAME=\"Silent\",URI=\"v0.m3u8\"\n";
+    let variants = concat!(
+        "#EXT-X-STREAM-INF:BANDWIDTH=400000,AUDIO=\"main\"\nv2.m3u8\n",
+        "#EXT-X-STREAM-INF:BANDWIDTH=200000,AUDIO=\"main\"\nv3.m3u8\n",
+    );
+    fs::write(media.join("single.m3u8"), format!("{audio}{variants}"))?;
+    let second_audio = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"main\",NAME=\"Tone\",LANGUAGE=\"de\",DEFAULT=YES,AUTOSELECT=YES,URI=\"v1.m3u8\"\n";
+    fs::write(
+        media.join("audio-group.m3u8"),
+        format!("{audio}{second_audio}{variants}"),
+    )?;
+    let captioned_variants =
+        variants.replace("AUDIO=\"main\"", "AUDIO=\"main\",CLOSED-CAPTIONS=\"cc\"");
+
+    fs::write(
+        media.join("multiple.m3u8"),
+        format!(
+            "{audio}{second_audio}\
+             #EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID=\"cc\",NAME=\"English\",INSTREAM-ID=\"CC1\"\n{captioned_variants}"
+        ),
+    )?;
+
+    Ok(true)
+}
+
+#[test]
+fn copies_multiple_hls_audio_renditions_with_the_correct_program_and_labels() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let output = directory.path();
+    for container in ["fmp4", "mpegts"] {
+        let source = directory.path().join(format!("source-{container}"));
+        fs::create_dir(&source)?;
+        if !write_alternate_audio_master(&source, container)? {
+            return Ok(());
+        }
+        let path = output.join(container);
+        fs::create_dir(&path)?;
+        let target = CopyTarget::Hls {
+            path: path.join("copy.m3u8").to_string_lossy().into_owned(),
+            segment_seconds: 2,
+            list_size: 6,
+        };
+        let config = OutputConfig::new(160, 96, 25, 48000)
+            .with_muxer_options([("hls_segment_type".into(), container.into())].into());
+        let mut copy = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default())?;
+        copy.paced = false;
+        copy.enable_hls_source_variants()?;
+        let master = source.join("audio-group.m3u8");
+        for _ in 0..2 {
+            assert!(copy.play_clip(
+                master.to_str().unwrap(),
+                &SourceInputOptions::default(),
+                0.0,
+                2.0
+            )?);
+        }
+        copy.finish()?;
+
+        let master = fs::read_to_string(path.join("master.m3u8"))?;
+        assert!(master.contains("NAME=\"Silent\",DEFAULT=NO"));
+        assert!(master.contains("NAME=\"Tone\",DEFAULT=YES,AUTOSELECT=YES"));
+        assert!(master.contains("LANGUAGE=\"de\""));
+        assert_eq!(master.matches("#EXT-X-MEDIA:TYPE=AUDIO").count(), 2);
+
+        for (file, has_tone) in [("audio.m3u8", false), ("audio_2.m3u8", true)] {
+            let playlist = path.join(file);
+            let manifest = fs::read_to_string(&playlist)?;
+            assert_eq!(manifest.matches("#EXTINF:").count(), 2);
+            assert_eq!(manifest.matches("#EXT-X-DISCONTINUITY\n").count(), 1);
+            assert_eq!(audio_playlist_has_tone(&playlist)?, has_tone);
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn fixed_copy_ladder_keeps_additional_audio_through_fallback_and_a_missing_track() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("source");
+    fs::create_dir(&source)?;
+    if !write_alternate_audio_master(&source, "fmp4")? {
+        return Ok(());
+    }
+
+    let video_only = source.join("v2.m3u8");
+    let master = source.join("audio-group.m3u8");
+    let regular = source.join("embedded-audio.mp4");
+    let muxed = std::process::Command::new("ffmpeg")
+        .current_dir(&source)
+        .args([
+            "-v", "error", "-i", "v2.m3u8", "-i", "v0.m3u8", "-i", "v1.m3u8", "-map", "0:v",
+            "-map", "1:a", "-map", "2:a", "-c", "copy",
+        ])
+        .arg(&regular)
+        .status()?;
+    assert!(muxed.success());
+
+    for container in ["fmp4", "mpegts"] {
+        let output = directory.path().join(container);
+        fs::create_dir(&output)?;
+        let mut copy = fixed_test_output(&output);
+        copy.paced = false;
+        copy.destinations[0]
+            .config
+            .muxer_options
+            .insert("hls_segment_type".into(), container.into());
+        copy.destinations[0]
+            .config
+            .muxer_options
+            .insert("hls_shared_audio".into(), "1".into());
+        copy.configure_hls_copy_audio(vec![crate::HlsCopyAudioTrack {
+            source_track: 2,
+            title: "Test tone".into(),
+            language: "de".into(),
+        }])?;
+        for (path, seek) in [(&regular, 1.0), (&video_only, 0.0), (&master, 0.0)] {
+            assert!(copy.play_clip(
+                path.to_str().unwrap(),
+                &SourceInputOptions::default(),
+                seek,
+                2.0
+            )?);
+            assert!(copy.ladder_transcoded);
+        }
+        assert_eq!(copy.timeline, 6_000_000);
+        copy.finish()?;
+
+        let manifest = fs::read_to_string(output.join("master.m3u8"))?;
+        assert!(manifest.contains("NAME=\"Test tone\",DEFAULT=NO"));
+        assert!(manifest.contains("LANGUAGE=\"de\",URI=\"audio_2.m3u8\""));
+        assert!(!audio_playlist_has_tone(&output.join("audio.m3u8"))?);
+
+        let alternate = output.join("audio_2.m3u8");
+        let manifest = fs::read_to_string(&alternate)?;
+        assert_eq!(manifest.matches("#EXTINF:").count(), 3);
+        assert_eq!(manifest.matches("#EXT-X-DISCONTINUITY\n").count(), 2);
+        let samples = decode_audio_playlist(&alternate)?;
+        for (second, expected_tone) in [(0, true), (2, false), (4, true)] {
+            let start = second * 48_000 + 12_000;
+            let end = start + 48_000;
+            let contains_tone = samples[start * 2..end * 2]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .any(|&sample| i16::from_le_bytes(sample).unsigned_abs() > 500);
+            assert_eq!(contains_tone, expected_tone);
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn fixed_copy_ladder_can_copy_a_matching_audio_group_after_transcoding() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("source");
+    let output = directory.path().join("output");
+    fs::create_dir(&source)?;
+    fs::create_dir(&output)?;
+    if !write_alternate_audio_master(&source, "fmp4")? {
+        return Ok(());
+    }
+
+    let mut copy = fixed_test_output(&output);
+    copy.paced = false;
+    copy.destinations[0]
+        .config
+        .muxer_options
+        .insert("hls_shared_audio".into(), "1".into());
+    copy.configure_hls_copy_ladder(
+        ["primary:160x96:400k", "low:80x48:300k"]
+            .map(|spec| spec.parse::<crate::HlsVariant>().unwrap())
+            .to_vec(),
+    )?;
+    copy.configure_hls_copy_audio(vec![crate::HlsCopyAudioTrack {
+        source_track: 2,
+        title: "Test tone".into(),
+        language: "de".into(),
+    }])?;
+    assert!(copy.play_clip(
+        source.join("v2.m3u8").to_str().unwrap(),
+        &SourceInputOptions::default(),
+        0.0,
+        2.0
+    )?);
+    assert!(copy.ladder_transcoded);
+    assert!(copy.play_clip(
+        source.join("audio-group.m3u8").to_str().unwrap(),
+        &SourceInputOptions::default(),
+        0.0,
+        2.0
+    )?);
+    assert!(!copy.ladder_transcoded);
+    assert_eq!(copy.timeline, 4_000_000);
+    copy.finish()?;
+
+    let manifest = fs::read_to_string(output.join("master.m3u8"))?;
+    assert!(manifest.contains("NAME=\"Test tone\",DEFAULT=NO"));
+    assert_eq!(manifest.matches("#EXT-X-STREAM-INF").count(), 2);
+    assert!(audio_playlist_has_tone(&output.join("audio_2.m3u8"))?);
+
+    Ok(())
+}
+
+fn decode_audio_playlist(playlist: &Path) -> Result<Vec<u8>> {
+    let manifest = fs::read_to_string(playlist)?;
+    if !manifest.contains("#EXT-X-ENDLIST") {
+        fs::write(playlist, format!("{manifest}\n#EXT-X-ENDLIST\n"))?;
+    }
+
+    let pcm = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-xerror", "-i"])
+        .arg(playlist)
+        .args(["-ac", "1", "-ar", "48000", "-f", "s16le", "-"])
+        .output()?;
+    ensure!(
+        pcm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pcm.stderr)
+    );
+    ensure!(!pcm.stdout.is_empty(), "audio playlist decoded no samples");
+
+    Ok(pcm.stdout)
+}
+
+fn audio_playlist_has_tone(playlist: &Path) -> Result<bool> {
+    Ok(decode_audio_playlist(playlist)?
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .any(|&sample| i16::from_le_bytes(sample).unsigned_abs() > 500))
+}
+
 fn fixed_test_output(directory: &Path) -> StreamCopy {
     let target = CopyTarget::Hls {
         path: directory
@@ -1453,6 +2461,7 @@ fn fixed_test_output(directory: &Path) -> StreamCopy {
         height: 720,
         video_bitrate: 800_000,
         audio_bitrate: 128_000,
+        format: Default::default(),
     }])
     .unwrap();
 
@@ -1576,6 +2585,7 @@ fn check_hls_source_ladder(
                 height: 720,
                 video_bitrate: 800_000,
                 audio_bitrate: 128_000,
+                format: Default::default(),
             },
             crate::HlsVariant {
                 name: "low".into(),
@@ -1583,6 +2593,7 @@ fn check_hls_source_ladder(
                 height: 90,
                 video_bitrate: 400_000,
                 audio_bitrate: 128_000,
+                format: Default::default(),
             },
         ])
         .unwrap();
@@ -1602,12 +2613,21 @@ fn check_hls_source_ladder(
         // Source names are independent of the configured output ladder.
         let alternate = if shared_audio { "v2.m3u8" } else { "v1.m3u8" };
         fs::copy(input.join(alternate), input.join("low.v2.m3u8")).unwrap();
-        fs::write(
-            &other_master,
-            text.replace(alternate, "low.v2.m3u8")
-                .replace("BANDWIDTH=528000", "BANDWIDTH=1500000"),
-        )
-        .unwrap();
+        let mut manifest = text
+            .replace(alternate, "low.v2.m3u8")
+            .replace("BANDWIDTH=528000", "BANDWIDTH=1500000");
+        if !shared_audio {
+            manifest = manifest
+                .replacen(
+                    "#EXTM3U\n",
+                    "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"main\",NAME=\"Embedded\"\n",
+                    1,
+                )
+                .replace("\nv0.m3u8", ",AUDIO=\"main\"\nv0.m3u8")
+                .replace("\nlow.v2.m3u8", ",AUDIO=\"main\"\nlow.v2.m3u8");
+        }
+
+        fs::write(&other_master, manifest).unwrap();
     }
 
     assert!(
@@ -1701,7 +2721,7 @@ fn check_hls_source_ladder(
 
     for (index, name) in names.into_iter().enumerate() {
         assert!(manifest.contains(&name));
-        let media = fs::read_to_string(output.join(name)).unwrap();
+        let media = fs::read_to_string(output.join(&name)).unwrap();
         assert_eq!(media.matches("#EXTINF:").count(), if fixed { 6 } else { 2 });
         assert_eq!(
             media.matches("#EXT-X-DISCONTINUITY\n").count(),
@@ -1709,6 +2729,28 @@ fn check_hls_source_ladder(
         );
         if fixed && output_container == "fmp4" {
             assert_copy_fragments_decode(&output, &media);
+        }
+        if fixed {
+            // Treat the finished live window as VOD so the HLS demuxer reads
+            // every segment, including the first discontinuity.
+            let playback = output.join(format!("playback-{name}"));
+            let vod = if media.contains("#EXT-X-ENDLIST") {
+                media.clone()
+            } else {
+                format!("{media}\n#EXT-X-ENDLIST\n")
+            };
+            fs::write(&playback, vod).unwrap();
+            let decoded = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-xerror", "-i"])
+                .arg(&playback)
+                .args(["-f", "null", "-"])
+                .output()
+                .unwrap();
+            assert!(
+                decoded.status.success(),
+                "{name}: {}",
+                String::from_utf8_lossy(&decoded.stderr)
+            );
         }
         if fixed && index == 1 {
             let resource = if output_container == "fmp4" {
