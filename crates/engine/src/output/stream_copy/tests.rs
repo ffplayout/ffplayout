@@ -1152,15 +1152,18 @@ fn srt_copy_fallback_keeps_timestamps_across_connections() -> Result<()> {
 }
 
 fn check_connected_copy_fallback(url: &str, muxer: &'static str) -> Result<()> {
+    use ffmpeg_next::{Error, error::EADDRINUSE};
+
     use crate::utils::helper::{network_input_options, open_configured_input};
 
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests_assets/storage/media_mix/short_audio.mp4");
     let alternative = source.with_file_name("with_audio.mp4");
-    let receive_url = if muxer == "flv" {
-        url.to_owned()
+    let srt = muxer == "mpegts";
+    let receive_url = if srt {
+        format!("{url}?mode=listener&timeout=3000000")
     } else {
-        format!("{url}?mode=listener&listen_timeout=7000000&timeout=450000")
+        url.to_owned()
     };
     let (ready, listening) = std::sync::mpsc::channel();
     let receiver = thread::spawn(move || -> Result<Vec<(i64, i64, usize)>> {
@@ -1175,16 +1178,35 @@ fn check_connected_copy_fallback(url: &str, muxer: &'static str) -> Result<()> {
             if connection == 0 {
                 ready.send(())?;
             }
-            let deadline = Instant::now() + Duration::from_secs(8);
-            let mut input = open_configured_input(
-                &receive_url,
-                move || Instant::now() > deadline,
-                options,
-                Some(muxer),
-                std::iter::empty::<&str>(),
-                false,
-            )
-            .with_context(|| format!("opening receiver connection {connection}"))?;
+            let deadline = Instant::now() + Duration::from_secs(if srt { 15 } else { 8 });
+            let mut input = loop {
+                match open_configured_input(
+                    &receive_url,
+                    move || Instant::now() >= deadline,
+                    options.clone(),
+                    Some(muxer),
+                    std::iter::empty::<&str>(),
+                    false,
+                ) {
+                    Ok(input) => break input,
+                    Err(error)
+                        if srt
+                            && connection > 0
+                            && Instant::now() < deadline
+                            && matches!(
+                                error.downcast_ref::<Error>(),
+                                Some(Error::Unknown | Error::Other { errno: EADDRINUSE })
+                            ) =>
+                    {
+                        // SRT can still be releasing the port from the previous connection.
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("opening receiver connection {connection}"));
+                    }
+                }
+            };
             let mut pts = Vec::new();
             let mut packet = Packet::empty();
             while packet.read(&mut input).is_ok() {

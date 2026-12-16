@@ -603,7 +603,11 @@ mod tests {
     #[test]
     fn srt_open_consumes_latency_and_delivers_data() {
         use ffmpeg_next::ffi;
-        use std::{ffi::CString, ptr, thread};
+        use std::{
+            ffi::CString,
+            ptr, thread,
+            time::{Duration, Instant},
+        };
         // Reserve an ephemeral loopback port until the listener thread starts.
         let reservation = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let address = reservation.local_addr().unwrap();
@@ -643,8 +647,19 @@ mod tests {
             ("latency".to_string(), "20000".to_string()),
             ("connect_timeout".to_string(), "2000".to_string()),
         ]);
-        let output =
-            super::open_network_output(&format!("srt://{address}"), Some("mpegts"), &options);
+        let url = format!("srt://{address}");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let output = loop {
+            let result = super::open_network_output(&url, Some("mpegts"), &options);
+
+            if result.is_ok() || listener.is_finished() || Instant::now() >= deadline {
+                break result;
+            }
+
+            // The caller can reach the port before the listener has bound it.
+            thread::sleep(Duration::from_millis(50));
+        };
+
         if let Ok(mut output) = output {
             unsafe {
                 let data = [0x47u8; 188];
