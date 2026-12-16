@@ -440,10 +440,10 @@ impl StreamCopy {
                 result => result?,
             };
         if self.fallback_enabled && self.slot_deadline.is_none() {
-            if let Some(baseline) = self.baseline.clone() {
+            if let Some(baseline) = &self.baseline {
                 if !tracks
                     .iter()
-                    .zip(&baseline)
+                    .zip(baseline)
                     .all(|(track, established)| track.matches(established))
                 {
                     ensure!(
@@ -455,7 +455,7 @@ impl StreamCopy {
                     log::info!(channel = self.destinations[0].config.channel_id.unwrap_or_default();
                         "Transcoding clip because its tracks differ from the initial copy profile");
 
-                    return fallback::transcode(self, &baseline, path, options, seek, duration);
+                    return fallback::transcode(self, path, options, seek, duration);
                 }
             } else {
                 self.baseline = Some(tracks.clone());
@@ -914,20 +914,28 @@ impl StreamCopy {
 
         let wait_for_capacity = !self.paced;
         let mut active = false;
-        for destination in &mut self.destinations {
-            if destination.retired {
-                continue;
-            }
+        let mut targets = self
+            .destinations
+            .iter_mut()
+            .filter(|target| !target.retired)
+            .peekable();
+        let mut original = Some(packet);
 
+        while let Some(destination) = targets.next() {
             let result = destination
                 .worker
                 .as_ref()
                 .context("copy destination is not open")
                 .and_then(|worker| {
-                    worker.send(
-                        Message::Packet(reference_packet(&packet)?),
-                        wait_for_capacity,
-                    )
+                    let packet = if targets.peek().is_some() {
+                        reference_packet(
+                            original.as_ref().expect("packet before final destination"),
+                        )?
+                    } else {
+                        original.take().expect("final destination owns packet")
+                    };
+
+                    worker.send(Message::Packet(packet), wait_for_capacity)
                 });
 
             match result {

@@ -1,8 +1,13 @@
-use std::{error::Error, fmt, sync::PoisonError, time::Instant};
+use std::{
+    error::Error,
+    fmt,
+    sync::{Arc, PoisonError},
+    time::Instant,
+};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use ffmpeg_next::{
-    Rational, Rescale, Rounding, codec, format, frame, media, rescale,
+    Packet, Rational, Rescale, Rounding, codec, format, frame, media, rescale,
     software::{resampling, scaling},
     util::{channel_layout::ChannelLayout, format::pixel::Pixel, format::sample::Sample},
 };
@@ -25,6 +30,7 @@ use crate::{
             trim_audio_start,
         },
         helper::{even, is_live_input, open_playback_input},
+        pipeline_queue::{PipelineControl, PipelineQueue, QueueLimits},
     },
 };
 
@@ -237,20 +243,10 @@ pub(crate) fn play_clip_with_audio_track<O: FrameOutput>(
     // stable timeline to seek in, so always begin at their current edge.
     let source_seek_seconds = (!source_is_live).then_some(seek_seconds).flatten();
     let logo_fade_plan = LogoFadePlan::new(timeline.video_pts, duration_seconds, cfg, logo_fade);
-    // Renditions from the same HLS master share source timestamps. Resolve
-    // the external audio trim against the same video origin as playout.
-    let shared_origin = if external_audio_path.is_some() && audio_track.is_some() && !source_is_live
-    {
-        Some(copy_input_origin(
-            path,
-            input_options,
-            playback_control,
-            None,
-        )?)
-    } else {
-        None
-    };
+    let copy_audio_path = external_audio_path
+        .filter(|_| audio_track.is_some() && should_loop_input(source_is_live, duration_seconds));
     let mut external_audio = external_audio_path
+        .filter(|_| copy_audio_path.is_none())
         .map(|audio_path| {
             ExternalAudioInput::open(
                 audio_path,
@@ -260,8 +256,8 @@ pub(crate) fn play_clip_with_audio_track<O: FrameOutput>(
                 duration_seconds,
                 playback_control,
                 audio_track,
-                shared_origin,
-                shared_origin.map(|_| input_options),
+                None,
+                None,
             )
             .with_context(|| format!("failed to open external audio {audio_path} for {path}"))
         })
@@ -281,6 +277,7 @@ pub(crate) fn play_clip_with_audio_track<O: FrameOutput>(
             logo_fade_plan,
             playback_control,
             external_audio.as_mut(),
+            copy_audio_path,
             audio_track,
         )
     } else {
@@ -312,26 +309,17 @@ pub(crate) fn play_clip_with_audio_track<O: FrameOutput>(
     result
 }
 
-pub(crate) fn copy_input_origin(
-    path: &str,
-    options: &crate::SourceInputOptions,
-    control: &PlaybackControl,
-    embedded_track: Option<usize>,
-) -> Result<i64> {
-    let input = options.open(path, Some(control))?;
-    let audio_index = embedded_track
-        .and_then(|ordinal| selected_audio_stream(&input, Some(ordinal)))
-        .map(|stream| stream.index());
-
-    Ok(input
-        .streams()
-        .filter(|stream| {
-            stream.parameters().medium() == media::Type::Video
-                || audio_index == Some(stream.index())
-        })
-        .filter_map(|stream| pipeline::stream_start_us(&stream))
-        .min()
-        .unwrap_or(0))
+fn selected_video_stream(
+    input: &format::context::Input,
+    copy: bool,
+) -> Option<format::stream::Stream<'_>> {
+    if copy {
+        input
+            .streams()
+            .find(|stream| stream.parameters().medium() == media::Type::Video)
+    } else {
+        input.streams().best(media::Type::Video)
+    }
 }
 
 fn should_loop_input(source_is_live: bool, duration_seconds: Option<f64>) -> bool {
@@ -351,6 +339,7 @@ fn play_looped_clip<O: FrameOutput>(
     logo_fade_plan: LogoFadePlan,
     playback_control: &PlaybackControl,
     mut external_audio: Option<&mut ExternalAudioInput>,
+    copy_audio_path: Option<&str>,
     audio_track: Option<usize>,
 ) -> Result<()> {
     if !duration_seconds.is_finite() {
@@ -368,6 +357,29 @@ fn play_looped_clip<O: FrameOutput>(
         let before_video_pts = timeline.video_pts;
         let before_audio_pts = timeline.audio_pts;
         let ictx = input_options.open(path, Some(playback_control))?;
+        let seek = first_iteration.then_some(seek_seconds).flatten();
+        let mut copy_audio = copy_audio_path
+            .map(|audio_path| {
+                let origin = selected_video_stream(&ictx, true)
+                    .as_ref()
+                    .and_then(pipeline::stream_start_us)
+                    .unwrap_or(0);
+
+                ExternalAudioInput::open(
+                    audio_path,
+                    cfg,
+                    timeline,
+                    seek,
+                    Some(remaining),
+                    playback_control,
+                    audio_track,
+                    Some(origin),
+                    Some(input_options),
+                )
+                .with_context(|| format!("failed to open HLS audio {audio_path} for {path}"))
+            })
+            .transpose()?;
+
         play_opened_input(
             path,
             ictx,
@@ -376,7 +388,7 @@ fn play_looped_clip<O: FrameOutput>(
             output,
             InputPlaybackOptions {
                 input_options: Some(input_options),
-                seek_seconds: first_iteration.then_some(seek_seconds).flatten(),
+                seek_seconds: seek,
                 duration_seconds: Some(remaining),
                 subtitles_media_path: first_iteration.then_some(subtitles_media_path).flatten(),
                 logo_fade_plan,
@@ -384,7 +396,7 @@ fn play_looped_clip<O: FrameOutput>(
                 preserve_source_timestamps: false,
                 audio_track,
             },
-            external_audio.as_deref_mut(),
+            copy_audio.as_mut().or(external_audio.as_deref_mut()),
         )?;
 
         let elapsed = elapsed_timeline_seconds(cfg, timeline, before_video_pts, before_audio_pts);
@@ -647,8 +659,7 @@ pub(crate) fn play_opened_input<O: FrameOutput>(
         .flatten();
     let seek_us = seek_seconds.map(seconds_to_microseconds).unwrap_or(0);
     let (has_video, embedded_audio, video_has_invalid_time_base, audio_has_invalid_time_base) = {
-        let streams = ictx.streams();
-        let video_stream = streams.best(media::Type::Video);
+        let video_stream = selected_video_stream(&ictx, options.audio_track.is_some());
         let audio_stream = selected_audio_stream(&ictx, options.audio_track);
         let video_has_invalid_time_base = video_stream
             .as_ref()
@@ -673,6 +684,10 @@ pub(crate) fn play_opened_input<O: FrameOutput>(
         return Err(anyhow!("{label} contains no audio or video stream"));
     }
 
+    let selected_video_index = options
+        .audio_track
+        .and_then(|_| selected_video_stream(&ictx, true))
+        .map(|stream| stream.index());
     let selected_audio_index =
         selected_audio_stream(&ictx, options.audio_track).map(|stream| stream.index());
     let source_origin_us = if timeline.source_timestamp_mode {
@@ -687,7 +702,7 @@ pub(crate) fn play_opened_input<O: FrameOutput>(
             })
             .filter(|stream| {
                 if stream.parameters().medium() == media::Type::Video {
-                    return true;
+                    return selected_video_index.is_none_or(|index| stream.index() == index);
                 }
 
                 external_audio.is_none()
@@ -718,7 +733,7 @@ pub(crate) fn play_opened_input<O: FrameOutput>(
         Vec::new()
     };
 
-    let video_stream = ictx.streams().best(media::Type::Video);
+    let video_stream = selected_video_stream(&ictx, options.audio_track.is_some());
     let audio_stream = selected_audio_stream(&ictx, options.audio_track);
 
     let duration_us = options.duration_seconds.map(seconds_to_microseconds);
@@ -742,6 +757,16 @@ pub(crate) fn play_opened_input<O: FrameOutput>(
                     .saturating_sub(source_origin_us),
             )
         })
+    });
+    // HLS often only reports the duration on the playlist. Bound the
+    // separate audio decoder to this iteration so EOF padding cannot
+    // consume the remainder of a repeated video slot.
+    let video_duration_us = video_duration_us.or_else(|| {
+        (options.audio_track.is_some()
+            && external_audio.is_some()
+            && has_video
+            && ictx.duration() > 0)
+            .then(|| ictx.duration())
     });
     let audio_duration_us = audio_stream.as_ref().and_then(|stream| {
         stream_duration_us(stream).map(|duration| {
@@ -2078,10 +2103,15 @@ struct AudioDecoder {
     trim_start_us: Option<i64>,
 }
 
-/// A second input used as a clip's external audio track. It owns its demuxer
-/// so packets can be read incrementally in lockstep with the video timeline.
+pub(crate) type AudioRoute = (usize, Arc<PipelineQueue<Packet>>);
+
+enum AudioSource {
+    Separate(format::context::Input),
+    Embedded(Arc<PipelineQueue<Packet>>),
+}
+
 pub(crate) struct ExternalAudioInput {
-    input: format::context::Input,
+    input: AudioSource,
     stream_index: usize,
     fade_plan: MediaFadePlan,
     decoder: AudioDecoder,
@@ -2124,39 +2154,55 @@ impl ExternalAudioInput {
         )
     }
 
-    pub(crate) fn open_copy_track(
-        path: &str,
+    pub(crate) fn embedded(
+        input: &format::context::Input,
+        ordinal: usize,
         cfg: &OutputConfig,
-        options: &crate::SourceInputOptions,
-        control: &PlaybackControl,
-        (seek, duration): (f64, f64),
-        (ordinal, seekable): (usize, bool),
-        origin: i64,
+        timeline: &Timeline,
+        (origin_us, seek_us, duration): (i64, i64, Option<f64>),
+        routes: &mut Vec<AudioRoute>,
     ) -> Result<Option<Self>> {
-        let mut input = options.open(path, Some(control))?;
-        if selected_audio_stream(&input, Some(ordinal)).is_none() {
+        let Some(stream) = selected_audio_stream(input, Some(ordinal)) else {
             return Ok(None);
-        }
-        if seekable && seek > 0.0 {
-            seek_input_at(&mut input, seek, origin)
-                .with_context(|| format!("seeking additional copy audio track in {path}"))?;
-        }
+        };
+        let queue = PipelineQueue::new(
+            QueueLimits {
+                items: 512,
+                bytes: 4 * 1024 * 1024,
+                duration_us: i64::MAX,
+            },
+            Arc::new(PipelineControl::default()),
+        );
+        let trim_us = origin_us.saturating_add(seek_us);
+        let decoder = AudioDecoder::new(&stream, cfg, "embedded copy audio", Some(trim_us))?;
+        let leading_silence = pipeline::stream_start_us(&stream).map_or(0, |start| {
+            start
+                .saturating_sub(trim_us)
+                .max(0)
+                .rescale(rescale::TIME_BASE, cfg.audio_time_base)
+        });
 
-        Self::from_input(
-            input,
-            path,
-            cfg,
-            &Timeline::new(),
-            Some(seek),
-            Some(duration),
-            Some(ordinal),
-            Some(origin),
-        )
-        .map(Some)
+        routes.push((stream.index(), queue.clone()));
+
+        Ok(Some(Self {
+            input: AudioSource::Embedded(queue),
+            stream_index: stream.index(),
+            fade_plan: MediaFadePlan::for_external_audio_trim(
+                duration.map(seconds_to_microseconds),
+                seek_us,
+                stream_duration_us(&stream)
+                    .or_else(|| (input.duration() > 0).then(|| input.duration())),
+                timeline,
+                cfg,
+            ),
+            decoder,
+            eof: false,
+            leading_silence,
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn from_input(
+    pub(crate) fn from_input(
         mut input: format::context::Input,
         path: &str,
         cfg: &OutputConfig,
@@ -2205,7 +2251,7 @@ impl ExternalAudioInput {
         );
 
         Ok(Self {
-            input,
+            input: AudioSource::Separate(input),
             stream_index,
             fade_plan,
             decoder,
@@ -2289,18 +2335,35 @@ impl ExternalAudioInput {
         }
         while !self.eof && target_audio_pts.is_none_or(|target| timeline.audio_pts < target) {
             check_playback_control(playback_control)?;
-            let packet = {
-                let mut packets = self.input.packets();
+            let packet = match &mut self.input {
+                AudioSource::Separate(input) => input
+                    .packets()
+                    .find(|(stream, _)| stream.index() == self.stream_index)
+                    .map(|(_, packet)| packet),
+                AudioSource::Embedded(queue) => match queue.try_recv()? {
+                    Some(packet) => Some(packet),
+                    None if queue.closed() => None,
+                    None => {
+                        // Never block the coordinator waiting for the demuxer it
+                        // must drain. A short track may end well before the video.
+                        if let Some(target) = target_audio_pts {
+                            let lag = target - timeline.audio_pts - i64::from(cfg.sample_rate) / 2;
 
-                loop {
-                    match packets.next() {
-                        Some((stream, packet)) if stream.index() == self.stream_index => {
-                            break Some(packet);
+                            if lag > 0 {
+                                write_silence(
+                                    cfg.sample_rate,
+                                    cfg.program_audio_layout.ffmpeg(),
+                                    timeline,
+                                    output,
+                                    lag,
+                                )?;
+                                *decoded_samples += lag;
+                            }
                         }
-                        Some(_) => {}
-                        None => break None,
+
+                        return Ok(());
                     }
-                }
+                },
             };
 
             let Some(packet) = packet else {

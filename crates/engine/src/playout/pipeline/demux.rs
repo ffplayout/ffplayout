@@ -42,6 +42,7 @@ pub(super) fn run(
     audio_end_us: Option<i64>,
     last_video_dts: Option<i64>,
     prefetched: Vec<Packet>,
+    routes: &[crate::playout::AudioRoute],
 ) {
     let WorkerContext {
         cfg,
@@ -112,22 +113,33 @@ pub(super) fn run(
                 diagnostics.set_forwarding(active);
             }
 
-            let (queue, track, time_base) =
-                if video_index.is_some_and(|(index, _)| index == packet.stream()) {
-                    (
-                        video_packets,
-                        0,
-                        video_index.map(|(_, tb)| tb).unwrap_or(rescale::TIME_BASE),
-                    )
-                } else if audio_index.is_some_and(|(index, _)| index == packet.stream()) {
-                    (
-                        audio_packets,
-                        1,
-                        audio_index.map(|(_, tb)| tb).unwrap_or(rescale::TIME_BASE),
-                    )
-                } else {
-                    continue;
-                };
+            let (queue, track, time_base) = if video_index
+                .is_some_and(|(index, _)| index == packet.stream())
+            {
+                (
+                    video_packets,
+                    0,
+                    video_index.map(|(_, tb)| tb).unwrap_or(rescale::TIME_BASE),
+                )
+            } else if audio_index.is_some_and(|(index, _)| index == packet.stream()) {
+                (
+                    audio_packets,
+                    1,
+                    audio_index.map(|(_, tb)| tb).unwrap_or(rescale::TIME_BASE),
+                )
+            } else {
+                if let Some((_, queue)) = routes.iter().find(|(index, _)| *index == packet.stream())
+                {
+                    let size = packet.size();
+
+                    anyhow::ensure!(
+                        queue.try_send(packet, size, None)?.is_none(),
+                        "embedded audio exceeds copy interleave budget"
+                    );
+                }
+
+                continue;
+            };
 
             if video_packets.closed() {
                 read_rate.finish(0);

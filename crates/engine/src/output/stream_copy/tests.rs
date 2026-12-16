@@ -1760,6 +1760,94 @@ fn configured_ladder_transcodes_a_reordered_out_point_before_publishing() {
 }
 
 #[test]
+fn long_fixed_ladder_copies_beyond_the_packet_probe_budget() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let input = directory.path().join("input");
+    let output = directory.path().join("output");
+
+    fs::create_dir(&input)?;
+    fs::create_dir(&output)?;
+
+    for container in ["fmp4", "mpegts"] {
+        let Ok(result) = std::process::Command::new("ffmpeg")
+            .current_dir(&input)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=160x96:rate=25",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+                "-t",
+                "68",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-g",
+                "50",
+                "-bf",
+                "0",
+                "-c:a",
+                "aac",
+                "-f",
+                "hls",
+                "-hls_time",
+                "2",
+                "-hls_list_size",
+                "0",
+                "-hls_segment_type",
+                container,
+                "video.m3u8",
+            ])
+            .output()
+        else {
+            return Ok(());
+        };
+
+        ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+
+        let master = input.join("master.m3u8");
+        let target = output.join(container);
+
+        fs::create_dir(&target)?;
+        fs::write(
+            &master,
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000\nvideo.m3u8\n",
+        )?;
+
+        let mut copy = fixed_test_output(&target);
+        copy.paced = false;
+        copy.fixed_variants[0].width = 160;
+        copy.fixed_variants[0].height = 96;
+        copy.destinations[0]
+            .config
+            .muxer_options
+            .insert("hls_segment_type".into(), container.into());
+
+        assert!(copy.play_clip(
+            master.to_str().unwrap(),
+            &SourceInputOptions::default(),
+            0.0,
+            66.0
+        )?);
+        assert!(!copy.ladder_transcoded, "{container}");
+        assert_eq!(copy.timeline, 66_000_000);
+        copy.finish()?;
+    }
+
+    Ok(())
+}
+
+#[test]
 fn configured_ladder_transcodes_long_gops_and_accepts_subtitles_in_the_master() {
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("input");
@@ -2347,6 +2435,135 @@ fn fixed_copy_ladder_keeps_additional_audio_through_fallback_and_a_missing_track
                 .any(|&sample| i16::from_le_bytes(sample).unsigned_abs() > 500);
             assert_eq!(contains_tone, expected_tone);
         }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn fixed_ladder_repeats_embedded_and_separate_audio_with_the_video() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("source");
+
+    fs::create_dir(&source)?;
+
+    if !write_alternate_audio_master(&source, "fmp4")? {
+        return Ok(());
+    }
+
+    let embedded = source.join("embedded.mp4");
+    let muxed = std::process::Command::new("ffmpeg")
+        .current_dir(&source)
+        .args([
+            "-v",
+            "error",
+            "-i",
+            "v2.m3u8",
+            "-i",
+            "v0.m3u8",
+            "-i",
+            "v1.m3u8",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=white:size=80x48:rate=25:duration=4",
+            "-map",
+            "0:v",
+            "-map",
+            "3:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-c",
+            "copy",
+            "-c:v:1",
+            "libx264",
+            "-disposition:v:0",
+            "0",
+            "-disposition:v:1",
+            "default",
+        ])
+        .arg(&embedded)
+        .status()?;
+
+    assert!(muxed.success());
+
+    // Give both separate renditions a tone so padding either with silence fails.
+    fs::copy(source.join("v1.m3u8"), source.join("v0.m3u8"))?;
+
+    for path in [embedded, source.join("audio-group.m3u8")] {
+        let output = directory.path().join(path.file_stem().unwrap());
+
+        fs::create_dir(&output)?;
+
+        let mut copy = fixed_test_output(&output);
+        copy.paced = false;
+        copy.fixed_variants[0].width = 160;
+        copy.fixed_variants[0].height = 96;
+
+        copy.destinations[0]
+            .config
+            .muxer_options
+            .insert("hls_shared_audio".into(), "1".into());
+        copy.configure_hls_copy_audio(vec![crate::HlsCopyAudioTrack {
+            source_track: 2,
+            title: "Test tone".into(),
+            language: "de".into(),
+        }])?;
+
+        assert!(copy.play_clip(
+            path.to_str().unwrap(),
+            &SourceInputOptions::default(),
+            0.0,
+            8.0
+        )?);
+        assert!(copy.ladder_transcoded);
+        copy.finish()?;
+
+        if path.extension().unwrap() == "mp4" {
+            // The default video is white, but copy mode uses the first (black) track.
+            let frame = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(output.join("primary.m3u8"))
+                .args([
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "scale=1:1",
+                    "-pix_fmt",
+                    "gray",
+                    "-f",
+                    "rawvideo",
+                    "-",
+                ])
+                .output()?;
+
+            assert!(frame.status.success() && matches!(frame.stdout.as_slice(), [0..=32]));
+        } else {
+            assert_repeated_tone(&output.join("audio.m3u8"))?;
+        }
+
+        assert_repeated_tone(&output.join("audio_2.m3u8"))?;
+    }
+
+    Ok(())
+}
+
+fn assert_repeated_tone(path: &Path) -> Result<()> {
+    let samples = decode_audio_playlist(path)?;
+
+    for second in [1, 6] {
+        let start = second * 48_000 * 2;
+
+        assert!(
+            samples[start..start + 96_000]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .any(|&sample| i16::from_le_bytes(sample).unsigned_abs() > 500),
+            "{path:?} lost audio at {second}s"
+        );
     }
 
     Ok(())

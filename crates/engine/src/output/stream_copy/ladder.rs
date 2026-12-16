@@ -649,6 +649,49 @@ impl LadderInput {
         Ok(reader)
     }
 
+    fn seek_probe(&mut self, timestamp: i64) -> Result<()> {
+        self.prefix.clear();
+        self.input
+            .seek(timestamp, ..timestamp)
+            .context("seeking HLS copy probe")
+    }
+
+    fn verify_cut(&mut self, ladder: &Ladder, target: i64) -> Result<()> {
+        let mut keys = vec![std::collections::BTreeSet::new(); ladder.variants.len()];
+        let mut bytes = 0usize;
+
+        for _ in 0..MAX_PREFIX_PACKETS {
+            let Some((index, packet)) = self.read(ladder)? else {
+                break;
+            };
+
+            bytes = bytes.saturating_add(packet.size());
+            ensure!(
+                bytes <= MAX_PREFIX_BYTES,
+                "HLS cut exceeds packet probe budget"
+            );
+
+            if !ladder.is_video(index) || !packet.is_key() {
+                continue;
+            }
+
+            let pts = packet.pts().context("missing HLS keyframe timestamp")?;
+
+            if pts < target {
+                continue;
+            }
+
+            ensure!(pts - target < 500_000, "HLS source keyframe is too late");
+            keys[index / 2].insert(pts);
+
+            if keys.iter().all(|variant| variant.contains(&pts)) {
+                return Ok(());
+            }
+        }
+
+        anyhow::bail!("no aligned HLS keyframe in probe window")
+    }
+
     fn read_raw(&mut self) -> Result<Option<(usize, Packet)>> {
         loop {
             let mut packet = Packet::empty();
@@ -875,6 +918,7 @@ fn play_inner(
                 origin,
                 length,
                 fixed.then_some((copy.timeline, segment_us)),
+                seek > 0.0,
             )
         });
     if let Err(error) = checked {
@@ -1018,26 +1062,53 @@ fn aligned_prefix(
 /// packet in decode order. A reference picture past the cut can precede
 /// B-frames that still belong to the requested presentation interval.
 fn verify_copy_interval(
-    mut input: format::context::Input,
+    input: format::context::Input,
     master: &Master,
     output_stem: &str,
     origin: i64,
     length: i64,
     program_grid: Option<(i64, i64)>,
+    seeked: bool,
 ) -> Result<()> {
     let end = origin.saturating_add(length);
-    let tail = origin.max(end.saturating_sub(500_000));
-    if program_grid.is_none() && length > 4_000_000 {
-        let seek = end.saturating_sub(2_000_000);
-        input
-            .seek(seek, ..seek)
-            .context("seeking HLS copy out-point")?;
-    }
-
-    // Derive ADTS detection and timestamps from this demuxer. The playback
-    // tracks may already have synthesized AudioSpecificConfig headers.
+    // Keep the entire check for short clips. For long VODs inspect the
+    // first and a middle cut, then verify the actual packet tail in decode
+    // order. The packager still checks every common boundary during playout.
     let mut ladder = Ladder::new(&input, master, output_stem)?;
     let mut reader = LadderInput::prepare(input, &mut ladder, false)?;
+    let mut window_start = origin;
+    let mut grid = program_grid;
+
+    if let Some((program_start, segment)) = program_grid {
+        if length > segment * 3 + 1_000_000 {
+            let first = segment - program_start.rem_euclid(segment);
+            let middle = first + ((length / 2 - first) / segment) * segment;
+
+            for offset in [first, middle] {
+                let target = origin + offset;
+
+                if offset != first || seeked {
+                    reader.seek_probe(target.saturating_sub(500_000).max(origin))?;
+                }
+
+                reader.verify_cut(&ladder, target)?;
+            }
+
+            let last = first + ((length - first - 1) / segment) * segment;
+            let offset = last - segment;
+
+            window_start = origin + offset;
+            grid = Some((program_start + offset, segment));
+            reader.seek_probe(window_start)?;
+        }
+    } else if length > 4_000_000 {
+        reader.seek_probe(end.saturating_sub(2_000_000))?;
+    }
+
+    let origin = window_start;
+    let length = end - origin;
+    let program_grid = grid;
+    let tail = origin.max(end.saturating_sub(500_000));
     let mut spans = vec![Vec::new(); ladder.tracks.len()];
     let mut keys = vec![std::collections::BTreeSet::new(); ladder.variants.len()];
     let mut audio_pts = vec![

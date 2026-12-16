@@ -1,6 +1,6 @@
 //! Prime MPEG-TS decoders at a keyframe before the requested trim position.
 use anyhow::{Context, Result, ensure};
-use ffmpeg_next::{Packet, Rational, Rescale, format, media, rescale};
+use ffmpeg_next::{Packet, Rational, Rescale, format, rescale};
 
 use crate::{PlaybackControl, utils::helper::open_playback_input};
 
@@ -27,9 +27,7 @@ pub(super) fn prepare(
         return Ok(Vec::new());
     }
 
-    let video = input
-        .streams()
-        .best(media::Type::Video)
+    let video = super::selected_video_stream(input, control.is_copy_input())
         .map(|stream| (stream.index(), stream.time_base()));
 
     let Some(video) = video.filter(|_| input.format().name() == "mpegts") else {
@@ -111,7 +109,12 @@ fn read_preroll(
                 return Ok(Some(packets));
             }
             // Never feed an undecodable partial GOP to the fresh decoder.
-        } else if audio_index == Some(packet.stream()) {
+        } else if audio_index == Some(packet.stream())
+            || (control.is_copy_input()
+                && input.stream(packet.stream()).is_some_and(|stream| {
+                    stream.parameters().medium() == ffmpeg_next::media::Type::Audio
+                }))
+        {
             bytes += packet.size();
 
             if bytes > MAX_PREROLL_BYTES {

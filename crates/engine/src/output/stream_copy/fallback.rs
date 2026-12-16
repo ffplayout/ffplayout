@@ -5,8 +5,7 @@ use crate::{
     AudioOutputMode, EncodingConfig, LogoFade, OutputConfig, PlaybackControl, ProgramAudioLayout,
     SourceInputOptions,
     playout::{
-        ExternalAudioInput, PlaybackSkipped, Timeline, copy_input_origin,
-        play_clip_with_audio_track,
+        AudioRoute, ExternalAudioInput, PlaybackSkipped, Timeline, play_clip_with_audio_track,
     },
 };
 
@@ -32,12 +31,12 @@ pub(super) struct Source<'a> {
 
 pub(super) fn transcode(
     copy: &mut StreamCopy,
-    baseline: &[Track; 2],
     path: &str,
     options: &SourceInputOptions,
     seek: f64,
     duration: f64,
 ) -> Result<bool> {
+    let baseline = copy.baseline.as_ref().context("missing copy baseline")?;
     let (mut config, encode) = profile(&baseline[0], &baseline[1])?;
     config.channel_id = copy.destinations[0].config.channel_id;
     let (profile, parameters) = EncodingProfile::open_shared(
@@ -51,7 +50,9 @@ pub(super) fn transcode(
     let tracks = [
         Track {
             parameters: parameters.video,
-            ..baseline[0].clone()
+            index: baseline[0].index,
+            time_base: baseline[0].time_base,
+            frame_rate: baseline[0].frame_rate,
         },
         Track {
             parameters: parameters
@@ -59,7 +60,9 @@ pub(super) fn transcode(
                 .into_iter()
                 .next()
                 .context("missing fallback audio encoder")?,
-            ..baseline[1].clone()
+            index: baseline[1].index,
+            time_base: baseline[1].time_base,
+            frame_rate: baseline[1].frame_rate,
         },
     ];
     copy.configure_tracks(&tracks, true)?;
@@ -244,12 +247,6 @@ fn prepare_companion_audio(
         return Ok(Vec::new());
     }
 
-    let control = copy.control.for_copy_input(copy.slot_deadline);
-    let embedded_track = source
-        .external_audio
-        .is_none()
-        .then_some(source.audio_track.unwrap_or(copy.audio_track));
-    let origin = copy_input_origin(source.path, source.options, &control, embedded_track)?;
     copy.fixed_audio
         .iter()
         .enumerate()
@@ -258,25 +255,13 @@ fn prepare_companion_audio(
                 Some((source.path, (track.source_track - 1) as usize)),
                 |mapped| mapped[index],
             );
-            let input = match location {
-                Some((path, ordinal)) => ExternalAudioInput::open_copy_track(
-                    path,
-                    config,
-                    source.options,
-                    &control,
-                    (source.seek, source.duration),
-                    (
-                        ordinal,
-                        path == source.path
-                            && std::path::Path::new(path).is_file()
-                            && !std::path::Path::new(path)
-                                .extension()
-                                .is_some_and(|extension| extension.eq_ignore_ascii_case("m3u8")),
-                    ),
-                    origin,
-                )?,
-                None => None,
-            };
+            let location = location.map(|(path, ordinal)| {
+                if path == source.path {
+                    CompanionSource::Embedded(ordinal)
+                } else {
+                    CompanionSource::Separate(path.to_owned(), ordinal)
+                }
+            });
             let encoder = open_audio_encoder(
                 copy.fixed_variants.len() * 2 + index,
                 config,
@@ -288,7 +273,8 @@ fn prepare_companion_audio(
                 AudioFrameBuffer::new(config.sample_rate, encoder.encoder.frame_size() as usize);
 
             Ok(CompanionAudio {
-                input,
+                location,
+                input: None,
                 encoder,
                 buffer,
                 timeline: Timeline::new(),
@@ -340,6 +326,7 @@ fn play_encoded(
         companions,
         config,
         control: &control,
+        options,
     };
     let played = play_clip_with_audio_track(
         path,
@@ -505,6 +492,7 @@ struct FallbackOutput<'a, 'b> {
     companions: Vec<CompanionAudio>,
     config: &'a OutputConfig,
     control: &'a PlaybackControl,
+    options: &'a SourceInputOptions,
 }
 
 impl FrameOutput for FallbackOutput<'_, '_> {
@@ -520,33 +508,99 @@ impl FrameOutput for FallbackOutput<'_, '_> {
     fn encode_audio(&mut self, frame: &frame::Audio) -> Result<()> {
         self.profile
             .audio(frame, false, |packet| self.sink.write(packet))?;
-        if !self.companions.is_empty() {
-            let end = frame
-                .pts()
-                .context("missing copy fallback audio timestamp")?
-                + frame.samples() as i64;
-            for companion in &mut self.companions {
-                let mut output = CompanionEncoder {
-                    encoder: &mut companion.encoder,
-                    buffer: &mut companion.buffer,
-                    sink: self.sink,
-                };
-                ExternalAudioInput::advance_copy_track(
-                    companion.input.as_mut(),
+        if self.companions.is_empty() {
+            return Ok(());
+        }
+
+        let end = frame
+            .pts()
+            .context("missing copy fallback audio timestamp")?
+            + frame.samples() as i64;
+
+        self.advance_copy_audio(end)
+    }
+
+    fn copy_audio_routes(
+        &mut self,
+        input: &ffmpeg_next::format::context::Input,
+        timeline: &Timeline,
+        origin_us: i64,
+        seek_us: i64,
+        duration: Option<f64>,
+    ) -> Result<Vec<AudioRoute>> {
+        let mut routes = Vec::new();
+
+        for companion in &mut self.companions {
+            companion.timeline = *timeline;
+            companion.input = match &companion.location {
+                Some(CompanionSource::Embedded(ordinal)) => ExternalAudioInput::embedded(
+                    input,
+                    *ordinal,
                     self.config,
-                    &mut companion.timeline,
-                    &mut output,
-                    end,
-                    self.control,
-                )?;
-            }
+                    timeline,
+                    (origin_us, seek_us, duration),
+                    &mut routes,
+                )?,
+                Some(CompanionSource::Separate(path, ordinal)) => {
+                    let audio = self.options.open(path, Some(self.control))?;
+
+                    if audio
+                        .streams()
+                        .filter(|stream| {
+                            stream.parameters().medium() == ffmpeg_next::media::Type::Audio
+                        })
+                        .nth(*ordinal)
+                        .is_none()
+                    {
+                        None
+                    } else {
+                        Some(ExternalAudioInput::from_input(
+                            audio,
+                            path,
+                            self.config,
+                            timeline,
+                            Some(seek_us as f64 / 1_000_000.0),
+                            duration,
+                            Some(*ordinal),
+                            Some(origin_us),
+                        )?)
+                    }
+                }
+                None => None,
+            };
+        }
+
+        Ok(routes)
+    }
+
+    fn advance_copy_audio(&mut self, end: i64) -> Result<()> {
+        for companion in &mut self.companions {
+            let mut output = CompanionEncoder {
+                encoder: &mut companion.encoder,
+                buffer: &mut companion.buffer,
+                sink: self.sink,
+            };
+            ExternalAudioInput::advance_copy_track(
+                companion.input.as_mut(),
+                self.config,
+                &mut companion.timeline,
+                &mut output,
+                end,
+                self.control,
+            )?;
         }
 
         Ok(())
     }
 }
 
+enum CompanionSource {
+    Embedded(usize),
+    Separate(String, usize),
+}
+
 struct CompanionAudio {
+    location: Option<CompanionSource>,
     input: Option<ExternalAudioInput>,
     encoder: AudioOutputStream,
     buffer: AudioFrameBuffer,

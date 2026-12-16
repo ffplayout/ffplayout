@@ -50,6 +50,21 @@ impl fmt::Display for PlaybackStopped {
 impl Error for PlaybackStopped {}
 
 pub(crate) trait FrameOutput {
+    fn copy_audio_routes(
+        &mut self,
+        _input: &ffmpeg_next::format::context::Input,
+        _timeline: &crate::playout::Timeline,
+        _origin_us: i64,
+        _seek_us: i64,
+        _duration: Option<f64>,
+    ) -> Result<Vec<crate::playout::AudioRoute>> {
+        Ok(Vec::new())
+    }
+
+    fn advance_copy_audio(&mut self, _target: i64) -> Result<()> {
+        Ok(())
+    }
+
     /// Snapshot together with video when lookahead delays submission.
     fn set_clip_graphics_visible(&mut self, _visible: bool) {}
 

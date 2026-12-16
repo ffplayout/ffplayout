@@ -109,7 +109,7 @@ impl CopyWorker {
                         Message::Packet(mut packet) => {
                             let video = packet.stream() == 0;
                             match &mut writer {
-                                Writer::Hls { output, .. } => output.write(&packet)?,
+                                Writer::Hls { output, .. } => output.write_owned(packet)?,
                                 Writer::Stream(output) => {
                                     let index = packet.stream();
                                     let time_base = output.stream(index).context("copy output track missing")?.time_base();

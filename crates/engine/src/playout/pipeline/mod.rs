@@ -402,8 +402,16 @@ pub(super) fn play<O: FrameOutput>(
     }
 
     log::trace!(channel = cfg.channel_id.unwrap_or_default(); r#"<span class="log-gray">[Input Pipeline]</span> generation=<span class="log-number">{generation}</span> started video=<span class="log-addr">{has_video}</span> audio=<span class="log-addr">{}</span>"#, plan.has_audio);
+    let routes = output.copy_audio_routes(
+        &input,
+        timeline,
+        plan.source_origin_us,
+        plan.seek_us,
+        options.duration_seconds,
+    )?;
     let diagnostics_handle = output.input_diagnostics_handle();
     let result = thread::scope(|scope| -> Result<()> {
+        let routes = &routes;
         let _cancel_guard = CancelOnDrop(&control);
         let diagnostics = diagnostics_handle.as_deref();
         let context = WorkerContext {
@@ -439,6 +447,7 @@ pub(super) fn play<O: FrameOutput>(
                 audio_end_us,
                 last_video_dts,
                 prefetched,
+                routes,
             );
         });
         // All FFmpeg input/decoder state belongs exclusively to the workers.
@@ -461,7 +470,13 @@ pub(super) fn play<O: FrameOutput>(
     });
     log::trace!(channel = cfg.channel_id.unwrap_or_default(); r#"<span class="log-gray">[Input Pipeline]</span> generation=<span class="log-number">{generation}</span> stopped"#);
 
-    result
+    result?;
+
+    for (_, queue) in routes {
+        queue.close();
+    }
+
+    output.advance_copy_audio(timeline.audio_pts)
 }
 
 #[cfg(test)]

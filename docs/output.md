@@ -530,7 +530,11 @@ clock. A compatible HLS master with variants in the configured order,
 matching codecs, frame rate, resolution and audio topology can then be
 copied if the in-point is a common keyframe, the packets cover the
 requested interval through the out-point, and common keyframes meet the
-configured segment duration. ffplayout transcodes the first variant and its
+configured segment duration. For long VOD clips, ffplayout samples cuts near
+the start and middle and checks the end of the requested interval. The
+packager checks segment alignment during playback. A gap between probe
+windows may therefore surface only during playback.
+ffplayout transcodes the first variant and its
 associated audio when these conditions cannot be verified within the packet
 probe budget. When the source audio track number is greater than 1, ffplayout
 transcodes the first variant with the selected track. For a master with a
@@ -546,6 +550,9 @@ tracks to the fixed ladder. Assign each track a source ordinal, a title and
 an optional language. The existing source audio track setting selects the
 default track. Additional tracks reserve the playlist names `audio_2` through `audio_8`
 as needed. For ordinary files the ordinal selects an embedded track.
+The fixed ladder uses the first video track and reads embedded audio from
+the same input. When a clip repeats, the selected audio tracks restart with
+the video, including separate HLS audio renditions.
 For a master with multiple alternate audios it selects a rendition from the
 first variant's group. An unavailable additional track plays silence for
 that clip. The output keeps the same names, sample rate and stereo layout

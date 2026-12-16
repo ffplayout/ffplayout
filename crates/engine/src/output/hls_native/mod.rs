@@ -1,5 +1,5 @@
 //! FFmpeg adapter for the codec-independent ff-hls packager.
-use std::{path::Path, sync::Arc};
+use std::{borrow::Cow, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use ff_hls::{Config, Cue, MediaPacket, Packager, RenditionConfig, Subtitle, http::HttpTarget};
@@ -408,6 +408,15 @@ impl NativeHls {
     }
 
     pub fn write(&mut self, packet: &Packet) -> Result<()> {
+        self.write_packet(Cow::Borrowed(packet))
+    }
+
+    pub(super) fn write_owned(&mut self, payload: Packet) -> Result<()> {
+        self.write_packet(Cow::Owned(payload))
+    }
+
+    fn write_packet(&mut self, payload: Cow<'_, Packet>) -> Result<()> {
+        let packet = payload.as_ref();
         let stream = packet.stream();
         let time_base = *self
             .time_bases
@@ -447,7 +456,10 @@ impl NativeHls {
             duration_us,
             keyframe: packet.is_key(),
             bytes: packet.size(),
-            payload: reference_packet(packet)?,
+            payload: match payload {
+                Cow::Borrowed(packet) => reference_packet(packet)?,
+                Cow::Owned(packet) => packet,
+            },
         })
     }
 
