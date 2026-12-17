@@ -838,7 +838,13 @@ fn play_inner(
                 let segment_us = i64::from(*segment_seconds) * 1_000_000;
 
                 match probe_single_clip(copy, &source, segment_us) {
-                    Ok((ladder, input, origin, prefix, length)) => {
+                    Ok(ProbedClip {
+                        ladder,
+                        input,
+                        origin,
+                        prefix,
+                        length,
+                    }) => {
                         prepare_output(copy, &ladder)?;
 
                         let result = play_packets(copy, &ladder, input, prefix, origin, length);
@@ -970,11 +976,19 @@ fn play_inner(
     result
 }
 
+struct ProbedClip {
+    ladder: Ladder,
+    input: LadderInput,
+    origin: i64,
+    prefix: VecDeque<(usize, Packet)>,
+    length: i64,
+}
+
 fn probe_single_clip(
     copy: &StreamCopy,
     source: &super::fallback::Source<'_>,
     segment_us: i64,
-) -> Result<(Ladder, LadderInput, i64, VecDeque<(usize, Packet)>, i64)> {
+) -> Result<ProbedClip> {
     let open = || {
         let control = copy.control.for_copy_input(copy.slot_deadline);
 
@@ -1022,13 +1036,13 @@ fn probe_single_clip(
         Some(deadline),
     )?;
 
-    Ok((
-        Ladder::configured(copy, ladder.tracks),
-        reader,
+    Ok(ProbedClip {
+        ladder: Ladder::configured(copy, ladder.tracks),
+        input: reader,
         origin,
         prefix,
         length,
-    ))
+    })
 }
 
 fn play_packets(
