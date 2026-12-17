@@ -312,6 +312,14 @@ pub(super) struct Interleave {
 }
 
 impl Interleave {
+    pub(super) fn video_exhausted(&self) -> bool {
+        self.eof && !self.has_queued_video()
+    }
+
+    pub(super) fn has_queued_video(&self) -> bool {
+        !self.packets[0].is_empty()
+    }
+
     pub(super) fn next(
         &mut self,
         input: &mut PacketInput,
@@ -337,14 +345,18 @@ impl Interleave {
                 .iter()
                 .enumerate()
                 .all(|(i, packets)| passed_cut[i] || !packets.is_empty());
+            // With no queued video, read ahead within the packet and byte
+            // limits to distinguish a real audio tail from uneven interleaving.
+            let waiting_for_video = !passed_cut[0] && self.packets[0].is_empty();
             let window_full = self.packets.iter().any(|queue| {
                 queue.len() >= 512
-                    || queue
-                        .front()
-                        .zip(queue.back())
-                        .is_some_and(|(first, last)| {
-                            timestamp(last).saturating_sub(timestamp(first)) >= 500_000
-                        })
+                    || (!waiting_for_video
+                        && queue
+                            .front()
+                            .zip(queue.back())
+                            .is_some_and(|(first, last)| {
+                                timestamp(last).saturating_sub(timestamp(first)) >= 500_000
+                            }))
             });
 
             if ready || window_full || self.bytes >= 16 * 1024 * 1024 {

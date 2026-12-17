@@ -148,7 +148,8 @@ pub struct StreamCopy {
     audio_track: usize,
     slot_deadline: Option<Instant>,
     checking_folder_input: bool,
-    on_folder_start: Option<Box<dyn FnOnce() + Send>>,
+    on_clip_start: Option<Box<dyn FnOnce(bool) + Send>>,
+    encoding_clip: bool,
 }
 
 impl StreamCopy {
@@ -199,7 +200,8 @@ impl StreamCopy {
             audio_track: 0,
             slot_deadline: None,
             checking_folder_input: false,
-            on_folder_start: None,
+            on_clip_start: None,
+            encoding_clip: false,
         })
     }
 
@@ -337,8 +339,11 @@ impl StreamCopy {
     /// Keep the native HLS ladder fixed to the destination's encoder configuration.
     pub fn configure_hls_copy_ladder(&mut self, variants: Vec<crate::HlsVariant>) -> Result<()> {
         ensure!(
-            !self.opened && self.ladder_mode && self.fallback_enabled && !variants.is_empty(),
-            "a configured HLS copy ladder requires source variants and transcode fallback"
+            !self.opened
+                && self.destinations.len() == 1
+                && self.fallback_enabled
+                && !variants.is_empty(),
+            "a configured HLS copy ladder requires a single destination and transcode fallback"
         );
         let destination = &self.destinations[0];
         let CopyTarget::Hls {
@@ -398,10 +403,19 @@ impl StreamCopy {
         duration: f64,
         on_start: impl FnOnce() + Send + 'static,
     ) -> Result<FolderClipResult> {
-        self.on_folder_start = Some(Box::new(on_start));
+        self.play_folder_clip_with_mode(path, options, duration, move |_| on_start())
+    }
+
+    /// The callback receives true when the accepted packets were encoded.
+    pub fn play_folder_clip_with_mode(
+        &mut self,
+        path: &str,
+        options: &SourceInputOptions,
+        duration: f64,
+        on_start: impl FnOnce(bool) + Send + 'static,
+    ) -> Result<FolderClipResult> {
         self.checking_folder_input = true;
-        let result = self.play_clip(path, options, 0.0, duration);
-        self.on_folder_start = None;
+        let result = self.play_clip_with_mode(path, options, 0.0, duration, on_start);
         let checking = std::mem::take(&mut self.checking_folder_input);
 
         match result {
@@ -410,6 +424,25 @@ impl StreamCopy {
             Err(error) if checking => Ok(FolderClipResult::Skipped(error)),
             Err(error) => Err(error),
         }
+    }
+
+    /// Report the playback mode once the first packet is accepted.
+    pub fn play_clip_with_mode(
+        &mut self,
+        path: &str,
+        options: &SourceInputOptions,
+        seek: f64,
+        duration: f64,
+        on_start: impl FnOnce(bool) + Send + 'static,
+    ) -> Result<bool> {
+        self.on_clip_start = Some(Box::new(on_start));
+        self.encoding_clip = false;
+        let result = self.play_clip(path, options, seek, duration);
+
+        self.on_clip_start = None;
+        self.encoding_clip = false;
+
+        result
     }
 
     /// Returns false if playback was interrupted by a control request.
@@ -429,7 +462,7 @@ impl StreamCopy {
             "invalid copy clip range"
         );
 
-        if self.ladder_mode {
+        if self.ladder_mode || !self.fixed_variants.is_empty() {
             ensure!(
                 !self.fallback_enabled || !self.fixed_variants.is_empty(),
                 "combining source variants with fallback requires a configured HLS ladder"
@@ -521,6 +554,11 @@ impl StreamCopy {
         let mut interleave = Interleave::default();
         let mut video_filler = None;
         let mut silence_end = i64::MIN;
+        let mut last_video_dts = i64::MIN;
+        let mut video_probe = None;
+        let mut next_video_dts = i64::MIN;
+        let mut confirmed_video_end = false;
+        let mut video_probe_failed = false;
 
         loop {
             if self.interrupted() {
@@ -632,19 +670,85 @@ impl StreamCopy {
                     continue;
                 }
 
-                if !passed_cut[0]
-                    && clock > source_end[0] + 100_000
-                    && !self.fill_video_until(
-                        &tracks[0],
-                        &mut video_filler,
-                        None,
-                        clock,
-                        self.timeline + length,
-                        &mut source_end,
-                    )?
+                let audio_leads_video = !passed_cut[0] && clock > source_end[0] + 100_000;
+
+                // For local files, a second demuxer can verify a long video
+                // tail without holding all intervening audio packets in memory.
+                if audio_leads_video
+                    && !interleave.has_queued_video()
+                    && !interleave.video_exhausted()
+                    && !confirmed_video_end
+                    && !video_probe_failed
+                    && next_video_dts <= last_video_dts
+                    && !is_network_url(path)
                 {
-                    self.timeline = self.timeline.max(self.last_end);
-                    return Ok(false);
+                    if video_probe.is_none() {
+                        let control = self.control.clone();
+                        let deadline = self.slot_deadline;
+
+                        video_probe = options
+                            .open_packets(path, move || {
+                                control.copy_io_interrupted()
+                                    || deadline.is_some_and(|deadline| Instant::now() >= deadline)
+                            })
+                            .ok();
+                        video_probe_failed = video_probe.is_none();
+                    }
+
+                    if let Some(probe) = &mut video_probe {
+                        while !self.interrupted() {
+                            let mut candidate = Packet::empty();
+
+                            match candidate.read(probe) {
+                                Ok(()) if candidate.stream() == tracks[0].index => {
+                                    let Some(dts) = candidate.dts().or_else(|| candidate.pts())
+                                    else {
+                                        video_probe_failed = true;
+                                        break;
+                                    };
+                                    next_video_dts =
+                                        dts.rescale(tracks[0].time_base, rescale::TIME_BASE);
+
+                                    if next_video_dts > last_video_dts {
+                                        break;
+                                    }
+                                }
+                                Ok(()) => {}
+                                Err(ffmpeg_next::Error::Eof) => {
+                                    confirmed_video_end = true;
+                                    break;
+                                }
+                                Err(_) => {
+                                    video_probe_failed = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if audio_leads_video && (interleave.video_exhausted() || confirmed_video_end) {
+                    let gap = (clock - source_end[0]) as f64 / 1_000_000.0;
+
+                    if !self
+                        .fill_video_until(
+                            &tracks[0],
+                            &mut video_filler,
+                            None,
+                            clock,
+                            self.timeline + length,
+                            &mut source_end,
+                        )
+                        .map_err(|error| {
+                            anyhow::anyhow!(
+                                "copy video ended {gap:.3}s before the remaining audio: {error:#}"
+                            )
+                        })?
+                    {
+                        self.timeline = self.timeline.max(self.last_end);
+
+                        return Ok(false);
+                    }
                 }
 
                 self.pad_audio_before(
@@ -656,13 +760,7 @@ impl StreamCopy {
                     &mut source_end,
                 )?
             } else {
-                if video_filler.is_some() {
-                    // A video track that resumes after a gap must restart independently.
-                    if pts + offset < source_end[0] || !packet.is_key() {
-                        continue;
-                    }
-                    video_filler = None;
-                }
+                last_video_dts = dts;
 
                 if clock > source_end[1] + 100_000 || missing_audio {
                     let previous_end = source_end[1];
@@ -696,19 +794,28 @@ impl StreamCopy {
         // A reference picture at or beyond the out-point can precede
         // earlier B-pictures in decode order. Once it is omitted, the
         // decoder holds the last presented picture until the scheduled cut.
-        if !passed_cut[0]
-            && source_end[0] < end - 100_000
-            && !self.fill_video_until(
-                &tracks[0],
-                &mut video_filler,
-                silence.as_ref(),
-                end,
-                end,
-                &mut source_end,
-            )?
-        {
-            self.timeline = self.timeline.max(self.last_end);
-            return Ok(false);
+        if !passed_cut[0] && source_end[0] < end - 100_000 {
+            let gap = (end - source_end[0]) as f64 / 1_000_000.0;
+
+            if !self
+                .fill_video_until(
+                    &tracks[0],
+                    &mut video_filler,
+                    silence.as_ref(),
+                    end,
+                    end,
+                    &mut source_end,
+                )
+                .map_err(|error| {
+                    anyhow::anyhow!(
+                        "copy input ended {gap:.3}s before the scheduled video cut: {error:#}"
+                    )
+                })?
+            {
+                self.timeline = self.timeline.max(self.last_end);
+
+                return Ok(false);
+            }
         }
 
         ensure!(
@@ -755,7 +862,7 @@ impl StreamCopy {
         let path = self
             .filler
             .as_deref()
-            .context("copy video ends early and no pre-encoded filler file is configured")?;
+            .context("no pre-encoded video filler file is configured")?;
         let control = self.control.clone();
         let deadline = self.slot_deadline;
         let input = SourceInputOptions::default().open_packets(path, move || {
@@ -992,8 +1099,8 @@ impl StreamCopy {
         }
 
         ensure!(active, "all copy destinations failed");
-        if let Some(started) = self.on_folder_start.take() {
-            started();
+        if let Some(started) = self.on_clip_start.take() {
+            started(self.encoding_clip);
         }
 
         self.last_dts[index] = Some(dts);

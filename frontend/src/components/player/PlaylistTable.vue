@@ -1,34 +1,19 @@
 <script setup lang="ts">
 import type { PropType } from 'vue'
-import dayjs from 'dayjs'
-import customParseFormat from 'dayjs/plugin/customParseFormat.js'
-import LocalizedFormat from 'dayjs/plugin/localizedFormat.js'
-import timezone from 'dayjs/plugin/timezone.js'
-import utc from 'dayjs/plugin/utc.js'
-import 'dayjs/locale/de'
-import 'dayjs/locale/en'
-import 'dayjs/locale/es'
-import 'dayjs/locale/pt-br'
-import 'dayjs/locale/ru'
-
+import MediaInfoButton from '@/components/MediaInfoButton.vue'
 import VirtualList from 'vue-virtual-sortable'
 
 import { computed, ref, shallowRef, nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
 import { cloneDeep } from 'es-toolkit/object'
 import { isEqual } from 'es-toolkit/predicate'
 import { useI18n } from 'vue-i18n'
-import { onClickOutside, useMediaQuery, useWindowSize } from '@vueuse/core'
+import { onClickOutside, useElementSize, useMediaQuery, useWindowSize } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
-
-dayjs.extend(customParseFormat)
-dayjs.extend(LocalizedFormat)
-dayjs.extend(timezone)
-dayjs.extend(utc)
 
 import { stringFormatter, playlistOperations } from '@/composables/helper'
 import { createEditHistory } from '@/composables/editHistory'
 import { hasPlaylistGraphics } from '@/composables/playlistGraphics'
-import { scheduledRowIndex } from '@/composables/livePlaylistSchedule'
+import { broadcastPosition, scheduledRowIndex } from '@/composables/livePlaylistSchedule'
 import {
     emptySelection,
     mediaRowsDragType,
@@ -56,16 +41,19 @@ const { processPlaylist, genUID } = playlistOperations()
 const playlistContainer = ref<HTMLElement>()
 const editor = ref<HTMLElement>()
 const sortContainer = ref()
-const todayDate = ref(dayjs().tz(configStore.timezone).format('YYYY-MM-DD'))
 const channelId = computed(() => configStore.channels[configStore.i]?.id)
 const channelConfigReady = computed(
     () => channelId.value !== undefined && channelId.value === configStore.playoutConfigChannel,
 )
 const { currentIndex, listDate, playoutIsRunning, scrollToItem } = storeToRefs(usePlaylist())
 
-const scrollPending = ref(false)
+const scrollPending = ref(true)
+const scrollViewport = computed<HTMLElement | undefined>(() => sortContainer.value?.$el)
+const { height: viewportHeight } = useElementSize(scrollViewport)
 const activeRowIndex = computed(() => {
-    if (!playoutIsRunning.value) return -1
+    if (!playoutIsRunning.value || !channelConfigReady.value || playlistStore.last_channel !== channelId.value) {
+        return -1
+    }
     if (playlistStore.ingestRuns && configStore.playoutSaved.processing.mode === 'playlist') {
         return scheduledRowIndex(
             playlistStore.liveScheduledClip,
@@ -74,20 +62,57 @@ const activeRowIndex = computed(() => {
             playlistStore.playlist,
         )
     }
-    const activeDate = configStore.playoutSaved.playlist.infinit ? playlistStore.activePlaylistDate : todayDate.value
-    return listDate.value === activeDate ? currentIndex.value : -1
+    const saved = configStore.playoutSaved.playlist
+    const activeDate =
+        playlistStore.activePlaylistDate ||
+        (saved.infinit ? '' : broadcastPosition(Date.now(), configStore.timezone, saved.startInSec ?? 0).date)
+    const index = currentIndex.value
+
+    return listDate.value === activeDate && Number.isInteger(index) && index >= 0 && index < playlistStore.playlist.length
+        ? index
+        : -1
 })
 
-// The schedule and playlist arrive independently. Scroll once both identify the row,
-// then leave manual scrolling alone as the countdown advances to subsequent clips.
+const activeRowKey = computed(() => playlistStore.playlist[activeRowIndex.value]?.uid)
+
+// The virtual list can receive the scroll request before its row sizes and
+// spacer have settled. Keep the request pending until the row is visible.
 watch(
-    [activeRowIndex, () => playlistStore.isLoading, sortContainer, scrollPending],
-    async () => {
-        if (!scrollPending.value || playlistStore.isLoading || activeRowIndex.value < 0) return
-        await nextTick()
-        if (!scrollPending.value || playlistStore.isLoading || activeRowIndex.value < 0 || !sortContainer.value) return
-        scrollTo(activeRowIndex.value)
-        scrollPending.value = false
+    [activeRowKey, () => playlistStore.isLoading, sortContainer, scrollPending, viewportHeight],
+    ([key, loading, list, pending, height], _, onCleanup) => {
+        if (!key || loading || !list || !pending || height <= 0) return
+
+        let frame: number
+        let retry: ReturnType<typeof setTimeout> | undefined
+
+        function locateRow() {
+            const viewport = scrollViewport.value
+            if (!viewport?.clientHeight) return
+
+            const row = document.getElementById(key!)
+            if (row && viewport.contains(row)) {
+                const bounds = viewport.getBoundingClientRect()
+                const item = row.getBoundingClientRect()
+                if (item.top >= bounds.top - 1 && item.bottom <= bounds.bottom + 1) {
+                    scrollPending.value = false
+                    return
+                }
+
+                viewport.scrollTop += item.top - bounds.top
+            } else {
+                list.scrollToKey(key)
+            }
+
+            retry = setTimeout(() => {
+                frame = requestAnimationFrame(locateRow)
+            }, 100)
+        }
+
+        frame = requestAnimationFrame(locateRow)
+        onCleanup(() => {
+            cancelAnimationFrame(frame)
+            clearTimeout(retry)
+        })
     },
     { flush: 'post' },
 )
@@ -105,7 +130,7 @@ let loadTimer: ReturnType<typeof setTimeout> | undefined
 let loadGeneration = 0
 const touchGroup = { name: touchDragGroup, pull: true, put: true }
 const playlistColumns =
-    'grid grid-cols-[var(--playlist-start-width)_minmax(0,1fr)_40px_40px] 2md:grid-cols-[var(--playlist-start-width)_minmax(0,1fr)_repeat(4,85px)_40px_40px]'
+    'grid grid-cols-[var(--playlist-start-width)_minmax(0,1fr)_40px_40px_40px] 2md:grid-cols-[var(--playlist-start-width)_minmax(0,1fr)_repeat(4,85px)_40px_40px_40px]'
 
 defineProps({
     inputOptionError: Object as PropType<{ uid: string; detail: string }>,
@@ -206,10 +231,7 @@ async function getPlaylist(replaceDraft = false) {
     if (generation !== loadGeneration) return
 
     scrollPending.value = true
-    if (activeRowIndex.value < 0) {
-        await nextTick()
-        scrollTo(0)
-    }
+
 }
 
 function selectItem(uid: string, event: MouseEvent) {
@@ -519,6 +541,10 @@ onBeforeUnmount(() => {
             <div class="px-2 hidden 2md:block text-center">
                 {{ t('player.ad') }}
             </div>
+            <div class="text-center" :title="t('mediaInfo.title')">
+                <i class="bi-info-circle" aria-hidden="true" />
+                <span class="sr-only">{{ t('mediaInfo.title') }}</span>
+            </div>
             <div class="text-center" :title="t('player.play')">
                 <i class="bi-play-fill" aria-hidden="true" />
                 <span class="sr-only">{{ t('player.play') }}</span>
@@ -599,6 +625,8 @@ onBeforeUnmount(() => {
             :class="{
                 'outline outline-(--my-blue) -outline-offset-2': dropGap === 0 && !playlistStore.playlist.length,
             }"
+            @wheel.passive="scrollPending = false"
+            @touchmove.passive="scrollPending = false"
             @click="clearSelectionOnBackground"
             @dragover="allowDrop"
             @dragleave="leaveDropTarget"
@@ -611,6 +639,7 @@ onBeforeUnmount(() => {
                 :model-value="playlistStore.playlist"
                 class="h-full scrollbar-gutter-stable"
                 :data-key="'uid'"
+                :size="37"
                 wrap-tag="ul"
                 wrap-class="relative list-none text-sm"
                 :tableMode="false"
@@ -693,6 +722,9 @@ onBeforeUnmount(() => {
                                 :disabled="playlistStore.isLoading || !playlistStore.canEdit"
                                 @click.stop
                             />
+                        </div>
+                        <div class="text-center">
+                            <MediaInfoButton :source="item.source" :input-options="item.input_options" preview-path />
                         </div>
                         <div class="text-center hover:text-base-content/70">
                             <button

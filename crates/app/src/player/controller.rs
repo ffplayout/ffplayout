@@ -916,7 +916,7 @@ impl ChannelController {
 }
 
 fn next_retry_delay(previous: Duration, run_time: Duration) -> Duration {
-    if run_time < Duration::from_secs(5) {
+    if run_time < Duration::from_secs(60) {
         cmp::min(previous * 2, Duration::from_secs(180))
     } else {
         Duration::from_secs(1)
@@ -966,14 +966,19 @@ async fn supervisor_loop(
 
         retry_delay = next_retry_delay(retry_delay, run_time);
 
-        let retry_msg = format!(
-            "Retry in <span class=\"log-number\">{}</span> seconds",
-            retry_delay.as_secs()
-        );
+        let retry_seconds = retry_delay.as_secs();
+        let unit = if retry_seconds == 1 {
+            "second"
+        } else {
+            "seconds"
+        };
+        let retry_msg =
+            format!("Retry in <span class=\"log-number\">{retry_seconds}</span> {unit}");
+        let run_seconds = run_time.as_secs_f64();
 
         match result {
             Err(e) => error!(target: Target::All.as_str(), channel = channel_id;
-                "Run channel <span class=\"log-number\">{channel_id}</span> failed: {e} | {retry_msg}"),
+                "Run channel <span class=\"log-number\">{channel_id}</span> failed after {run_seconds:.1}s: {e} | {retry_msg}"),
             Ok(()) => warn!(target: Target::All.as_str(), channel = channel_id;
                 "Channel <span class=\"log-number\">{channel_id}</span> ended unexpectedly while still active | {retry_msg}"),
         }
@@ -1086,10 +1091,10 @@ mod tests {
         }
 
         assert_eq!(
-            next_retry_delay(delay, Duration::from_millis(4999)),
+            next_retry_delay(delay, Duration::from_millis(59_999)),
             Duration::from_secs(180)
         );
-        delay = next_retry_delay(delay, Duration::from_secs(5));
+        delay = next_retry_delay(delay, Duration::from_secs(60));
         assert_eq!(delay, Duration::from_secs(1));
         assert_eq!(
             next_retry_delay(delay, Duration::ZERO),

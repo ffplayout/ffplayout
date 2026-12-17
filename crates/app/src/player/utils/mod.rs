@@ -232,7 +232,7 @@ pub async fn get_data_map(manager: &ChannelManager) -> Map<String, Value> {
     };
 
     data_map.insert("index".to_string(), json!(media.index));
-    if infinite {
+    if config.mode == ProcessMode::Playlist {
         let date = manager.current_date.lock().await;
         data_map.insert("playlist_date".into(), json!(*date));
     }

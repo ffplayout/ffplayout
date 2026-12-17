@@ -126,6 +126,7 @@ const useMoqPreview = computed(() =>
         (output) => output?.enabled && output.mode === 'moq',
     ),
 )
+const streamCopy = computed(() => configStore.playoutSaved.processing?.stream_copy)
 const previewUrl = computed(() => {
     const channel = configStore.channels[configStore.i]
     if (!channel) return ''
@@ -306,6 +307,8 @@ watch(volumeChannel, () => {
     applyVolumeControl.cancel()
     volumeSync = { waiting: false, resumeAt: 0 }
     lastReportedRunning.value = null
+    playlistStore.playoutIsRunning = false
+    playlistStore.activePlaylistDate = ''
     resetStatus()
     volumeLevel.value = configStore.playout.audio?.volume ?? 1
 
@@ -508,14 +511,17 @@ function runControl(button: PlayerControlButton) {
 <template>
     <div class="w-full">
         <div
-            class="grid grid-cols-[80px_auto] md:grid-cols-[auto_80px_360px] lg:grid-cols-[auto_80px_510px] xl:grid-cols-[512px_auto_80px_450px]"
+            class="grid"
+            :class="streamCopy
+                ? 'grid-cols-1 md:grid-cols-[auto_360px] lg:grid-cols-[auto_510px] xl:grid-cols-[512px_auto_450px]'
+                : 'grid-cols-[80px_auto] md:grid-cols-[auto_80px_360px] lg:grid-cols-[auto_80px_510px] xl:grid-cols-[512px_auto_80px_450px]'"
         >
-            <div class="order-1 col-span-2 md:col-span-1 p-1">
+            <div class="order-1 col-span-full md:col-span-1 p-1">
                 <div class="bg-base-100 w-full h-full rounded-sm shadow-sm flex items-center p-2">
                     <div class="w-full aspect-video">
                         <MoqPlayer
                             v-if="useMoqPreview"
-                            audio-meter
+                            :audio-meter="!streamCopy"
                             @audio-level="moqAudioLevel = $event"
                             :key="configStore.channels[configStore.i]?.id"
                             :channel="configStore.channels[configStore.i]?.id"
@@ -533,7 +539,7 @@ function runControl(button: PlayerControlButton) {
             </div>
 
             <div
-                class="order-2 md:order-4 xl:order-2 col-span-2 md:col-span-3 xl:col-span-1 bg-base-200 h-full grid grid-cols-1 xs:grid-cols-2"
+                class="order-2 md:order-4 xl:order-2 col-span-full xl:col-span-1 bg-base-200 h-full grid grid-cols-1 xs:grid-cols-2"
             >
                 <div class="col-span-1 p-1">
                     <div
@@ -615,7 +621,7 @@ function runControl(button: PlayerControlButton) {
                 </div>
             </div>
 
-            <div class="order-3 md:order-2 xl:order-3 p-1">
+            <div v-if="!streamCopy" class="order-3 md:order-2 xl:order-3 p-1">
                 <div class="bg-base-100 h-full min-h-24 rounded-sm shadow flex flex-col items-center p-2 gap-2">
                     <div class="flex flex-1 min-h-20 items-stretch justify-center gap-3 w-full">
                         <div

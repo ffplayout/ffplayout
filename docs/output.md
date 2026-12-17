@@ -514,8 +514,11 @@ or both options under the output's HLS settings.
   is `master.m3u8`. A program with single-stream sources continues to use the
   normal copy path. Source variant copy on its own requires source audio track 1.
 
-Enable both options to use a fixed ladder from the output settings. Set the
-base resolution, program frame rate, video and audio encoders, encoder options
+With transcode fallback enabled, select **Use configured output profile**
+to set the encoding profile for a single rendition or a fixed ladder.
+**Keep HLS source variants** can be enabled separately to copy compatible
+source ladders. Enabling both original options also selects the configured
+ladder for existing configurations. Set the base resolution, program frame rate, video and audio encoders, encoder options
 and bitrates. Add up to seven additional variants with their own resolutions and
 bitrates. Each additional variant can override the frame rate, sample rate
 and channel layout. The frame rate cannot exceed the program rate and must

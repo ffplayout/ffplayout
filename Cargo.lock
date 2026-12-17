@@ -2039,7 +2039,7 @@ dependencies = [
 
 [[package]]
 name = "ff-audio"
-version = "2.12.0-alpha.2"
+version = "2.12.0-alpha.3"
 dependencies = [
  "anyhow",
  "ebur128-stream",
@@ -2049,7 +2049,7 @@ dependencies = [
 
 [[package]]
 name = "ff-devices"
-version = "2.12.0-alpha.2"
+version = "2.12.0-alpha.3"
 dependencies = [
  "anyhow",
  "cc",
@@ -2059,7 +2059,7 @@ dependencies = [
 
 [[package]]
 name = "ff-engine"
-version = "2.12.0-alpha.2"
+version = "2.12.0-alpha.3"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -2100,7 +2100,7 @@ dependencies = [
 
 [[package]]
 name = "ff-graphics"
-version = "2.12.0-alpha.2"
+version = "2.12.0-alpha.3"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2120,7 +2120,7 @@ dependencies = [
 
 [[package]]
 name = "ff-hls"
-version = "2.12.0-alpha.2"
+version = "2.12.0-alpha.3"
 dependencies = [
  "anyhow",
  "aws-credential-types",
@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "ffplayout"
-version = "2.12.0-alpha.2"
+version = "2.12.0-alpha.3"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2833,9 +2833,9 @@ dependencies = [
 
 [[package]]
 name = "hmac-sha256"
-version = "1.1.16"
+version = "1.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "31a17b77a21a02f480e364d98169d1ffff4d510db7fbd968bcc1f7a501decef9"
+checksum = "85cee263a262c89b17538eb1e14bda909041bd04697952806b2e5511afa42fc6"
 
 [[package]]
 name = "hound"
@@ -2878,9 +2878,9 @@ dependencies = [
 
 [[package]]
 name = "http-cache"
-version = "1.0.0-alpha.10"
+version = "1.0.0-alpha.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f73227598c305455fc0ca3a601e6d842ba4476f3db2c76d24d821005b93f7db"
+checksum = "ec2087cb24439674a83d45cd7d83288682e546ee329d77d7b0be6131e0e62538"
 dependencies = [
  "bytes",
  "http",
@@ -6251,9 +6251,9 @@ dependencies = [
 
 [[package]]
 name = "rustfs-mimalloc"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75d37ee20ffc25ce4f25051be32fd2d736ee6a4625ff69cccbf7b1eb931aaf03"
+checksum = "73fdf82a6f7455e1e674df9a5cb6e358bfb964a44631f591399f3b277065f647"
 dependencies = [
  "rustfs-mimalloc-sys",
  "rustversion",
@@ -6261,9 +6261,9 @@ dependencies = [
 
 [[package]]
 name = "rustfs-mimalloc-sys"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fad89b8a01289986170f59f006bcf4c40d63cc3ff0dbc322dc0998bc54a4f7d1"
+checksum = "6ad6546296ac4ac8e3761a74bb9add19bbbb21b7610ade3d6a117d0632da09f9"
 dependencies = [
  "cc",
 ]
@@ -7745,9 +7745,9 @@ dependencies = [
 
 [[package]]
 name = "toml_edit"
-version = "0.25.21+spec-1.1.0"
+version = "0.25.22+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88497dab46de5bf343ec66b05c251e48c6213f3e9170c70a70a823f7abe886a4"
+checksum = "6b9e2f174230a9e221833335599d494f42b5888d57ba05bad4ea1eea52708a79"
 dependencies = [
  "indexmap 2.15.0",
  "toml_datetime",

@@ -395,42 +395,51 @@ async fn play_stream_copy(
         };
 
         let display_path = crate::player::utils::media_path_for_log(&source);
-        let report_start = async |started| {
+        let report_start = async |started, mode: Option<&str>| {
             *manager.current_media.lock().await = Some((node, started));
 
-            info!(channel = id; "[Stream copy] Play {} for {}", display_path, sec_to_time(duration));
+            if let Some(mode) = mode {
+                info!(channel = id; "[{mode}] Play {} for {}", display_path, sec_to_time(duration));
+            }
+
             dispatch_clip_task(&manager, config).await;
         };
 
-        let playback = if folder {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let playback = tokio::task::spawn_blocking(move || {
-                let result =
-                    copy.play_folder_clip_with_start(&source, &options, duration, move || {
-                        let _ = tx.send(Instant::now());
-                    });
-
-                (copy, result, source)
-            });
-
-            if let Ok(started) = rx.await {
-                report_start(started).await;
-            }
-
-            playback
-        } else {
-            report_start(Instant::now()).await;
+        let playback = if let Some(deadline) = deadline {
+            report_start(Instant::now(), None).await;
 
             tokio::task::spawn_blocking(move || {
-                let result = if let Some(deadline) = deadline {
-                    copy.pad_until(deadline).map(|()| FolderClipResult::Played)
+                let result = copy.pad_until(deadline).map(|()| FolderClipResult::Played);
+
+                (copy, result, source)
+            })
+        } else {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let playback = tokio::task::spawn_blocking(move || {
+                let on_start = move |encoded| {
+                    let _ = tx.send((Instant::now(), encoded));
+                };
+                let result = if folder {
+                    copy.play_folder_clip_with_mode(&source, &options, duration, on_start)
                 } else {
-                    copy.play_clip(&source, &options, seek, duration)
+                    copy.play_clip_with_mode(&source, &options, seek, duration, on_start)
                         .map(|_| FolderClipResult::Played)
                 };
 
                 (copy, result, source)
-            })
+            });
+
+            if let Ok((started, encoded)) = rx.await {
+                let mode = if encoded {
+                    "Stream encode"
+                } else {
+                    "Stream copy"
+                };
+
+                report_start(started, Some(mode)).await;
+            }
+
+            playback
         };
 
         let (returned, result, source) = playback.await.map_err(engine_error)?;

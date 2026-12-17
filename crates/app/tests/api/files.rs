@@ -138,6 +138,22 @@ async fn selection_browser_enforces_channel_access_and_lists_file_details() {
             let value: serde_json::Value =
                 serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap())
                     .unwrap();
+
+            assert_eq!(value["container"], "wav");
+            assert_eq!(
+                value["path"],
+                fixture
+                    .root
+                    .join("storage")
+                    .join(source)
+                    .to_string_lossy()
+                    .as_ref()
+            );
+            assert!(value["size"].as_u64().unwrap() > 44);
+            assert_eq!(value["audio_tracks"][0]["codec"], "pcm_s16le");
+            assert_eq!(value["audio_tracks"][0]["channels"], 1);
+            assert_eq!(value["audio_tracks"][0]["sample_rate"], 48_000);
+            assert!(value["video_codec"].is_null());
             assert_eq!(
                 value["duration"],
                 if source == "storage/clip.wav" {
@@ -147,6 +163,54 @@ async fn selection_browser_enforces_channel_access_and_lists_file_details() {
                 }
             );
         }
+    }
+
+    for (source, expected) in [
+        ("/storage/clip.wav", StatusCode::OK),
+        ("/storage/../secret.wav", StatusCode::FORBIDDEN),
+    ] {
+        let response = fixture
+            .app
+            .clone()
+            .oneshot(json_request(
+                "POST",
+                "/api/file/1/media-info",
+                Some(user.as_str()),
+                json!({"source": source, "preview_path": true}),
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::OK {
+            let value: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap())
+                    .unwrap();
+
+            assert_eq!(value["duration"], 1.0);
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let alias = fixture.root.join("storage-alias");
+
+        std::os::unix::fs::symlink(fixture.root.join("storage"), &alias).unwrap();
+
+        let source = alias.join("clip.wav");
+        let response = fixture
+            .app
+            .clone()
+            .oneshot(json_request(
+                "POST",
+                "/api/file/1/media-info",
+                Some(user.as_str()),
+                json!({"source": source, "preview_path": true}),
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     for (options, expected) in [

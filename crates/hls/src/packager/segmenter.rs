@@ -67,6 +67,7 @@ struct Rendition {
     width: u32,
     height: u32,
     bandwidth: u64,
+    observed_bandwidth: u64,
 }
 
 struct SharedAudio {
@@ -82,6 +83,7 @@ pub struct Packager<T, W> {
     subtitles: Option<(Subtitle, Playlist)>,
     audio: Vec<SharedAudio>,
     master: Option<PathBuf>,
+    published_master: Option<String>,
     remote_generation: Option<u64>,
     packets: Vec<MediaPacket<T>>,
     completed: Vec<MediaPacket<T>>,
@@ -256,6 +258,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                 width,
                 height,
                 bandwidth,
+                observed_bandwidth: 0,
             });
         }
 
@@ -381,16 +384,19 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         }
         let histories = renditions
             .iter()
-            .map(|r| &r.playlist)
-            .chain(subtitles.iter().map(|(_, playlist)| playlist))
-            .chain(audio.iter().map(|track| &track.playlist));
+            .map(|r| (&r.playlist, extension))
+            .chain(subtitles.iter().map(|(_, playlist)| (playlist, "vtt")))
+            .chain(audio.iter().map(|track| (&track.playlist, extension)));
         let mut latest = None;
         let mut missing_resources = false;
+        let mut needs_new_history = false;
         let (mut sequence, mut discontinuity_sequence) = replacement_sequence
             .filter(|_| !remote_resumed)
             .unwrap_or_default();
-        for playlist in histories {
+        for (playlist, extension) in histories {
             missing_resources |= playlist.missing_resources;
+            needs_new_history |= playlist.needs_larger_target(config.segment_seconds)
+                || playlist.segment_format_changed(extension);
 
             if let Some(last) = playlist.segments.back() {
                 latest = Some(latest.unwrap_or(0).max(last.sequence));
@@ -422,7 +428,10 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         // so retained video cannot refer to a missing part of the audio window.
         for rendition in &mut renditions {
             let playlist = &mut rendition.playlist;
-            if missing_resources
+            if needs_new_history {
+                playlist.reset_with_target(discontinuity_sequence, config.segment_seconds);
+                rendition.resumed_last_sequence = None;
+            } else if missing_resources
                 || incomplete_audio_group
                 || playlist
                     .segments
@@ -438,7 +447,9 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             .map(|(_, playlist)| playlist)
             .chain(audio.iter_mut().map(|track| &mut track.playlist))
         {
-            if missing_resources
+            if needs_new_history {
+                playlist.reset_with_target(discontinuity_sequence, config.segment_seconds);
+            } else if missing_resources
                 || incomplete_audio_group
                 || playlist
                     .segments
@@ -523,6 +534,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             subtitles,
             audio,
             master: config.master_playlist.map(|name| parent.join(name)),
+            published_master: None,
             remote_generation,
             packets: Vec::new(),
             completed: Vec::new(),
@@ -939,6 +951,29 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                 self.renditions.len() + index,
             )?;
         }
+        if self.master.is_some() {
+            let mut bytes_by_stream = vec![0_u64; self.renditions.len() * 2 + self.audio.len()];
+            for packet in &self.completed {
+                bytes_by_stream[packet.stream] += packet.bytes as u64;
+            }
+
+            let shared_bytes: u64 = self
+                .audio
+                .iter()
+                .map(|track| bytes_by_stream[track.stream])
+                .sum();
+            for (index, rendition) in self.renditions.iter_mut().enumerate() {
+                let muxed_bytes = if self.audio.is_empty() {
+                    bytes_by_stream[index * 2 + 1]
+                } else {
+                    shared_bytes
+                };
+                let bytes = bytes_by_stream[index * 2] + muxed_bytes;
+                let rate = (bytes as f64 * 8.0 / duration).ceil() as u64;
+
+                rendition.observed_bandwidth = rendition.observed_bandwidth.max(rate);
+            }
+        }
         self.completed.clear();
 
         if let Some((_, playlist)) = &self.subtitles {
@@ -1092,16 +1127,24 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         }
 
         self.record_copy_codecs();
-        if let Some((path, text)) = self.render_master()? {
+        let master_update = self
+            .render_master()?
+            .filter(|(_, text)| self.published_master.as_ref() != Some(text));
+
+        if let Some((path, text)) = &master_update {
             if remote {
-                self.writer.publish_resource(&path, text)?;
+                self.writer.publish_resource(path, text.clone())?;
             } else {
-                manifests.push(StagedFile::new(&path, text.as_bytes())?);
+                manifests.push(StagedFile::new(path, text.as_bytes())?);
             }
         }
 
         for manifest in manifests {
             manifest.publish(true)?;
+        }
+
+        if let Some((_, text)) = master_update {
+            self.published_master = Some(text);
         }
 
         self.published = true;
@@ -1298,7 +1341,9 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             write!(
                 text,
                 "#EXT-X-STREAM-INF:BANDWIDTH={},RESOLUTION={}x{}",
-                rendition.bandwidth, rendition.width, rendition.height
+                rendition.bandwidth.max(rendition.observed_bandwidth),
+                rendition.width,
+                rendition.height
             )?;
 
             // A discontinuity preserves old media, which may require a different

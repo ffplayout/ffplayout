@@ -293,6 +293,8 @@ fn play_encoded(
     companions: Vec<CompanionAudio>,
     source: Source<'_>,
 ) -> Result<bool> {
+    copy.encoding_clip = true;
+
     let Source {
         path,
         options,

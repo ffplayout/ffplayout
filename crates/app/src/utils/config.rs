@@ -29,6 +29,7 @@ pub(crate) const ENGINE_AUDIO_SAMPLE_RATE: u32 = 48_000;
 const HLS_HTTP_URL: &str = "hls_http_url";
 const HLS_HTTP_AUTH: &str = "hls_http_auth";
 
+const HLS_COPY_FIXED_PROFILE: &str = "hls_copy_fixed_profile";
 pub(crate) const HLS_COPY_SOURCE_VARIANTS: &str = "hls_copy_source_variants";
 const STREAM_COPY_TRANSCODE_FALLBACK: &str = "stream_copy_transcode_fallback";
 pub(crate) const HLS_COPY_TRANSCODE_FALLBACK: &str = "hls_copy_transcode_fallback";
@@ -1427,9 +1428,10 @@ impl Output {
 
     pub(crate) fn has_configured_copy_ladder(&self) -> bool {
         self.mode == OutputMode::HLS
-            && [HLS_COPY_SOURCE_VARIANTS, HLS_COPY_TRANSCODE_FALLBACK]
+            && self.copy_transcode_fallback()
+            && [HLS_COPY_SOURCE_VARIANTS, HLS_COPY_FIXED_PROFILE]
                 .iter()
-                .all(|key| {
+                .any(|key| {
                     self.muxer_options
                         .get(*key)
                         .is_some_and(|value| value == "1")
@@ -1932,6 +1934,7 @@ impl Output {
         options.remove(HLS_COPY_TRANSCODE_FALLBACK);
         options.remove(STREAM_COPY_TRANSCODE_FALLBACK);
         options.remove(HLS_COPY_SOURCE_VARIANTS);
+        options.remove(HLS_COPY_FIXED_PROFILE);
         options.remove(HLS_COPY_AUDIO_RENDITIONS);
         options
     }
@@ -1998,24 +2001,32 @@ impl Output {
             .into_iter()
             .find(|codec| codec.name == self.video_codec)
             .ok_or("native HLS video encoder is unavailable")?;
-        let audio = capabilities
-            .audio_codecs_for(target)
-            .into_iter()
-            .find(|codec| codec.name == self.audio_codec)
-            .ok_or("native HLS audio encoder is unavailable")?;
-
+        let audio_codecs = capabilities.audio_codecs_for(target);
         let uses_fmp4 = if target == ff_engine::FfmpegOutputTarget::HlsNativeCopy {
             ff_engine::native_hls_copy_uses_fmp4
         } else {
             ff_engine::native_hls_uses_fmp4
         };
-        uses_fmp4(
-            &video.codec_id,
-            &audio.codec_id,
-            self.muxer_options
-                .get("hls_segment_type")
-                .map(String::as_str),
-        )?;
+        let mut segment_type = self
+            .muxer_options
+            .get("hls_segment_type")
+            .map(String::as_str);
+
+        for layout in self.program_audio_mode().layouts() {
+            let track = self.audio_track(layout);
+            let encoder = track.codec.as_deref().unwrap_or(&self.audio_codec);
+            let audio = audio_codecs
+                .iter()
+                .find(|codec| codec.name == encoder)
+                .ok_or_else(|| {
+                    format!("native HLS audio encoder {encoder:?} is unavailable for {layout}")
+                })?;
+            let fragmented = uses_fmp4(&video.codec_id, &audio.codec_id, segment_type)
+                .map_err(|error| format!("audio track {layout}: {error}"))?;
+
+            segment_type = Some(if fragmented { "fmp4" } else { "mpegts" });
+        }
+
         self.validate_native_hls_names()
     }
 
@@ -2390,6 +2401,14 @@ impl PlayoutConfig {
                             || (!configured_ladder && output.hls_shared_audio()))
                     {
                         return Err("HLS source variants require one native HLS output and cannot use codec switching. Enable transcode fallback to select a different source audio track or configure shared audio.".into());
+                    }
+
+                    if let Some(value) = output.muxer_options.get(HLS_COPY_FIXED_PROFILE)
+                        && (value != "1"
+                            || !configured_ladder
+                            || output.muxer_options.contains_key(HLS_COPY_CODEC_SWITCH))
+                    {
+                        return Err("a fixed HLS copy profile requires transcode fallback and disables codec switching".into());
                     }
 
                     if configured_ladder {

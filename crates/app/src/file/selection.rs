@@ -10,7 +10,7 @@ use tokio::fs;
 
 use crate::utils::errors::ServiceError;
 
-use super::{ensure_path_within_root, local::LocalStorage};
+use super::{ensure_path_within_root, local::LocalStorage, norm_abs_path};
 
 #[derive(Deserialize)]
 pub struct BrowseRequest {
@@ -26,6 +26,8 @@ pub struct SelectionMediaRequest {
     pub source: String,
     #[serde(default)]
     pub input_options: Option<SourceInputOptions>,
+    #[serde(default)]
+    pub preview_path: bool,
 }
 
 #[derive(Serialize)]
@@ -35,6 +37,36 @@ pub struct SelectionMediaInfo {
     pub source_duration: Option<f64>,
     pub width: Option<i64>,
     pub height: Option<i64>,
+    path: String,
+    container: String,
+    video_codec: Option<String>,
+    frame_rate: Option<String>,
+    video_tracks: Vec<SelectionVideoInfo>,
+    audio_tracks: Vec<SelectionAudioInfo>,
+    size: Option<i64>,
+    bit_rate: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct SelectionVideoInfo {
+    codec: Option<String>,
+    encoder: Option<String>,
+    width: Option<i64>,
+    height: Option<i64>,
+    frame_rate: String,
+    duration: Option<f64>,
+    frames: Option<i64>,
+    bit_rate: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct SelectionAudioInfo {
+    bit_rate: Option<i64>,
+    codec: Option<String>,
+    encoder: Option<String>,
+    channels: Option<i64>,
+    sample_rate: Option<i64>,
+    duration: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -77,6 +109,41 @@ fn selection_path(root: &Path, source: &str) -> Result<PathBuf, ServiceError> {
     Ok(path)
 }
 
+async fn preview_selection_path(root: &Path, source: &str) -> Result<PathBuf, ServiceError> {
+    let path = Path::new(source);
+    if path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return Err(ServiceError::Forbidden("Access denied".into()));
+    }
+
+    match fs::canonicalize(path).await {
+        Ok(resolved) => {
+            // Playlist paths can use a filesystem alias for the storage root.
+            let resolved_root = fs::canonicalize(root).await?;
+
+            if resolved.starts_with(&resolved_root) {
+                return Ok(path.to_path_buf());
+            }
+
+            // A storage-prefixed preview path can also exist outside the
+            // channel on the host. Resolve the preview name within the root.
+            let virtual_root = Path::new("/").join(root.file_name().unwrap_or_default());
+            if virtual_root != Path::new("/") && path.starts_with(&virtual_root) {
+                return Ok(norm_abs_path(root, source)?.0);
+            }
+
+            Err(ServiceError::Forbidden(format!(
+                "Media path is outside the configured channel storage: {}",
+                root.display()
+            )))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(norm_abs_path(root, source)?.0),
+        Err(error) => Err(error.into()),
+    }
+}
+
 impl LocalStorage {
     pub async fn selection_media_info(
         &self,
@@ -84,9 +151,21 @@ impl LocalStorage {
         defaults: &SourceInputOptions,
     ) -> Result<SelectionMediaInfo, ServiceError> {
         let root = self.root.read().await.clone();
-        let path = selection_path(&root, &request.source)?;
+        let path = if request.preview_path && Path::new(&request.source).is_absolute() {
+            preview_selection_path(&root, &request.source).await?
+        } else {
+            selection_path(&root, &request.source)?
+        };
 
-        if !fs::metadata(&path).await?.is_file() {
+        let metadata = fs::metadata(&path).await.map_err(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                ServiceError::NotFound(format!("Media file not found: {}", path.display()))
+            } else {
+                error.into()
+            }
+        })?;
+
+        if !metadata.is_file() {
             return Err(ServiceError::BadRequest("Not a file".into()));
         }
 
@@ -119,6 +198,44 @@ impl LocalStorage {
                 height: video
                     .and_then(|stream| stream.height)
                     .filter(|value| *value > 0),
+                path: path.to_string_lossy().into_owned(),
+                container: probe.format.name,
+                video_codec: video.and_then(|stream| stream.codec_name.clone()),
+                frame_rate: video
+                    .map(|stream| stream.frame_rate.clone())
+                    .filter(|rate| !matches!(rate.as_str(), "" | "0/0" | "0/1")),
+                video_tracks: probe
+                    .video
+                    .into_iter()
+                    .map(|stream| SelectionVideoInfo {
+                        codec: stream.codec_name,
+                        encoder: stream.encoder,
+                        width: stream.width.filter(|value| *value > 0),
+                        height: stream.height.filter(|value| *value > 0),
+                        frame_rate: stream.frame_rate,
+                        duration: stream
+                            .duration
+                            .filter(|value| value.is_finite() && *value > 0.0),
+                        frames: stream.nb_frames.filter(|value| *value > 0),
+                        bit_rate: stream.bit_rate.filter(|value| *value > 0),
+                    })
+                    .collect(),
+                audio_tracks: probe
+                    .audio
+                    .into_iter()
+                    .map(|stream| SelectionAudioInfo {
+                        bit_rate: stream.bit_rate,
+                        codec: stream.codec_name,
+                        encoder: stream.encoder,
+                        channels: stream.channels.filter(|value| *value > 0),
+                        sample_rate: stream.sample_rate.filter(|value| *value > 0),
+                        duration: stream
+                            .duration
+                            .filter(|value| value.is_finite() && *value > 0.0),
+                    })
+                    .collect(),
+                size: i64::try_from(metadata.len()).ok(),
+                bit_rate: probe.format.bit_rate.filter(|value| *value > 0),
             })
         })
         .await

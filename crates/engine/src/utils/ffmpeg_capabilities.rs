@@ -254,10 +254,7 @@ fn output_supports_codec(target: FfmpegOutputTarget, codec: &FfmpegCodec) -> boo
     ) {
         return match codec.media_type {
             FfmpegMediaType::Video => matches!(codec.codec_id.as_str(), "h264" | "hevc" | "av1"),
-            FfmpegMediaType::Audio => {
-                codec.codec_id == "aac"
-                    || (target == FfmpegOutputTarget::HlsNativeCopy && codec.codec_id == "opus")
-            }
+            FfmpegMediaType::Audio => matches!(codec.codec_id.as_str(), "aac" | "opus"),
             FfmpegMediaType::Subtitle => false,
         };
     }
@@ -318,15 +315,15 @@ pub fn native_hls_uses_fmp4(
     audio: &str,
     segment_type: Option<&str>,
 ) -> Result<bool, String> {
-    if audio != "aac" || !matches!(video, "h264" | "hevc" | "av1") {
-        return Err("native HLS requires H.264, HEVC or AV1 video and AAC audio".into());
+    if !matches!(audio, "aac" | "opus") || !matches!(video, "h264" | "hevc" | "av1") {
+        return Err("native HLS requires H.264, HEVC or AV1 video and AAC or Opus audio".into());
     }
 
     match segment_type {
-        None => Ok(video != "h264"),
+        None => Ok(video != "h264" || audio == "opus"),
         Some("fmp4") => Ok(true),
-        Some("mpegts") if video == "h264" => Ok(false),
-        Some("mpegts") => Err("native HLS requires fMP4 for HEVC and AV1".into()),
+        Some("mpegts") if video == "h264" && audio == "aac" => Ok(false),
+        Some("mpegts") => Err("native HLS requires fMP4 for HEVC, AV1 or Opus".into()),
         Some(value) => Err(format!("unknown native HLS segment type {value:?}")),
     }
 }

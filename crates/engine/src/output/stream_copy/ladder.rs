@@ -1,4 +1,10 @@
-use std::{collections::VecDeque, fs::File, io::Read, path::Path, time::Instant};
+use std::{
+    collections::VecDeque,
+    fs::File,
+    io::Read,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, ensure};
 use ffmpeg_next::{Packet, Rational, format, media, rescale};
@@ -15,6 +21,8 @@ const MAX_VARIANTS: usize = 8;
 const MAX_MANIFEST_BYTES: u64 = 512 * 1024;
 const MAX_PREFIX_PACKETS: usize = 4096;
 const MAX_PREFIX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SINGLE_CLIP_PROBE_PACKETS: usize = 1_000_000;
+const SINGLE_CLIP_PROBE_TIME: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub(super) struct Ladder {
@@ -447,7 +455,7 @@ impl Ladder {
         }
     }
 
-    fn fits_configuration(&self, copy: &StreamCopy) -> bool {
+    fn fits_configuration(&self, copy: &StreamCopy, check_source_bandwidth: bool) -> bool {
         let config = &copy.destinations[0].config;
         let video_id = ffmpeg_next::codec::encoder::find_by_name(&config.video_codec)
             .map(|encoder| encoder.id());
@@ -500,7 +508,7 @@ impl Ladder {
                         || (layout.is_empty() && layout.channels() == expected_layout.channels());
                     source.width == target.width
                         && source.height == target.height
-                        && source.video_bitrate <= bandwidth
+                        && (!check_source_bandwidth || source.video_bitrate <= bandwidth)
                         && video_id == Some(video.parameters.id())
                         && video.frame_rate
                             == target
@@ -822,6 +830,30 @@ fn play_inner(
 
     if source_variants.variants.is_empty() {
         if fixed {
+            if !remote
+                && copy.fixed_variants.len() == 1
+                && copy.fixed_audio.is_empty()
+                && copy.slot_deadline.is_none()
+            {
+                let segment_us = i64::from(*segment_seconds) * 1_000_000;
+
+                match probe_single_clip(copy, &source, segment_us) {
+                    Ok((ladder, input, origin, prefix, length)) => {
+                        prepare_output(copy, &ladder)?;
+
+                        let result = play_packets(copy, &ladder, input, prefix, origin, length);
+                        copy.ladder = Some(ladder);
+
+                        return result;
+                    }
+                    Err(_) if copy.interrupted() => return Ok(false),
+                    Err(error) => {
+                        log::debug!(channel = copy.destinations[0].config.channel_id.unwrap_or_default();
+                            "Transcoding clip for configured HLS profile: {error:#}");
+                    }
+                }
+            }
+
             return super::fallback::transcode_fixed(copy, source);
         }
         ensure!(
@@ -849,7 +881,8 @@ fn play_inner(
     // The fixed ladder's encoders produce one audio track per rendition or
     // one shared track. Select from the first variant when transcoding.
     if fixed
-        && (copy.audio_track != 0
+        && (!copy.ladder_mode
+            || copy.audio_track != 0
             || copy.slot_deadline.is_some()
             || (source_variants.audio.len() > 1 && copy.fixed_audio.is_empty()))
     {
@@ -873,7 +906,7 @@ fn play_inner(
     let (ladder, mut input) = match prepared {
         Ok((ladder, reader))
             if if fixed {
-                ladder.fits_configuration(copy)
+                ladder.fits_configuration(copy, true)
             } else {
                 baseline.is_none_or(|previous| previous.accepts(&ladder))
             } =>
@@ -912,13 +945,12 @@ fn play_inner(
         .open_packets(path, move || control.playback_input_interrupted())
         .and_then(|probe| {
             verify_copy_interval(
-                probe,
-                &source_variants,
-                output_stem,
+                Ladder::new(&probe, &source_variants, output_stem).map(|ladder| (probe, ladder))?,
                 origin,
                 length,
                 fixed.then_some((copy.timeline, segment_us)),
                 seek > 0.0,
+                None,
             )
         });
     if let Err(error) = checked {
@@ -936,6 +968,67 @@ fn play_inner(
     copy.ladder = Some(ladder);
 
     result
+}
+
+fn probe_single_clip(
+    copy: &StreamCopy,
+    source: &super::fallback::Source<'_>,
+    segment_us: i64,
+) -> Result<(Ladder, LadderInput, i64, VecDeque<(usize, Packet)>, i64)> {
+    let open = || {
+        let control = copy.control.for_copy_input(copy.slot_deadline);
+
+        source
+            .options
+            .open_packets(source.path, move || control.playback_input_interrupted())
+    };
+    let input = open()?;
+    let mut videos = input
+        .streams()
+        .filter(|stream| stream.parameters().medium() == media::Type::Video);
+    let video = Track::new(videos.next().context("missing video track")?);
+
+    ensure!(videos.next().is_none(), "multiple video tracks");
+
+    let audio = Track::new(
+        input
+            .streams()
+            .filter(|stream| stream.parameters().medium() == media::Type::Audio)
+            .nth(copy.audio_track)
+            .context("missing selected audio track")?,
+    );
+    let mut ladder = Ladder::configured(copy, vec![video, audio]);
+    let mut reader = LadderInput::prepare(input, &mut ladder, true)?;
+
+    ensure!(
+        ladder.fits_configuration(copy, false),
+        "clip tracks differ from the configured HLS profile"
+    );
+
+    let (origin, prefix) = aligned_prefix(&mut reader, &ladder, &copy.control, source.seek)?;
+    let deadline = Instant::now() + SINGLE_CLIP_PROBE_TIME;
+    let control = copy.control.for_copy_input(copy.slot_deadline);
+    let probe = source.options.open_packets(source.path, move || {
+        control.playback_input_interrupted() || Instant::now() >= deadline
+    })?;
+    let length = (source.duration * 1_000_000.0).round() as i64;
+
+    let length = verify_copy_interval(
+        (probe, ladder.clone()),
+        origin,
+        length,
+        Some((copy.timeline, segment_us)),
+        source.seek > 0.0,
+        Some(deadline),
+    )?;
+
+    Ok((
+        Ladder::configured(copy, ladder.tracks),
+        reader,
+        origin,
+        prefix,
+        length,
+    ))
 }
 
 fn play_packets(
@@ -1087,19 +1180,18 @@ fn aligned_prefix(
 /// packet in decode order. A reference picture past the cut can precede
 /// B-frames that still belong to the requested presentation interval.
 fn verify_copy_interval(
-    input: format::context::Input,
-    master: &Master,
-    output_stem: &str,
+    (input, mut ladder): (format::context::Input, Ladder),
     origin: i64,
     length: i64,
     program_grid: Option<(i64, i64)>,
     seeked: bool,
-) -> Result<()> {
+    full_probe_deadline: Option<Instant>,
+) -> Result<i64> {
     let end = origin.saturating_add(length);
+    let full_interval = full_probe_deadline.is_some();
     // Keep the entire check for short clips. For long VODs inspect the
     // first and a middle cut, then verify the actual packet tail in decode
     // order. The packager still checks every common boundary during playout.
-    let mut ladder = Ladder::new(&input, master, output_stem)?;
     let mut reader = LadderInput::prepare(input, &mut ladder, false)?;
     let mut window_start = origin;
     let mut grid = program_grid;
@@ -1108,7 +1200,7 @@ fn verify_copy_interval(
         length <= segment * 3 + 1_000_000
     });
 
-    if short_interval {
+    if full_interval || short_interval {
         if seeked {
             reader.seek_probe(origin.saturating_sub(500_000))?;
         }
@@ -1137,7 +1229,6 @@ fn verify_copy_interval(
     }
 
     let origin = window_start;
-    let length = end - origin;
     let program_grid = grid;
     let tail = origin.max(end.saturating_sub(500_000));
     let mut spans = vec![Vec::new(); ladder.tracks.len()];
@@ -1155,13 +1246,24 @@ fn verify_copy_interval(
         .collect::<Vec<_>>();
     let mut bytes = 0usize;
 
-    for _ in 0..MAX_PREFIX_PACKETS {
+    for _ in 0..if full_interval {
+        MAX_SINGLE_CLIP_PROBE_PACKETS
+    } else {
+        MAX_PREFIX_PACKETS
+    } {
+        ensure!(
+            full_probe_deadline.is_none_or(|deadline| Instant::now() < deadline),
+            "HLS copy interval exceeds the probe time limit"
+        );
+
         let Some((index, packet)) = reader.read(&ladder)? else {
             break;
         };
-        bytes = bytes.saturating_add(packet.size());
+        if !full_interval {
+            bytes = bytes.saturating_add(packet.size());
+        }
         ensure!(
-            bytes <= MAX_PREFIX_BYTES,
+            full_interval || bytes <= MAX_PREFIX_BYTES,
             "HLS copy interval exceeds packet probe budget"
         );
 
@@ -1188,7 +1290,7 @@ fn verify_copy_interval(
                         } else {
                             index / 2
                         };
-                        audio_pts[audio_index].push(pts);
+                        audio_pts[audio_index].push((pts, packet_end));
                     }
                 }
                 if packet_end >= tail {
@@ -1201,45 +1303,79 @@ fn verify_copy_interval(
         }
     }
 
+    let mut cut_end = end;
     for (index, spans) in spans.iter_mut().enumerate() {
+        if ladder.active(index) {
+            spans.sort_unstable();
+        }
+    }
+
+    if full_interval && ladder.variants.len() == 1 {
+        let frame_rate = ladder.tracks[0].frame_rate;
+        let frame_us = (1_000_000_u64 * frame_rate.denominator() as u64)
+            .div_ceil(frame_rate.numerator() as u64) as i64;
+        let mut covered = tail;
+
+        for &(start, stop) in &spans[0] {
+            if start > covered.saturating_add(2) {
+                break;
+            }
+            covered = covered.max(stop);
+        }
+
+        if !spans[0].is_empty() && covered > origin && (3..=frame_us).contains(&(end - covered)) {
+            cut_end = covered;
+        }
+    }
+
+    for (index, spans) in spans.iter().enumerate() {
         if !ladder.active(index) {
             continue;
         }
 
-        spans.sort_unstable();
         let tolerance = if ladder.is_video(index) { 2 } else { 100_000 };
         let mut covered = tail;
-        for &(start, stop) in spans.iter() {
+        for &(start, stop) in spans
+            .iter()
+            .filter(|(_, stop)| *stop <= cut_end.saturating_add(1))
+        {
             if start > covered.saturating_add(tolerance) {
                 break;
             }
             covered = covered.max(stop);
         }
         ensure!(
-            !spans.is_empty() && covered >= end.saturating_sub(tolerance),
-            "HLS source track {index} covers the out-point only through {covered} µs, expected {end} µs in decode order"
+            !spans.is_empty() && covered >= cut_end.saturating_sub(tolerance),
+            "HLS source track {index} covers the out-point only through {covered} µs, expected {cut_end} µs in decode order"
         );
     }
 
     let Some((program_start, segment_us)) = program_grid else {
-        return Ok(());
+        return Ok(cut_end - origin);
     };
 
     // Match the native packager's program grid and its rounded target-duration limit.
     for track in &mut audio_pts {
+        // The writer stops a track at its first packet crossing the cut.
+        if let Some(excluded) = track
+            .iter()
+            .position(|&(_, end)| end > cut_end.saturating_add(1))
+        {
+            track.truncate(excluded);
+        }
         track.sort_unstable();
     }
 
     let mut start = program_start;
-    for &pts in &keys[0] {
+    for &pts in keys[0].range(..cut_end) {
         let cut = program_start + (pts - origin);
         let target = (start.div_euclid(segment_us) + 1) * segment_us;
         let source_start = origin + (start - program_start);
         if cut < target
             || !keys[1..].iter().all(|variant| variant.contains(&pts))
             || !audio_pts.iter().all(|track| {
-                let index = track.partition_point(|&audio| audio < pts);
-                index < track.len() && index > 0 && track[index - 1] >= source_start
+                let index = track.partition_point(|&(audio, _)| audio < pts);
+                index < track.len() && index > 0 && track[index - 1].0 >= source_start
             })
         {
             continue;
@@ -1252,11 +1388,11 @@ fn verify_copy_interval(
         start = cut;
     }
     ensure!(
-        program_start + length - start < segment_us + 500_000,
+        program_start + (cut_end - origin) - start < segment_us + 500_000,
         "HLS source tail exceeds the configured target duration"
     );
 
-    Ok(())
+    Ok(cut_end - origin)
 }
 
 pub(super) fn configured_bandwidth(variant: &HlsVariant, shared_bitrate: Option<u64>) -> u64 {

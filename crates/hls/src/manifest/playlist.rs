@@ -173,17 +173,13 @@ impl Playlist {
         replacing: bool,
     ) -> Result<()> {
         let requested_target = u64::from(segment_seconds);
+        let format_changed = self.segment_format_changed(extension);
+
         ensure!(
-            self.segments.iter().all(|segment| {
-                segment
-                    .uri
-                    .rsplit_once('.')
-                    .is_some_and(|(_, ext)| ext == extension)
-                    && segment.initialization.is_some() == (extension == "m4s")
-            }),
+            !replacing || !format_changed,
             "native HLS segment format changed; start a fresh HLS history"
         );
-        if extension == "m4s" {
+        if extension == "m4s" && !format_changed {
             ensure!(
                 self.segments.iter().all(|segment| {
                     segment
@@ -201,7 +197,7 @@ impl Playlist {
             self.target_duration = requested_target;
         } else {
             ensure!(
-                requested_target <= self.target_duration,
+                !replacing || requested_target <= self.target_duration,
                 "native HLS segment duration requires a larger TARGETDURATION; start a fresh HLS history before increasing it"
             );
         }
@@ -255,6 +251,25 @@ impl Playlist {
             .context("HLS discontinuity sequence overflow")
     }
 
+    pub fn segment_format_changed(&self, extension: &str) -> bool {
+        self.segments.iter().any(|segment| {
+            segment
+                .uri
+                .rsplit_once('.')
+                .is_none_or(|(_, ext)| ext != extension)
+                || segment.initialization.is_some() != (extension == "m4s")
+        })
+    }
+
+    pub fn needs_larger_target(&self, segment_seconds: u32) -> bool {
+        !self.segments.is_empty() && u64::from(segment_seconds) > self.target_duration
+    }
+
+    pub fn reset_with_target(&mut self, sequence: u64, segment_seconds: u32) {
+        self.reset_history(sequence);
+        self.target_duration = u64::from(segment_seconds);
+    }
+
     pub fn reset_history(&mut self, discontinuity_sequence: u64) {
         if !self.segments.is_empty() {
             let grace = crate::retention::grace(self.segments.iter().map(|s| s.duration));
@@ -304,11 +319,15 @@ impl Playlist {
 
     pub fn validate_duration(&self, duration: f64) -> Result<()> {
         ensure!(
-            duration.is_finite()
-                && duration > 0.0
-                && duration.round() as u64 <= self.target_duration,
-            "native HLS segment exceeds its fixed target duration"
+            duration.is_finite() && duration > 0.0,
+            "invalid native HLS segment duration: {duration}"
         );
+        ensure!(
+            duration.round() as u64 <= self.target_duration,
+            "native HLS segment duration {duration:.3}s exceeds its fixed target duration of {}s after rounding",
+            self.target_duration
+        );
+
         Ok(())
     }
 

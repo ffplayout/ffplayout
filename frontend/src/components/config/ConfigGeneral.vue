@@ -12,6 +12,7 @@ import { authFetch } from '@/composables/authFetch'
 import { useAuth } from '@/stores/auth'
 import { useIndex } from '@/stores/index'
 import { useConfig } from '@/stores/config'
+import { hasConfiguredCopyLadder, hasCopyDestination, streamCopyChanges } from '@/composables/streamCopy'
 
 const { t } = useI18n()
 const authStore = useAuth()
@@ -24,14 +25,47 @@ const configuredCopyLadder = computed(() =>
             output.enabled &&
             output.mode === 'hls' &&
             output.muxer_options.ffplayout_packager === 'native' &&
-            output.muxer_options.hls_copy_source_variants === '1' &&
-            output.muxer_options.hls_copy_transcode_fallback === '1',
+            hasConfiguredCopyLadder(output),
     ),
 )
 const logLevels = ['INFO', 'WARNING', 'ERROR']
 const notificationLevels = ['INFO', 'WARNING', 'ERROR', 'FATAL']
 const processingMode = ['folder', 'playlist']
 const sourceOptionsValid = ref(true)
+
+const copyConfirmation = ref<PlayoutConfigExt>()
+const copyConflicts = computed(() => {
+    const config = copyConfirmation.value
+    return config ? [...new Set(streamCopyChanges(config).map(({ reason }) => reason))] : []
+})
+
+function changeStreamCopy(event: Event) {
+    const input = event.target as HTMLInputElement
+    const config = configStore.playout
+
+    if (!input.checked) {
+        config.processing.stream_copy = false
+        return
+    }
+
+    if (hasCopyDestination(config) && !streamCopyChanges(config).length) {
+        config.processing.stream_copy = true
+        return
+    }
+
+    input.checked = false
+    copyConfirmation.value = config
+}
+
+function confirmStreamCopy(confirmed: boolean) {
+    const config = copyConfirmation.value
+    copyConfirmation.value = undefined
+
+    if (!confirmed || !config || config !== configStore.playout || !hasCopyDestination(config)) return
+
+    for (const { apply } of streamCopyChanges(config)) apply()
+    config.processing.stream_copy = true
+}
 
 type PathField = 'vtt_dummy' | 'filler' | 'task'
 const pathField = ref<PathField>()
@@ -81,6 +115,7 @@ watch(
     () => configStore.channels[configStore.i]?.id,
     () => {
         pathField.value = undefined
+        copyConfirmation.value = undefined
     },
 )
 
@@ -338,7 +373,12 @@ async function onSubmitPlayout() {
 
                 <label class="fieldset">
                     <span class="flex items-center gap-2">
-                        <input v-model="configStore.playout.processing.stream_copy" type="checkbox" class="toggle" />
+                        <input
+                            :checked="configStore.playout.processing.stream_copy"
+                            type="checkbox"
+                            class="toggle"
+                            @change="changeStreamCopy"
+                        />
                         {{ t('config.streamCopy') }}
                     </span>
                     <span class="fieldset-label">{{ t('config.streamCopyHelp') }}</span>
@@ -528,6 +568,19 @@ async function onSubmitPlayout() {
         @close="pathField = undefined"
     />
 
+    <GenericModal
+        v-if="copyConfirmation"
+        :title="t('config.streamCopy')"
+        max-width="800px"
+        :confirm-disabled="!hasCopyDestination(copyConfirmation)"
+        :show="true"
+        :modal-action="confirmStreamCopy"
+    >
+        <p>{{ t(hasCopyDestination(copyConfirmation) ? 'config.streamCopyConfirm' : 'config.streamCopyNeedsOutput') }}</p>
+        <ul v-if="copyConflicts.length" class="mt-3 list-disc ps-5">
+            <li v-for="reason in copyConflicts" :key="reason">{{ t(`config.streamCopyConflicts.${reason}`) }}</li>
+        </ul>
+    </GenericModal>
     <GenericModal
         :title="t('config.restartTile')"
         :text="t('config.restartText')"

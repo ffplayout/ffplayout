@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // @ts-ignore
+import MediaInfoButton from '@/components/MediaInfoButton.vue'
 import { Splitpanes, Pane } from 'splitpanes'
 
 import { computed, ref, onMounted, watch } from 'vue'
@@ -530,7 +531,7 @@ async function uploadFiles(upl: boolean) {
                                         v-for="(element, index) in visibleFiles"
                                         :id="`file_${index}`"
                                         :key="element.name"
-                                        class="grid grid-cols-[auto_170px] border-b border-base-content/20"
+                                        class="grid grid-cols-[minmax(0,1fr)_198px] border-b border-base-content/20"
                                         draggable="true"
                                         @dragstart="handleDragStart($event, element)"
                                     >
@@ -550,6 +551,11 @@ async function uploadFiles(upl: boolean) {
                                         </td>
                                         <td class="px-2 py-1.5 flex">
                                             <div class="inline-block w-20.5">{{ toMin(element.duration) }}</div>
+
+                                            <MediaInfoButton
+                                                class="w-7 shrink-0"
+                                                :source="[mediaStore.folderTree.source, element.name].filter(Boolean).join('/').replace(/^\/+/, '')"
+                                            />
 
                                             <button
                                                 class="w-7 cursor-pointer"

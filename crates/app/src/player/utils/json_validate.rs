@@ -437,6 +437,7 @@ mod tests {
     fn probe(video_duration: Option<f64>, audio_duration: Option<f64>) -> EngineMediaProbe {
         EngineMediaProbe {
             format: ProbeFormat {
+                name: String::new(),
                 duration: video_duration.or(audio_duration),
                 nb_streams: i64::from(video_duration.is_some())
                     + i64::from(audio_duration.is_some()),
@@ -448,6 +449,7 @@ mod tests {
                     aspect_ratio: None,
                     bit_rate: None,
                     codec_name: None,
+                    encoder: None,
                     duration: Some(duration),
                     field_order: None,
                     frame_rate: "25/1".to_string(),
@@ -459,8 +461,10 @@ mod tests {
                 .collect(),
             audio: audio_duration
                 .map(|duration| EngineAudioStream {
+                    bit_rate: None,
                     channels: None,
                     codec_name: None,
+                    encoder: None,
                     duration: Some(duration),
                     sample_rate: None,
                 })

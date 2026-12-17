@@ -34,6 +34,7 @@ pub struct MediaProbe {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProbeFormat {
+    pub name: String,
     pub duration: Option<f64>,
     pub nb_streams: i64,
     pub size: Option<i64>,
@@ -42,8 +43,10 @@ pub struct ProbeFormat {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioStream {
+    pub bit_rate: Option<i64>,
     pub channels: Option<i64>,
     pub codec_name: Option<String>,
+    pub encoder: Option<String>,
     pub duration: Option<f64>,
     pub sample_rate: Option<i64>,
 }
@@ -53,6 +56,7 @@ pub struct VideoStream {
     pub aspect_ratio: Option<String>,
     pub bit_rate: Option<i64>,
     pub codec_name: Option<String>,
+    pub encoder: Option<String>,
     pub duration: Option<f64>,
     pub field_order: Option<String>,
     pub frame_rate: String,
@@ -119,6 +123,7 @@ pub fn probe_media_with_options(
 ) -> Result<MediaProbe> {
     let ictx = options.open(path, None)?;
     let format = ProbeFormat {
+        name: ictx.format().name().to_owned(),
         duration: (ictx.duration() > 0).then_some(ictx.duration() as f64 / 1_000_000.0),
         nb_streams: ictx.nb_streams() as i64,
         size: None,
@@ -331,10 +336,18 @@ fn receive_silence_frames(
 
 fn probe_audio_stream(stream: &format::stream::Stream) -> AudioStream {
     let parameters = stream.parameters();
-    let codec_name = codec::decoder::find(parameters.id()).map(|codec| codec.name().to_string());
+    let codec_name =
+        (parameters.id() != codec::Id::None).then(|| parameters.id().name().to_owned());
+    let encoder = stream
+        .metadata()
+        .get("encoder")
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned);
     let mut result = AudioStream {
+        bit_rate: None,
         channels: None,
         codec_name,
+        encoder,
         duration: stream_duration_seconds(stream),
         sample_rate: None,
     };
@@ -343,6 +356,7 @@ fn probe_audio_stream(stream: &format::stream::Stream) -> AudioStream {
     // inspect the format already discovered by avformat_find_stream_info.
     unsafe {
         let parameters = &*parameters.as_ptr();
+        result.bit_rate = (parameters.bit_rate > 0).then_some(parameters.bit_rate);
         result.sample_rate = Some(i64::from(parameters.sample_rate));
         result.channels = Some(i64::from(parameters.ch_layout.nb_channels));
     }
@@ -362,11 +376,18 @@ fn audio_channel_layout(decoder: &codec::decoder::Audio) -> ChannelLayout {
 
 fn probe_video_stream(stream: &format::stream::Stream) -> VideoStream {
     let parameters = stream.parameters();
-    let codec_name = codec::decoder::find(parameters.id()).map(|codec| codec.name().to_string());
+    let codec_name =
+        (parameters.id() != codec::Id::None).then(|| parameters.id().name().to_owned());
+    let encoder = stream
+        .metadata()
+        .get("encoder")
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned);
     let mut result = VideoStream {
         aspect_ratio: None,
         bit_rate: None,
         codec_name,
+        encoder,
         duration: stream_duration_seconds(stream),
         field_order: None,
         frame_rate: rational_string(stream.rate()),
@@ -380,6 +401,7 @@ fn probe_video_stream(stream: &format::stream::Stream) -> VideoStream {
         let parameters = &*parameters.as_ptr();
         let width = parameters.width;
         let height = parameters.height;
+        result.bit_rate = (parameters.bit_rate > 0).then_some(parameters.bit_rate);
         result.width = Some(i64::from(width));
         result.height = Some(i64::from(height));
         result.aspect_ratio = Some(format!("{width}:{height}"));

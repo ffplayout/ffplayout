@@ -1204,7 +1204,37 @@ fn short_live_windows_keep_three_target_durations_for_video_and_subtitles() {
 }
 
 #[test]
-fn resume_preserves_target_duration_and_rejects_an_increase_without_deleting_media() {
+fn container_change_replaces_history_after_the_first_new_segment() {
+    let fixture = Fixture::new();
+    let playlist = fixture.0.join("v0.m3u8");
+    let mut transport = Packager::new(
+        fixture.config(1, 3),
+        Writer {
+            fail_rendition: None,
+        },
+    )
+    .unwrap();
+
+    feed(&mut transport, 1, 0, 25).unwrap();
+    transport.finish().unwrap();
+
+    let previous = fs::read_to_string(&playlist).unwrap();
+    let mut fragments = Packager::new(fixture.config(1, 3), FragmentWriter::default()).unwrap();
+
+    assert_eq!(fs::read_to_string(&playlist).unwrap(), previous);
+
+    feed(&mut fragments, 1, 0, 25).unwrap();
+    fragments.finish().unwrap();
+
+    let current = fs::read_to_string(&playlist).unwrap();
+
+    assert!(current.contains(".m4s"));
+    assert!(!current.contains(".ts"));
+    assert!(fixture.0.join("v0_0.ts").exists());
+}
+
+#[test]
+fn resume_preserves_target_duration_and_replaces_history_on_increase() {
     let fixture = Fixture::new();
     let mut config = fixture.config(1, 5);
     config.segment_seconds = 6;
@@ -1225,23 +1255,6 @@ fn resume_preserves_target_duration_and_rejects_an_increase_without_deleting_med
     let media = fs::read(fixture.0.join("v0_0.ts")).unwrap();
     let mut larger = fixture.config(1, 5);
     larger.segment_seconds = 10;
-
-    let result = Packager::new(
-        larger,
-        Writer {
-            fail_rendition: None,
-        },
-    );
-
-    assert!(
-        result
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("fresh HLS history")
-    );
-    assert_eq!(fs::read(&playlist).unwrap(), original);
-    assert_eq!(fs::read(fixture.0.join("v0_0.ts")).unwrap(), media);
 
     let mut smaller = fixture.config(1, 5);
     smaller.segment_seconds = 4;
@@ -1292,6 +1305,29 @@ fn resume_preserves_target_duration_and_rejects_an_increase_without_deleting_med
 
     assert!(text.contains("#EXT-X-TARGETDURATION:8\n"));
     assert!(text.contains("v0_0.ts"));
+
+    drop(resumed);
+
+    let previous = fs::read(&playlist).unwrap();
+    let mut replacement = Packager::new(
+        larger,
+        Writer {
+            fail_rendition: None,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(fs::read(&playlist).unwrap(), previous);
+    assert_eq!(fs::read(fixture.0.join("v0_0.ts")).unwrap(), media);
+
+    feed(&mut replacement, 1, 0, 250).unwrap();
+    replacement.finish().unwrap();
+
+    let text = fs::read_to_string(&playlist).unwrap();
+
+    assert!(text.contains("#EXT-X-TARGETDURATION:10\n"));
+    assert!(!text.contains("v0_0.ts"));
+    assert_ne!(fs::read(&playlist).unwrap(), original);
 }
 
 #[test]
@@ -2034,6 +2070,32 @@ fn long_multi_rendition_segments_can_exceed_the_previous_buffer_limits() {
             .to_string()
             .contains("bounded capacity (268435456 bytes")
     );
+}
+
+#[test]
+fn unchanged_master_is_not_read_or_replaced_between_segments() {
+    let fixture = Fixture::new();
+    let master = fixture.0.join("master.m3u8");
+    let mut packager = Packager::new(
+        fixture.config(1, 3),
+        Writer {
+            fail_rendition: None,
+        },
+    )
+    .unwrap();
+
+    feed(&mut packager, 1, 0, 26).unwrap();
+    assert!(master.exists());
+
+    // A changed file on disk must not affect the in-memory comparison.
+    fs::write(&master, "sentinel").unwrap();
+    feed(&mut packager, 1, 1_040_000, 25).unwrap();
+    packager.finish().unwrap();
+
+    let media = fs::read_to_string(fixture.0.join("v0.m3u8")).unwrap();
+
+    assert_eq!(media.matches("#EXTINF:").count(), 2);
+    assert_eq!(fs::read_to_string(master).unwrap(), "sentinel");
 }
 
 #[test]

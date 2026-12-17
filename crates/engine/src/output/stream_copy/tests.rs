@@ -845,9 +845,28 @@ fn check_transport_tail(short_video: bool) {
         return;
     }
 
-    let result = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(&source)
+    let duration = if short_video { 15.0 } else { 9.0 };
+    let mut prepare = std::process::Command::new("ffmpeg");
+    prepare.args(["-v", "error"]);
+    if short_video {
+        // Exceed the 512-packet interleave budget before the audio reaches EOF.
+        prepare.args([
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x96:rate=25:duration=16",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=sample_rate=48000:duration=16",
+            "-c:a",
+            "aac",
+        ]);
+    } else {
+        prepare.arg("-i").arg(&source).args(["-c:a", "copy"]);
+    }
+
+    let result = prepare
         .args([
             "-c:v",
             "libx264",
@@ -857,8 +876,6 @@ fn check_transport_tail(short_video: bool) {
             "5",
             "-bf",
             "0",
-            "-c:a",
-            "copy",
         ])
         .arg(&prepared)
         .status()
@@ -914,12 +931,12 @@ fn check_transport_tail(short_video: bool) {
         transport.to_str().unwrap(),
         &SourceInputOptions::default(),
         0.0,
-        9.0,
+        duration,
     );
     let last_end = copy.last_end;
     copy.finish().unwrap();
     assert!(played.unwrap());
-    assert!(last_end >= 8_900_000);
+    assert!(last_end >= (duration * 1_000_000.0) as i64 - 100_000);
 
     let manifest = fs::read_to_string(&playlist).unwrap();
     assert!(manifest.matches("#EXTINF:").count() > 1, "{manifest}");
@@ -1606,6 +1623,109 @@ fn transport_hls_source_ladder_can_publish_fmp4() {
 #[test]
 fn configured_fmp4_ladder_starts_with_a_regular_clip() {
     check_hls_source_ladder(false, "fmp4", "fmp4", true);
+}
+
+#[test]
+fn configured_single_hls_profile_transcodes_without_source_variants() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests_assets/storage/media_mix/short_audio.mp4");
+    let directory = tempfile::tempdir().unwrap();
+    let playlist = directory.path().join("primary.m3u8");
+    let target = CopyTarget::Hls {
+        path: playlist.to_string_lossy().into_owned(),
+        segment_seconds: 2,
+        list_size: 6,
+    };
+    let config = OutputConfig::new(160, 96, 25, 48_000)
+        .with_muxer_options([("hls_segment_type".into(), "fmp4".into())].into());
+    let mut copy = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default()).unwrap();
+    let variant = "primary:160x96:400k:128k".parse().unwrap();
+
+    copy.paced = false;
+    copy.enable_transcode_fallback().unwrap();
+    copy.configure_hls_copy_ladder(vec![variant]).unwrap();
+
+    assert!(
+        copy.play_clip(
+            source.to_str().unwrap(),
+            &SourceInputOptions::default(),
+            0.0,
+            4.0
+        )
+        .unwrap()
+    );
+    copy.finish().unwrap();
+
+    let manifest = fs::read_to_string(playlist).unwrap();
+
+    assert_eq!(manifest.matches("#EXTINF:").count(), 2);
+}
+
+#[test]
+fn configured_single_hls_profile_copies_matching_mp4() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source.mp4");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x96:rate=25",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=sample_rate=48000",
+            "-t",
+            "5",
+            "-c:v",
+            "libx264",
+            "-g",
+            "50",
+            "-bf",
+            "0",
+            "-c:a",
+            "aac",
+            "-ac",
+            "2",
+        ])
+        .arg(&source)
+        .status()
+        .unwrap();
+
+    assert!(status.success());
+
+    let target = CopyTarget::Hls {
+        path: directory
+            .path()
+            .join("primary.m3u8")
+            .to_string_lossy()
+            .into_owned(),
+        segment_seconds: 2,
+        list_size: 6,
+    };
+    let config = OutputConfig::new(160, 96, 25, 48_000)
+        .with_muxer_options([("hls_segment_type".into(), "fmp4".into())].into());
+    let mut copy = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default()).unwrap();
+    let variant = "primary:160x96:400k:128k".parse().unwrap();
+
+    copy.paced = false;
+    copy.enable_transcode_fallback().unwrap();
+    copy.configure_hls_copy_ladder(vec![variant]).unwrap();
+
+    assert!(
+        copy.play_clip(
+            source.to_str().unwrap(),
+            &SourceInputOptions::default(),
+            0.0,
+            4.039
+        )
+        .unwrap()
+    );
+    assert!(!copy.ladder_transcoded);
+    assert_eq!(copy.timeline, 4_000_000);
+    copy.finish().unwrap();
 }
 
 #[test]
