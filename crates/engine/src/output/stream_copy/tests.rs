@@ -3158,7 +3158,6 @@ fn check_hls_source_ladder(
     let manifest = fs::read_to_string(output.join("master.m3u8")).unwrap();
 
     let mut names = if fixed {
-        assert!(manifest.contains("BANDWIDTH=1113600") && manifest.contains("BANDWIDTH=633600"));
         assert!(manifest.contains("RESOLUTION=1280x720") && manifest.contains("RESOLUTION=160x90"));
         assert_eq!(manifest.matches("#EXT-X-STREAM-INF:").count(), 2);
         vec!["primary.m3u8".to_owned(), "low.m3u8".to_owned()]
@@ -3170,9 +3169,34 @@ fn check_hls_source_ladder(
     } else {
         vec!["copy_v0.m3u8".to_owned(), "copy_v1.m3u8".to_owned()]
     };
-    if !fixed {
-        assert!(manifest.contains("BANDWIDTH=928000") && manifest.contains("BANDWIDTH=528000"));
+    let minimum_bandwidths = if fixed {
+        [1_113_600, 633_600]
+    } else {
+        [928_000, 528_000]
+    };
+    let variants: Vec<_> = manifest
+        .lines()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .filter_map(|lines| {
+            let attributes = lines[0].strip_prefix("#EXT-X-STREAM-INF:BANDWIDTH=")?;
+            let bandwidth = attributes.split(',').next()?.parse::<u64>().unwrap();
+
+            Some((lines[1], bandwidth))
+        })
+        .collect();
+
+    assert_eq!(variants.len(), names.len(), "{manifest}");
+
+    for (name, minimum) in names.iter().zip(minimum_bandwidths) {
+        let (_, bandwidth) = variants.iter().find(|(uri, _)| *uri == name).unwrap();
+
+        assert!(
+            *bandwidth >= minimum,
+            "{name}: {bandwidth} < {minimum}\n{manifest}"
+        );
     }
+
     if shared_audio {
         names.push(format!("{}.m3u8", ff_hls::SHARED_AUDIO_NAME));
     }
