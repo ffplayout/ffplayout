@@ -284,6 +284,7 @@ export default {
         in: 'In point',
         out: 'Out point',
         ad: 'Advertisement',
+        adShort: 'Ad',
         edit: 'Edit',
         delete: 'Delete',
         copy: 'Copy Playlist',

@@ -286,6 +286,7 @@ export default {
         in: 'Ponto de entrada',
         out: 'Ponto de saída',
         ad: 'Publicidade',
+        adShort: 'Pub.',
         edit: 'Editar',
         delete: 'Excluir',
         copy: 'Copiar playlist',

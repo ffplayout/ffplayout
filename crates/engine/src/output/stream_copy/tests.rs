@@ -49,7 +49,19 @@ fn folder_copy_rejects_bad_inputs_without_retiring_the_running_output() -> Resul
     let (target, config) = file_target(&directory.path().join("missing/copy.mp4"), "mp4");
     let mut broken = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default())?;
 
-    assert!(broken.play_folder_clip(&fixture(), &options, 10.0).is_err());
+    // Opening the muxer runs on a worker. Playback may queue the entire clip
+    // before the worker gets scheduled, but finishing always joins the worker.
+    let playback = broken.play_folder_clip(&fixture(), &options, 10.0);
+    let failure = broken.finish().unwrap_err();
+
+    assert!(matches!(playback, Ok(FolderClipResult::Played) | Err(_)));
+    assert!(
+        matches!(
+            failure.downcast_ref::<ffmpeg_next::Error>(),
+            Some(ffmpeg_next::Error::Other { errno }) if *errno == ffmpeg_next::error::ENOENT
+        ),
+        "{failure:#}"
+    );
 
     Ok(())
 }

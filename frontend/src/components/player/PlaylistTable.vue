@@ -538,8 +538,8 @@ onBeforeUnmount(() => {
             <div class="px-2 hidden 2md:block text-center">
                 {{ t('player.out') }}
             </div>
-            <div class="px-2 hidden 2md:block text-center">
-                {{ t('player.ad') }}
+            <div class="px-2 hidden 2md:block text-center" :title="t('player.ad')">
+                {{ t('player.adShort') }}
             </div>
             <div class="text-center" :title="t('mediaInfo.title')">
                 <i class="bi-info-circle" aria-hidden="true" />

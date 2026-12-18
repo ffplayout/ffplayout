@@ -279,6 +279,7 @@ export default {
         in: '入点',
         out: '出点',
         ad: '广告',
+        adShort: '广告',
         edit: '编辑',
         delete: '删除',
         copy: '复制节目单',

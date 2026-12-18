@@ -286,6 +286,7 @@ export default {
         in: 'In-Punkt',
         out: 'Out-Punkt',
         ad: 'Werbung',
+        adShort: 'Werb.',
         edit: 'Bearbeiten',
         delete: 'Löschen',
         copy: 'Wiedergabeliste kopieren',
