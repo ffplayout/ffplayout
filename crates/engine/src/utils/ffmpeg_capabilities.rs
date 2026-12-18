@@ -92,6 +92,7 @@ pub struct FfmpegCodec {
     pub codec_id: String,
     pub media_type: FfmpegMediaType,
     pub hardware: bool,
+    pub experimental: bool,
     pub wrapper: Option<String>,
     engine_video_format: bool,
     codec_id_raw: ffi::AVCodecID,
@@ -192,6 +193,9 @@ fn detect_encoders() -> Vec<FfmpegCodec> {
             codec_id: codec_id_name(codec_id_raw),
             media_type,
             hardware: is_hardware_encoder(codec, &name),
+            experimental: codec
+                .capabilities()
+                .contains(codec::capabilities::Capabilities::EXPERIMENTAL),
             wrapper: codec_wrapper_name(codec),
             engine_video_format: media_type != FfmpegMediaType::Video
                 || video_encoder_supports_engine_format(codec, &name),

@@ -112,11 +112,17 @@ impl AudioOutputStream {
         let primary_size = primary.encoder.frame_size();
 
         for stream in others {
-            let size = stream.encoder.frame_size();
-
-            if size > 0 && size != primary_size && stream.rate_conversion.is_none() {
-                stream.reframe = Some(Box::new(AudioFrameBuffer::new(sample_rate, size as usize)));
+            if stream.encoder.frame_size() != primary_size {
+                stream.reframe_input(sample_rate);
             }
+        }
+    }
+
+    pub(in crate::output) fn reframe_input(&mut self, sample_rate: u32) {
+        let size = self.encoder.frame_size();
+
+        if size > 0 && self.rate_conversion.is_none() {
+            self.reframe = Some(Box::new(AudioFrameBuffer::new(sample_rate, size as usize)));
         }
     }
 

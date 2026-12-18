@@ -35,8 +35,19 @@ advertises available FFmpeg encoders validated for the native publisher, includi
 supported hardware encoders; validation uses codec IDs rather than names such as
 `libx264` or `libx265`.
 
-MoQ supports H.264, HEVC, or AV1 video with AAC audio. The player needs a
-browser that can decode the selected video codec through WebCodecs.
+MoQ supports H.264, HEVC, or AV1 video with AAC or Opus audio. The preview
+uses WebCodecs and can load a software audio decoder when the browser lacks
+WebCodecs audio. When AAC is selected or inherited and the decoder API is
+available, the output editor checks a short AAC-LC sample and warns if the
+sample fails to decode. Other AAC profiles may behave differently. Preview
+selection stays with the configured MoQ output.
+
+With a shared encoding source, MoQ reuses both tracks by default. Select
+**Encode separate audio for MoQ** to keep the shared video and encode the
+program audio in AAC or Opus for the preview. For example, an RTMP output can
+keep sending AAC while its video is also used by a MoQ preview with Opus.
+The recording can use the original output or its own encoder when MoQ has
+separately encoded audio.
 
 Browser codec support, GOP length, B-frames and encoder buffering affect playback
 and latency. MoQ does not start another playlist player or ingest listener.
@@ -173,7 +184,7 @@ connection on the `audio-level.json` track, with 250 ms measurement and publicat
 intervals. Each reading carries the end timestamp of its measured audio window.
 The publisher uses one shared decode-time anchor for audio and video, preserving
 their relative presentation timestamps, encoder priming and video reordering.
-The meter uses the exact audio-to-broadcast offset from the published AAC frames;
+The meter uses the exact audio-to-broadcast offset from the published audio frames;
 each connection starts with a fresh mapping.
 The Player meter follows the audio worklet's read position and the browser's
 reported output latency, aligning each 250 ms measurement window to its midpoint

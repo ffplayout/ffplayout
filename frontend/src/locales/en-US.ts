@@ -722,6 +722,11 @@ export default {
         outputAtLeastOne: 'Enable at least one output.',
         encodingOwn: 'Own encoding',
         encodingSourceUnavailable: 'Source unavailable or incompatible',
+        moqAudioSource: 'MoQ audio source',
+        moqInheritAudio: 'Reuse audio from the source output',
+        moqEncodeAudio: 'Encode separate audio for MoQ',
+        moqIncompatibleSourceAudio: 'The source audio codec is unsupported by MoQ. Choose separate audio encoding.',
+        moqAacLcProbeFailed: 'The AAC-LC test sample could not be decoded in this browser. If the MoQ preview has audio problems, choose Opus.',
         encodingSourceHelp:
             'A selected source supplies resolution, codecs and bitrates. Own encoding settings are hidden. Save new outputs before selecting them as sources.',
         outputSharingHelp:

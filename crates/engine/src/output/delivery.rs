@@ -9,13 +9,19 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
-use ffmpeg_next::{Rescale, rescale};
+use ffmpeg_next::{Rescale, codec, rescale};
 
-use crate::utils::pipeline_queue::{PipelineControl, PipelineQueue};
+use crate::{
+    ProgramAudioLayout,
+    utils::pipeline_queue::{PipelineControl, PipelineQueue},
+};
 
 use super::{
     encoded::EncodedOutput,
-    encoding::{EncodedPacket, RenditionParameters},
+    encoding::{
+        EncodedPacket, RenditionParameters,
+        audio::{AudioOutputStream, open_audio_encoder},
+    },
     mux::{MuxOutput, NetworkShutdown},
     parallel::{Message, OutputDestination, destination_mux},
     shared::Delivery,
@@ -368,7 +374,7 @@ pub(super) fn deliver(
 
 fn deliver_with_retry(
     destination: OutputDestination,
-    parameters: Vec<RenditionParameters>,
+    mut parameters: Vec<RenditionParameters>,
     queue: &Arc<PipelineQueue<Delivery>>,
     control: &Arc<PipelineControl>,
     interrupted: &AtomicBool,
@@ -378,15 +384,18 @@ fn deliver_with_retry(
     let channel = destination.config.channel_id.unwrap_or_default();
     let status = &destination.config.output_status;
     let mut output: Option<DestinationOutput> = None;
+    let single_video = parameters.len() == 1;
+    let extra_audio_stream = parameters
+        .first()
+        .filter(|first| first.audio.len() > 1)
+        .map(|_| parameters.len() * 2);
     let new_keyframes = || Keyframes {
-        single_video: parameters.len() == 1,
-        extra_audio_stream: parameters
-            .first()
-            .filter(|first| first.audio.len() > 1)
-            .map(|_| parameters.len() * 2),
+        single_video,
+        extra_audio_stream,
         ..Default::default()
     };
     let mut keyframes = new_keyframes();
+    let mut audio_encoder = None;
     let mut error = None;
     let mut ready = false;
     let mut exhausted = false;
@@ -421,7 +430,20 @@ fn deliver_with_retry(
 
         if output.is_none() && retry.due(Instant::now()) && !queue.closed() {
             status.set(id, "starting", error.clone());
-            let opened = (|| -> Result<DestinationOutput> {
+            let opened = (|| -> Result<(DestinationOutput, Option<AudioOutputStream>)> {
+                let config = &destination.config;
+                let encoder = if config.encode_destination_audio {
+                    let mut encoder =
+                        open_audio_encoder(1, config, true, None, ProgramAudioLayout::Stereo)?;
+
+                    encoder.reframe_input(config.sample_rate);
+                    parameters[0].audio = vec![codec::Parameters::from(&encoder.encoder)];
+
+                    Some(encoder)
+                } else {
+                    None
+                };
+
                 let pending_queue = queue.clone();
                 let pending_control = control.clone();
                 let shutdown = Arc::new(NetworkShutdown::during_open(move || {
@@ -435,18 +457,20 @@ fn deliver_with_retry(
                 if let Some(position) = subtitle_position {
                     opened.advance_vtt_subtitles(position)?;
                 }
-                Ok(opened)
+                Ok((opened, encoder))
             })();
+
             match opened {
-                Ok(opened) => {
+                Ok((opened, encoder)) => {
                     opened.observe_delivery(activity.clone());
                     // An open can block on I/O. Resume from current media rather than
                     // replaying the queue accumulated during the connection attempt.
                     if error.is_some() {
-                        queue.discard_where(|message| matches!(message, Delivery::Packet(_)));
+                        queue.discard_where(Delivery::is_media);
                     }
                     interrupted.store(false, Ordering::Release);
                     keyframes = new_keyframes();
+                    audio_encoder = encoder;
                     ready = false;
                     output = Some(opened);
                 }
@@ -475,7 +499,9 @@ fn deliver_with_retry(
         }
         if let Some(reason) = failure {
             output = None;
-            queue.discard_where(|message| matches!(message, Delivery::Packet(_)));
+            audio_encoder = None;
+
+            queue.discard_where(Delivery::is_media);
             retry.failed(Instant::now());
             error = Some(reason.clone());
             status.set(id, retry.phase(Instant::now()), error.clone());
@@ -511,6 +537,23 @@ fn deliver_with_retry(
                 Delivery::Packet(packet) => {
                     if let Some(opened) = output.as_mut() {
                         keyframes.forward(packet, |packet| opened.handle_encoded_packet(packet))
+                    } else {
+                        Ok(())
+                    }
+                }
+                Delivery::Audio(frame) => {
+                    if let (Some(opened), Some(encoder)) = (output.as_mut(), audio_encoder.as_mut())
+                    {
+                        encoder.submit_and_drain(&frame, |packet, stream, time_base| {
+                            keyframes.forward(
+                                EncodedPacket {
+                                    packet,
+                                    stream,
+                                    time_base,
+                                },
+                                |packet| opened.handle_encoded_packet(packet),
+                            )
+                        })
                     } else {
                         Ok(())
                     }
@@ -560,7 +603,9 @@ fn deliver_with_retry(
         };
         if let Err(reason) = result {
             output = None;
-            queue.discard_where(|message| matches!(message, Delivery::Packet(_)));
+            audio_encoder = None;
+
+            queue.discard_where(Delivery::is_media);
             retry.failed(Instant::now());
             error = Some(format!("{reason:#}"));
             status.set(id, retry.phase(Instant::now()), error.clone());
@@ -568,7 +613,24 @@ fn deliver_with_retry(
         }
     }
 
-    if let Some(output) = output {
+    if let Some(mut output) = output {
+        if let Some(mut encoder) = audio_encoder {
+            let mut emit = |packet, stream, time_base| {
+                keyframes.forward(
+                    EncodedPacket {
+                        packet,
+                        stream,
+                        time_base,
+                    },
+                    |packet| output.handle_encoded_packet(packet),
+                )
+            };
+
+            encoder.flush_resampler(&mut emit)?;
+            encoder.encoder.send_eof()?;
+            encoder.drain(emit)?;
+        }
+
         output.finish()?;
     }
 

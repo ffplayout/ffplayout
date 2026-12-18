@@ -5,8 +5,15 @@ pub(crate) fn supports_video(codec_id: &str) -> bool {
     matches!(codec_id, "h264" | "hevc" | "av1")
 }
 
-pub(crate) fn supports_audio(codec_id: &str) -> bool {
-    codec_id == "aac"
+fn supports_audio(codec_id: &str) -> bool {
+    matches!(codec_id, "aac" | "opus")
+}
+
+pub(crate) fn supports_audio_encoder(codec: &ff_engine::FfmpegCodec) -> bool {
+    codec.media_type == ff_engine::FfmpegMediaType::Audio
+        && !codec.hardware
+        && !codec.experimental
+        && supports_audio(&codec.codec_id)
 }
 
 #[cfg(test)]
@@ -20,6 +27,8 @@ mod tests {
         assert!(supports_video("av1"));
         assert!(!supports_video("vp9"));
         assert!(supports_audio("aac"));
+        assert!(supports_audio("opus"));
+        assert!(!supports_audio("mp3"));
         assert!(!supports_audio("libfdk_aac"));
     }
 }

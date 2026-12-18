@@ -502,6 +502,8 @@ pub struct OutputConfig {
     pub output_status: crate::OutputStatus,
     /// Resolved owning output and rendition index for compressed packet reuse.
     pub encoding_source: Option<(i32, usize)>,
+    /// Use program audio with a dedicated encoder when borrowing compressed video.
+    pub encode_destination_audio: bool,
     /// Source frame size when an output encodes a different resolution.
     pub input_size: Option<(u32, u32)>,
     /// Collect optional primary video timing measurements when Trace is enabled.
@@ -1738,6 +1740,7 @@ impl OutputConfig {
             stream_endpoint: None,
             output_status: crate::OutputStatus::default(),
             encoding_source: None,
+            encode_destination_audio: false,
             input_size: None,
             width,
             height,

@@ -485,7 +485,7 @@ mod tests {
             eprintln!("libx265 unavailable in this FFmpeg build");
             return;
         }
-        native_video("libx265", "hev1", -98771, false, false).await;
+        native_video("libx265", "hev1", -98771, false, None).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -495,22 +495,58 @@ mod tests {
             .iter()
             .any(|codec| codec.name == "libsvtav1")
         {
-            native_video("libsvtav1", "av01.", -98773, false, true).await;
+            native_video(
+                "libsvtav1",
+                "av01.",
+                -98773,
+                false,
+                Some(HlsTestAudio::Inherited),
+            )
+            .await;
         }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires FFmpeg linked against SVT-AV1 with RTC preset 12 support"]
     async fn native_av1_realtime_publishes_video_frames_with_aac() {
-        native_video("libsvtav1", "av01.", -98774, true, false).await;
+        native_video("libsvtav1", "av01.", -98774, true, None).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_avc_b_frames_publish_reorder_hint_and_presentation_timestamps() {
-        native_video("libx264", "avc3", -98772, false, false).await;
+        native_video("libx264", "avc3", -98772, false, None).await;
     }
 
-    async fn native_video(encoder: &str, codec: &str, channel: i32, rtc: bool, share_hls: bool) {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_moq_encodes_opus_while_sharing_hls_video() {
+        if ff_engine::ffmpeg_capabilities()
+            .encoders
+            .iter()
+            .any(|codec| codec.name == "libopus")
+        {
+            native_video(
+                "libx264",
+                "avc3",
+                -98775,
+                false,
+                Some(HlsTestAudio::SeparateOpus),
+            )
+            .await;
+        }
+    }
+
+    enum HlsTestAudio {
+        Inherited,
+        SeparateOpus,
+    }
+
+    async fn native_video(
+        encoder: &str,
+        codec: &str,
+        channel: i32,
+        rtc: bool,
+        hls_audio: Option<HlsTestAudio>,
+    ) {
         let (origin, driver) = moq_net::origin::Producer::new(Default::default());
         let observer = origin.consume();
         let driver = tokio::spawn(moq_net::clock::run(driver));
@@ -548,10 +584,20 @@ mod tests {
         let mut moq = config.clone();
         moq.stream_endpoint = Some(endpoint.clone());
 
-        if share_hls {
+        let encode_opus = matches!(hls_audio, Some(HlsTestAudio::SeparateOpus));
+
+        if encode_opus {
+            moq.encode_destination_audio = true;
+            moq.audio_codec = "libopus".into();
+        }
+
+        if hls_audio.is_some() {
             config
                 .muxer_options
                 .insert("ffplayout_packager".into(), "native".into());
+            config
+                .muxer_options
+                .insert("hls_segment_type".into(), "fmp4".into());
             moq.encoding_source = Some((1, 0));
             config.destinations.push(ff_engine::OutputDestination {
                 id: 1,
@@ -632,12 +678,14 @@ mod tests {
                     {
                         continue;
                     }
-                    let audio = if encoder == "libsvtav1" {
+                    let audio = if encoder == "libsvtav1" || encode_opus {
                         let Some(audio) = value["audio"]["renditions"]["1.audio"].as_object()
                         else {
                             continue;
                         };
-                        assert_eq!(audio["codec"], "mp4a.40.2");
+                        let expected = if encode_opus { "opus" } else { "mp4a.40.2" };
+
+                        assert_eq!(audio["codec"], expected);
                         assert_eq!(audio["sampleRate"], 48_000);
                         Some(
                             broadcast
@@ -703,10 +751,19 @@ mod tests {
         .await
         .expect("native video publication missing");
         worker.await.unwrap();
-        if share_hls {
+        if hls_audio.is_some() {
             let manifest = std::fs::read_to_string(hls_playlist).unwrap();
-            assert!(manifest.contains("#EXT-X-MAP:"));
+            let initialization = manifest
+                .lines()
+                .find_map(|line| line.strip_prefix("#EXT-X-MAP:URI=\""))
+                .and_then(|uri| uri.split_once('"'))
+                .map(|(uri, _)| uri)
+                .unwrap();
+            let initialization = std::fs::read(hls_directory.join(initialization)).unwrap();
+
+            assert!(initialization.windows(4).any(|atom| atom == b"mp4a"));
             assert!(manifest.lines().any(|line| line.ends_with(".m4s")));
+
             std::fs::remove_dir_all(hls_directory).unwrap();
         }
 

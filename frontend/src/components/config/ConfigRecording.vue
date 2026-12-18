@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { useOutputLabels } from '@/composables/useOutputLabels'
-import { outputVariantNames, updateVideoOption, videoChoiceDisabled } from '@/composables/outputEncoding'
+import { moqOwnAudioEnabled, outputVariantNames, updateVideoOption, videoChoiceDisabled } from '@/composables/outputEncoding'
 
 import GenericModal from '@/components/utils/GenericModal.vue'
 
@@ -36,7 +36,7 @@ const hlsVariants = computed(() => {
 const copyOutputs = computed(() => {
     const mode = configStore.playout.recording.source === 'hls_variant' ? 'hls' : 'stream'
     return configuredOutputs.value.filter(
-        (output) => output.mode === mode || (mode === 'stream' && output.mode === 'moq'),
+        (output) => output.mode === mode || (mode === 'stream' && output.mode === 'moq' && !moqOwnAudioEnabled(output)),
     )
 })
 const recordingHasSurround = computed(() =>

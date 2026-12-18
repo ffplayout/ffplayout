@@ -208,23 +208,30 @@ pub struct ConfigUpdateQuery {
 
 fn recording_encoder_key(config: &PlayoutConfig, id: Option<i32>) -> Option<String> {
     let output = config.output_source(id)?;
-    if output.mode == OutputMode::Device
-        && config.recording.source == crate::utils::config::EncodingSource::Encode
-    {
+    let independent = config.recording.source == crate::utils::config::EncodingSource::Encode;
+
+    if independent && output.mode == OutputMode::Device {
         return Some(format!("device recording {}", output.id));
     }
 
     let output = config.effective_output(output).ok()?;
+    let (owner, rendition) = config.encoding_source(&output).ok()?;
+    // A MoQ follower's audio settings only affect its delivery worker.
+    let audio_mode = output.program_audio_mode();
+    let compare_audio =
+        !(independent && output.mode == OutputMode::Moq && output.encoding_source_id.is_some());
 
     Some(
         serde_json::json!({
-            "owner": config.encoding_source(&output).ok()?.0.id,
+            "owner": owner.id,
+            "rendition": rendition,
             "width": output.width, "height": output.height, "fps": output.fps,
             "video_codec": output.video_codec, "video_options": output.video_options,
-            "audio_codec": output.audio_codec, "audio_options": output.audio_options,
-            "audio_bitrate": output.audio_bitrate, "audio_mode": output.program_audio_mode(),
-            "audio_tracks": (config.recording.source != crate::utils::config::EncodingSource::Encode)
-                .then_some(output.audio_tracks),
+            "audio_codec": compare_audio.then_some(output.audio_codec),
+            "audio_options": compare_audio.then_some(output.audio_options),
+            "audio_bitrate": compare_audio.then_some(output.audio_bitrate),
+            "audio_mode": audio_mode,
+            "audio_tracks": (!independent).then_some(output.audio_tracks),
             "variants": output.hls_variants,
             "segment_seconds": output.hls_segment_duration,
         })
@@ -431,9 +438,12 @@ fn moq_output_codec_options() -> OutputCodecOptions {
             codec.settings.retain(|setting| setting.key != "tune");
         }
     }
-    options
-        .audio
-        .retain(|codec| crate::utils::moq_codecs::supports_audio(&codec.codec_id));
+    options.audio = ff_engine::ffmpeg_capabilities()
+        .encoders
+        .iter()
+        .filter(|codec| crate::utils::moq_codecs::supports_audio_encoder(codec))
+        .map(codec_option)
+        .collect();
 
     options
 }
@@ -1422,6 +1432,43 @@ mod tests {
     }
 
     #[test]
+    fn separate_moq_audio_changes_are_live_with_an_independent_recording() {
+        use crate::utils::config::EncodingSource;
+
+        let mut current = PlayoutConfig::default();
+        let mut source = current.output.clone();
+
+        source.id = 2;
+        current.output.id = 1;
+        current.output.mode = OutputMode::Moq;
+        current.output.encoding_source_id = Some(source.id);
+        current.output.encoding_variant = source.hls_playlist_name.clone();
+        current
+            .output
+            .muxer_options
+            .insert("moq_own_audio".into(), "1".into());
+        current.outputs.push(source);
+        current.recording.enable = true;
+        current.recording.source = EncodingSource::Encode;
+
+        let mut updated = current.clone();
+
+        updated.output.audio_codec = "libopus".into();
+        updated.output.audio_bitrate = 96;
+
+        assert!(!requires_playout_restart(&current, &updated));
+
+        updated.recording.audio_bitrate += 16;
+
+        assert!(requires_playout_restart(&current, &updated));
+
+        updated = current.clone();
+        updated.output.encoding_source_id = None;
+
+        assert!(requires_playout_restart(&current, &updated));
+    }
+
+    #[test]
     fn normalizing_the_legacy_sharing_flag_does_not_require_a_restart() {
         let mut current = PlayoutConfig::default();
         current.output.share_encoding = true;
@@ -1456,12 +1503,26 @@ mod tests {
                 .iter()
                 .all(|codec| crate::utils::moq_codecs::supports_video(&codec.codec_id))
         );
-        assert!(
-            options
-                .audio
-                .iter()
-                .all(|codec| crate::utils::moq_codecs::supports_audio(&codec.codec_id))
-        );
+        let audio_options: Vec<_> = options
+            .audio
+            .iter()
+            .map(|codec| codec.name.as_str())
+            .collect();
+        let encoders = &ff_engine::ffmpeg_capabilities().encoders;
+
+        for codec in encoders
+            .iter()
+            .filter(|codec| codec.media_type == ff_engine::FfmpegMediaType::Audio)
+        {
+            assert_eq!(
+                audio_options.contains(&codec.name.as_str()),
+                matches!(codec.codec_id.as_str(), "aac" | "opus")
+                    && !codec.experimental
+                    && !codec.hardware,
+                "{}",
+                codec.name,
+            );
+        }
     }
 
     #[test]

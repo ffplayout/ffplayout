@@ -1,5 +1,11 @@
 import type { Output, Recording } from '../types/playout_config'
 
+export const moqOwnAudioOption = 'moq_own_audio'
+
+export function moqOwnAudioEnabled(output: Pick<Output, 'mode' | 'encoding_source_id' | 'muxer_options'>): boolean {
+    return output.mode === 'moq' && output.encoding_source_id != null && output.muxer_options[moqOwnAudioOption] === '1'
+}
+
 export function recordingForOutputs(recording: Recording, outputs: Pick<Output, 'id' | 'audio_mode'>[]): Recording {
     const source = outputs.find((output) => output.id === recording.source_output_id)
     if (

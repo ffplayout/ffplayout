@@ -162,6 +162,7 @@ pub(super) fn configure_destinations(
         }
         settings.video_codec = output.video_codec.clone();
         settings.video_options = output.video_options.clone();
+        settings.encode_destination_audio = output.moq_own_audio();
         settings.audio_codec = output.audio_codec.clone();
         settings.audio_options = output.audio_options.clone();
         settings.audio_bitrate = u64::from(output.audio_bitrate) * 1000;
@@ -515,6 +516,38 @@ mod tests {
             program.destinations[0].config.encoding_revision,
             program.destinations[1].config.encoding_revision
         );
+        let inherited = program.destinations[1].config.clone();
+
+        assert!(!inherited.encode_destination_audio);
+        assert_eq!(inherited.audio_bitrate, 96_000);
+
+        config.outputs[0].audio_codec = "libopus".into();
+        config.outputs[0].audio_bitrate = 64;
+        config.outputs[0]
+            .muxer_options
+            .insert("moq_own_audio".into(), "1".into());
+
+        configure_destinations(
+            &config,
+            &mut program,
+            &mut attachments,
+            1,
+            true,
+            Default::default(),
+        )
+        .unwrap();
+
+        let separate = &program.destinations[1].config;
+
+        assert!(separate.encode_destination_audio);
+        assert_eq!(separate.audio_codec, "libopus");
+        assert_eq!(separate.audio_bitrate, 64_000);
+        assert_eq!(separate.encoding_revision, inherited.encoding_revision);
+        assert_ne!(
+            separate.destination_revision,
+            inherited.destination_revision
+        );
+
         config.outputs[0].enabled = false;
         configure_destinations(
             &config,

@@ -1674,7 +1674,7 @@ impl Output {
                 .iter()
                 .find(|codec| codec.name == self.audio_codec);
             if !video.is_some_and(|codec| super::moq_codecs::supports_video(&codec.codec_id))
-                || !audio.is_some_and(|codec| super::moq_codecs::supports_audio(&codec.codec_id))
+                || !audio.is_some_and(super::moq_codecs::supports_audio_encoder)
             {
                 return Err(format!(
                     "MoQ does not support video encoder {:?} with audio encoder {:?}",
@@ -1925,6 +1925,15 @@ impl Output {
             .is_some_and(|value| value == "1")
     }
 
+    pub(crate) fn moq_own_audio(&self) -> bool {
+        self.mode == OutputMode::Moq
+            && self.encoding_source_id.is_some()
+            && self
+                .muxer_options
+                .get("moq_own_audio")
+                .is_some_and(|value| value == "1")
+    }
+
     pub(crate) fn engine_muxer_options(&self) -> BTreeMap<String, String> {
         let mut options = self.muxer_options.clone();
 
@@ -1936,6 +1945,7 @@ impl Output {
         options.remove(HLS_COPY_SOURCE_VARIANTS);
         options.remove(HLS_COPY_FIXED_PROFILE);
         options.remove(HLS_COPY_AUDIO_RENDITIONS);
+        options.remove("moq_own_audio");
         options
     }
 
@@ -2145,6 +2155,14 @@ impl PlayoutConfig {
         } else {
             self.output_source(self.recording.source_output_id)
         };
+        if self.recording.source != EncodingSource::Encode
+            && recording_source.is_some_and(Output::moq_own_audio)
+        {
+            return Err(
+                "recording from a MoQ output with separately encoded audio is unsupported".into(),
+            );
+        }
+
         let mut required: Vec<_> = self.active_outputs().collect();
 
         if let Some(output) = recording_source
@@ -2187,10 +2205,14 @@ impl PlayoutConfig {
                 .chain(self.outputs.iter())
                 .find(|source| source.id == id)
                 .ok_or("encoding source must be a configured output")?;
+            if source.moq_own_audio() {
+                return Err("select the output that owns the video encoder instead".into());
+            }
+
             if source.forward_listener_id.is_some() {
                 return Err("live forwarding destinations do not own a program encoder".into());
             }
-            if source.program_audio_mode() == OutputAudioMode::Surround {
+            if !output.moq_own_audio() && source.program_audio_mode() == OutputAudioMode::Surround {
                 return Err("borrowed encodings require a stereo primary audio track".into());
             }
             if matches!(source.mode, OutputMode::Desktop | OutputMode::Device)
@@ -2230,6 +2252,7 @@ impl PlayoutConfig {
             return Ok(effective);
         }
         let (source, index) = self.encoding_source(output)?;
+        let inherit_audio = !output.moq_own_audio();
         let stereo = source.audio_track("stereo");
         let mut effective = output.clone();
         effective.width = source.width;
@@ -2237,15 +2260,19 @@ impl PlayoutConfig {
         effective.inherit_resolution = source.inherit_resolution;
         effective.video_codec = source.video_codec.clone();
         effective.video_options = source.encoder_video_options();
-        effective.audio_codec = stereo
-            .codec
-            .clone()
-            .unwrap_or_else(|| source.audio_codec.clone());
-        effective.audio_options = stereo
-            .encoder_options_for(&source.audio_codec, &source.audio_options)
-            .clone();
-        effective.audio_bitrate = source.audio_bitrate;
         effective.hls_variants.clear();
+
+        if inherit_audio {
+            effective.audio_codec = stereo
+                .codec
+                .clone()
+                .unwrap_or_else(|| source.audio_codec.clone());
+            effective.audio_options = stereo
+                .encoder_options_for(&source.audio_codec, &source.audio_options)
+                .clone();
+            effective.audio_bitrate = source.audio_bitrate;
+        }
+
         if source.mode == OutputMode::HLS {
             let variants = source.hls_streams()?;
             let variant = variants
@@ -2257,10 +2284,13 @@ impl PlayoutConfig {
             effective
                 .video_options
                 .insert("maxrate".into(), (variant.video_bitrate / 1000).to_string());
-            effective.audio_bitrate = u32::try_from(variant.audio_bitrate / 1000)
-                .map_err(|_| "encoding source audio bitrate is out of range")?;
+
+            if inherit_audio {
+                effective.audio_bitrate = u32::try_from(variant.audio_bitrate / 1000)
+                    .map_err(|_| "encoding source audio bitrate is out of range")?;
+            }
         }
-        if let Some(bitrate) = stereo.bitrate {
+        if inherit_audio && let Some(bitrate) = stereo.bitrate {
             effective.audio_bitrate = u32::try_from(bitrate.div_ceil(1000))
                 .map_err(|_| "encoding source audio bitrate is out of range")?;
         }
@@ -3380,8 +3410,10 @@ mod output_tests {
         config.outputs[0].encoding_variant = "missing".into();
         assert!(config.validate_outputs().is_err());
         config.outputs[0].encoding_variant = "small".into();
-        config.output.audio_codec = "libopus".into();
+        config.output.audio_codec = "mp3".into();
+
         assert!(config.validate_outputs().is_err());
+
         config.output.audio_codec = "aac".into();
         config.output.enabled = false;
         assert!(config.encoding_source(&config.outputs[0]).is_ok());
@@ -3443,8 +3475,54 @@ mod output_tests {
             assert!(config.validate_outputs().is_ok());
         }
 
-        config.output.audio_codec = "libopus".into();
+        if ff_engine::ffmpeg_capabilities()
+            .encoders
+            .iter()
+            .any(|codec| codec.name == "libopus")
+        {
+            config.output.audio_codec = "libopus".into();
+
+            assert!(config.validate_outputs().is_ok());
+        }
+
+        config.output.audio_codec = "mp3".into();
+
         assert!(config.validate_outputs().is_err());
+    }
+
+    #[test]
+    fn moq_can_keep_its_audio_encoder_while_reusing_hls_video() {
+        let mut hls = output(OutputMode::HLS);
+        hls.id = 42;
+        hls.hls_variants = vec!["small:640x360:800k:96k".into()];
+        let mut moq = output(OutputMode::Moq);
+        moq.id = 43;
+        moq.encoding_source_id = Some(42);
+        moq.encoding_variant = "small".into();
+        moq.audio_codec = "libopus".into();
+        moq.audio_bitrate = 64;
+        let config = PlayoutConfig {
+            output: hls,
+            ..Default::default()
+        };
+        let inherited = config.effective_output(&moq).unwrap();
+
+        assert_eq!(inherited.audio_codec, "aac");
+        assert_eq!(inherited.audio_bitrate, 96);
+
+        moq.muxer_options.insert("moq_own_audio".into(), "1".into());
+
+        let own_audio = config.effective_output(&moq).unwrap();
+
+        assert_eq!((own_audio.width, own_audio.height), (640, 360));
+        assert_eq!(own_audio.audio_codec, "libopus");
+        assert_eq!(own_audio.audio_bitrate, 64);
+        assert!(own_audio.moq_own_audio());
+        assert!(
+            !own_audio
+                .engine_muxer_options()
+                .contains_key("moq_own_audio")
+        );
     }
 
     #[test]

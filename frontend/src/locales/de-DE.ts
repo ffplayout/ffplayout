@@ -735,6 +735,11 @@ export default {
         outputAtLeastOne: 'Mindestens eine Ausgabe muss aktiviert sein.',
         encodingOwn: 'Eigene Kodierung',
         encodingSourceUnavailable: 'Quelle nicht verfügbar oder inkompatibel',
+        moqAudioSource: 'Audioquelle für MoQ',
+        moqInheritAudio: 'Audio der Quellausgabe übernehmen',
+        moqEncodeAudio: 'Audio separat für MoQ encodieren',
+        moqIncompatibleSourceAudio: 'MoQ unterstützt den Audio-Codec der Quellausgabe nicht. Wähle „Audio separat für MoQ encodieren“.',
+        moqAacLcProbeFailed: 'Der Browser konnte die AAC-LC-Testprobe nicht decodieren. Falls es in der MoQ-Vorschau Tonprobleme gibt, wähle Opus.',
         encodingSourceHelp:
             'Die ausgewählte Quelle liefert Auflösung, Codecs und Bitraten. Eigene Kodierungseinstellungen werden ausgeblendet. Neue Ausgaben zuerst speichern, damit sie als Quelle auswählbar sind.',
         outputSharingHelp:

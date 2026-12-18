@@ -3,12 +3,20 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useOutputLabels } from '@/composables/useOutputLabels'
 import { useConfig } from '@/stores/config'
-import { encodingOwner, outputVariantNames, updateVideoOption, videoChoiceDisabled } from '@/composables/outputEncoding'
+import {
+    encodingOwner,
+    moqOwnAudioEnabled,
+    moqOwnAudioOption,
+    outputVariantNames,
+    updateVideoOption,
+    videoChoiceDisabled,
+} from '@/composables/outputEncoding'
 import GenericModal from '@/components/utils/GenericModal.vue'
 import HlsHttpAuthEditor from './HlsHttpAuthEditor.vue'
 import { changeHlsHttpUrl, dedicatedHlsOption, readHlsHttpAuth, selectHlsPackager } from '@/composables/outputHls'
 import type { HlsHttpAuth } from '@/composables/outputHls'
 import { clearCopyEncoderOptions, hasConfiguredCopyLadder, hasCopyEncoderOptions } from '@/composables/streamCopy'
+import { probeMoqAacLc } from '@/composables/moqAacPlayback'
 import { supportsProgramFrameRate } from '@/composables/programFrameRate'
 import type { OutputAudioMode } from '@/types/playout_config'
 const props = defineProps<{ item: PlayoutConfigExt['output'] }>()
@@ -62,6 +70,13 @@ function changeDeviceBackend(event: Event) {
     }
 }
 const usesEncodingSource = computed(() => props.item.encoding_source_id !== null)
+const moqOwnAudio = computed({
+    get: () => moqOwnAudioEnabled(props.item),
+    set(encode: boolean) {
+        if (encode) editedOutput.value.muxer_options[moqOwnAudioOption] = '1'
+        else delete editedOutput.value.muxer_options[moqOwnAudioOption]
+    },
+})
 const forwardsIngest = computed(() => props.item.forward_listener_id !== null)
 const fixedCopyLadder = computed(
     () =>
@@ -75,6 +90,7 @@ const showEncoder = computed(
         !usesEncodingSource.value &&
         (!forwardsIngest.value || props.item.forward_mode !== 'copy'),
 )
+const showAudioEncoder = computed(() => showEncoder.value || moqOwnAudio.value)
 const supportsAudioMode = computed(
     () =>
         ((output.value === 'stream' && editedOutput.value.stream_type === 'srt') ||
@@ -161,14 +177,14 @@ const encodingSources = computed(() =>
             candidate.encoding_source_id !== null ||
             candidate.forward_listener_id !== null ||
             candidate.mode === 'device' ||
-            candidate.audio_mode === 'surround'
+            (candidate.audio_mode === 'surround' && output.value !== 'moq')
         )
             return false
         const owner = encodingOwner(candidate, allOutputs.value, props.item)
         if (!owner) return false
         return (
             codecOptions.value.video.some((codec) => codec.name === owner.video_codec) &&
-            codecOptions.value.audio.some((codec) => codec.name === owner.audio_codec)
+            (output.value === 'moq' || codecOptions.value.audio.some((codec) => codec.name === owner.audio_codec))
         )
     }),
 )
@@ -186,6 +202,7 @@ function changeMediaSource() {
 function changeEncodingSource() {
     editedOutput.value.encoding_variant = sourceVariants.value[0] ?? ''
     editedOutput.value.share_encoding = usesEncodingSource.value
+    if (!usesEncodingSource.value) moqOwnAudio.value = false
 }
 const configStore = useConfig()
 const { t } = useI18n()
@@ -350,6 +367,7 @@ const visibleMuxerOptions = computed(() =>
             key !== 'hls_copy_source_variants' &&
             key !== 'hls_copy_fixed_profile' &&
             key !== 'hls_copy_audio_renditions' &&
+            key !== moqOwnAudioOption &&
             !dedicatedHlsOption(key) &&
             !(hlsPackager.value === 'native' && (key === 'hls_segment_type' || key === 'hls_shared_audio')),
     ),
@@ -412,6 +430,50 @@ const codecOptions = computed<OutputCodecOptions>(() => {
             (!transportStream && codec.codec_id === 'opus')),
     }
 })
+
+const moqAudioCodec = computed(() => {
+    if (!usesEncodingSource.value || moqOwnAudio.value) return editedOutput.value.audio_codec
+
+    const source = selectedSource.value
+    if (!source || source.audio_mode === 'surround') return undefined
+
+    const hasAudioTracks =
+        (source.mode === 'stream' && source.stream_type === 'srt') ||
+        (source.mode === 'hls' && source.muxer_options.ffplayout_packager === 'native')
+
+    return (hasAudioTracks ? source.audio_tracks?.stereo?.codec : undefined) ?? source.audio_codec
+})
+const moqAudioIsAac = computed(
+    () =>
+        output.value === 'moq' &&
+        codecOptions.value.audio.some((codec) => codec.name === moqAudioCodec.value && codec.codec_id === 'aac'),
+)
+const moqInheritedAudioUnavailable = computed(
+    () =>
+        output.value === 'moq' &&
+        selectedSource.value &&
+        !moqOwnAudio.value &&
+        codecOptions.value.audio.length > 0 &&
+        !codecOptions.value.audio.some((codec) => codec.name === moqAudioCodec.value),
+)
+const moqAacLcProbeFailed = ref(false)
+
+watch(
+    moqAudioIsAac,
+    async (aac, _, onCleanup) => {
+        moqAacLcProbeFailed.value = false
+        if (!aac) return
+
+        let active = true
+        onCleanup(() => {
+            active = false
+        })
+
+        const supported = await probeMoqAacLc()
+        if (active) moqAacLcProbeFailed.value = supported === false
+    },
+    { immediate: true },
+)
 
 function codecLabel(codec: CodecOption): string {
     const label = codec.display_name || codec.name
@@ -495,7 +557,7 @@ function addMuxerOption() {
     const options = editedOutput.value.muxer_options
     const key = newMuxerOptionName.value.trim()
     const value = newMuxerOptionValue.value.trim()
-    if (!key || !value || dedicatedHlsOption(key) || key in options) {
+    if (!key || !value || key === moqOwnAudioOption || dedicatedHlsOption(key) || key in options) {
         return
     }
     editedOutput.value.muxer_options = { ...options, [key]: value }
@@ -546,7 +608,7 @@ function renameMuxerOption(previousKey: string, event: Event) {
     const input = event.target as HTMLInputElement
     const key = input.value.trim()
     const options = { ...editedOutput.value.muxer_options }
-    if (!key || dedicatedHlsOption(key) || (key !== previousKey && key in options)) {
+    if (!key || key === moqOwnAudioOption || dedicatedHlsOption(key) || (key !== previousKey && key in options)) {
         input.value = previousKey
         return
     }
@@ -612,6 +674,7 @@ function eventValue(event: Event): string {
 
 watch(output, (mode) => {
     if (mode !== 'hls') editedOutput.value.muxer_options = selectHlsPackager(editedOutput.value.muxer_options)
+    if (mode !== 'moq') moqOwnAudio.value = false
 })
 
 watch(
@@ -621,22 +684,32 @@ watch(
         editedOutput.value.video_codec,
         codecOptions.value,
         usesEncodingSource.value,
+        moqOwnAudio.value,
         configStore.playout.processing.stream_copy,
         fixedCopyLadder.value,
     ],
     () => {
-        if (usesEncodingSource.value || (configStore.playout.processing.stream_copy && !fixedCopyLadder.value)) return
+        if (
+            (usesEncodingSource.value && !moqOwnAudio.value) ||
+            (configStore.playout.processing.stream_copy && !fixedCopyLadder.value)
+        )
+            return
+
         const video = codecOptions.value.video
         const audio = codecOptions.value.audio
 
-        if (video.length > 0 && !video.some((codec) => codec.name === editedOutput.value.video_codec)) {
+        if (
+            !usesEncodingSource.value &&
+            video.length > 0 &&
+            !video.some((codec) => codec.name === editedOutput.value.video_codec)
+        ) {
             editedOutput.value.video_codec = video[0].name
         }
         if (audio.length > 0 && !audio.some((codec) => codec.name === editedOutput.value.audio_codec)) {
             editedOutput.value.audio_codec = audio[0].name
             setAudioCodec()
         }
-        normalizeVideoOptions()
+        if (!usesEncodingSource.value) normalizeVideoOptions()
     },
     { immediate: true },
 )
@@ -829,6 +902,16 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                 </select>
             </label>
             <p class="text-sm">{{ t('config.encodingSourceHelp') }}</p>
+            <label v-if="output === 'moq' && usesEncodingSource" class="fieldset">
+                <span class="fieldset-legend">{{ t('config.moqAudioSource') }}</span>
+                <select v-model="moqOwnAudio" class="select select-sm w-full">
+                    <option :value="false">{{ t('config.moqInheritAudio') }}</option>
+                    <option :value="true">{{ t('config.moqEncodeAudio') }}</option>
+                </select>
+            </label>
+            <p v-if="moqInheritedAudioUnavailable" role="status" class="text-sm text-error">
+                {{ t('config.moqIncompatibleSourceAudio') }}
+            </p>
         </fieldset>
         <button
             v-if="configStore.playout.processing.stream_copy && copyEncoderOptionsPresent"
@@ -869,10 +952,10 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             </div>
         </fieldset>
 
-        <fieldset v-if="showEncoder && (output === 'hls' || output === 'stream' || output === 'moq')" class="fieldset">
+        <fieldset v-if="showAudioEncoder && (output === 'hls' || output === 'stream' || output === 'moq')" class="fieldset">
             <legend class="fieldset-legend">{{ t('config.encodingSettings') }}</legend>
             <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                <label class="fieldset">
+                <label v-if="showEncoder" class="fieldset">
                     <span class="fieldset-legend">{{ t('config.videoCodec') }}</span>
                     <select v-model="editedOutput.video_codec" class="select select-sm w-full">
                         <option v-for="codec in codecOptions.video" :key="codec.name" :value="codec.name">
@@ -912,7 +995,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                     </select>
                 </label>
                 <template v-for="setting in videoSettings" :key="setting.key">
-                    <label v-if="settingIsVisible(setting)" class="fieldset">
+                    <label v-if="showEncoder && settingIsVisible(setting)" class="fieldset">
                         <span class="fieldset-legend">{{ encoderSettingLabel(setting) }}</span>
                         <select
                             v-if="setting.kind === 'select'"
@@ -1100,6 +1183,10 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             </div>
         </fieldset>
 
+        <p v-if="moqAacLcProbeFailed" role="status" class="text-sm text-error">
+            {{ t('config.moqAacLcProbeFailed') }}
+        </p>
+
         <div
             v-if="output === 'hls' || output === 'stream' || output === 'moq'"
             class="collapse collapse-plus bg-base-100/40 border-2 border-base-100 my-4"
@@ -1107,8 +1194,8 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             <input
                 type="checkbox"
                 :checked="
-                    (!usesEncodingSource && Object.keys(editedOutput.audio_options).length !== 0) ||
-                    Object.keys(editedOutput.muxer_options).length !== 0 ||
+                    (showAudioEncoder && Object.keys(editedOutput.audio_options).length !== 0) ||
+                    Object.keys(editedOutput.muxer_options).some((key) => key !== moqOwnAudioOption) ||
                     Object.keys(editedOutput.metadata_options).length !== 0 ||
                     Object.keys(editedOutput.protocol_options).length !== 0
                 "
@@ -1117,7 +1204,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             <div class="collapse-title font-semibold">{{ t('player.advanced') }}</div>
             <div class="collapse-content">
                 <fieldset
-                    v-if="showEncoder && (output === 'hls' || output === 'stream' || output === 'moq')"
+                    v-if="showAudioEncoder && (output === 'hls' || output === 'stream' || output === 'moq')"
                     class="fieldset"
                 >
                     <legend class="fieldset-legend">{{ t('config.audioEncoderOptions') }}</legend>
@@ -1216,6 +1303,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                             :disabled="
                                 !newMuxerOptionName.trim() ||
                                 !newMuxerOptionValue.trim() ||
+                                newMuxerOptionName.trim() === moqOwnAudioOption ||
                                 dedicatedHlsOption(newMuxerOptionName.trim()) ||
                                 newMuxerOptionName.trim() in editedOutput.muxer_options
                             "

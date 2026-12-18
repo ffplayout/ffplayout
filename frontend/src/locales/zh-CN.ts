@@ -707,6 +707,11 @@ export default {
         outputAtLeastOne: '请至少启用一个输出。',
         encodingOwn: '独立编码',
         encodingSourceUnavailable: '来源不可用或不兼容',
+        moqAudioSource: 'MoQ 音频来源',
+        moqInheritAudio: '使用源输出的音频',
+        moqEncodeAudio: '为 MoQ 单独编码音频',
+        moqIncompatibleSourceAudio: 'MoQ 不支持源输出的音频编解码器。请选择单独编码音频。',
+        moqAacLcProbeFailed: '此浏览器未能解码 AAC-LC 测试样本。如果 MoQ 预览出现音频问题，请选择 Opus。',
         encodingSourceHelp:
             '选定的来源提供分辨率、编解码器和码率。独立编码设置将被隐藏。请先保存新输出，再将其选为来源。',
         outputSharingHelp: '每个输出可以独立编码，或复用另一个输出或 HLS 档位。目标地址和复用器设置保持各自独立。',
