@@ -4,7 +4,9 @@ import { useI18n } from 'vue-i18n'
 import { useOutputLabels } from '@/composables/useOutputLabels'
 import { useConfig } from '@/stores/config'
 import {
+    dedicatedMoqOption,
     encodingOwner,
+    moqCanvas2dOption,
     moqOwnAudioEnabled,
     moqOwnAudioOption,
     outputVariantNames,
@@ -75,6 +77,13 @@ const moqOwnAudio = computed({
     set(encode: boolean) {
         if (encode) editedOutput.value.muxer_options[moqOwnAudioOption] = '1'
         else delete editedOutput.value.muxer_options[moqOwnAudioOption]
+    },
+})
+const moqCanvas2d = computed({
+    get: () => editedOutput.value.muxer_options[moqCanvas2dOption] === '1',
+    set(enabled: boolean) {
+        if (enabled) editedOutput.value.muxer_options[moqCanvas2dOption] = '1'
+        else delete editedOutput.value.muxer_options[moqCanvas2dOption]
     },
 })
 const forwardsIngest = computed(() => props.item.forward_listener_id !== null)
@@ -367,7 +376,7 @@ const visibleMuxerOptions = computed(() =>
             key !== 'hls_copy_source_variants' &&
             key !== 'hls_copy_fixed_profile' &&
             key !== 'hls_copy_audio_renditions' &&
-            key !== moqOwnAudioOption &&
+            !dedicatedMoqOption(key) &&
             !dedicatedHlsOption(key) &&
             !(hlsPackager.value === 'native' && (key === 'hls_segment_type' || key === 'hls_shared_audio')),
     ),
@@ -557,7 +566,7 @@ function addMuxerOption() {
     const options = editedOutput.value.muxer_options
     const key = newMuxerOptionName.value.trim()
     const value = newMuxerOptionValue.value.trim()
-    if (!key || !value || key === moqOwnAudioOption || dedicatedHlsOption(key) || key in options) {
+    if (!key || !value || dedicatedMoqOption(key) || dedicatedHlsOption(key) || key in options) {
         return
     }
     editedOutput.value.muxer_options = { ...options, [key]: value }
@@ -608,7 +617,7 @@ function renameMuxerOption(previousKey: string, event: Event) {
     const input = event.target as HTMLInputElement
     const key = input.value.trim()
     const options = { ...editedOutput.value.muxer_options }
-    if (!key || key === moqOwnAudioOption || dedicatedHlsOption(key) || (key !== previousKey && key in options)) {
+    if (!key || dedicatedMoqOption(key) || dedicatedHlsOption(key) || (key !== previousKey && key in options)) {
         input.value = previousKey
         return
     }
@@ -674,7 +683,10 @@ function eventValue(event: Event): string {
 
 watch(output, (mode) => {
     if (mode !== 'hls') editedOutput.value.muxer_options = selectHlsPackager(editedOutput.value.muxer_options)
-    if (mode !== 'moq') moqOwnAudio.value = false
+    if (mode !== 'moq') {
+        moqOwnAudio.value = false
+        moqCanvas2d.value = false
+    }
 })
 
 watch(
@@ -1183,6 +1195,14 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             </div>
         </fieldset>
 
+        <fieldset v-if="output === 'moq'" class="fieldset">
+            <label class="fieldset-label text-base-content">
+                <input v-model="moqCanvas2d" type="checkbox" class="toggle toggle-sm" />
+                {{ t('config.moqCanvas2d') }}
+            </label>
+            <p class="text-sm">{{ t('config.moqCanvas2dHelp') }}</p>
+        </fieldset>
+
         <p v-if="moqAacLcProbeFailed" role="status" class="text-sm text-error">
             {{ t('config.moqAacLcProbeFailed') }}
         </p>
@@ -1195,7 +1215,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                 type="checkbox"
                 :checked="
                     (showAudioEncoder && Object.keys(editedOutput.audio_options).length !== 0) ||
-                    Object.keys(editedOutput.muxer_options).some((key) => key !== moqOwnAudioOption) ||
+                    Object.keys(editedOutput.muxer_options).some((key) => !dedicatedMoqOption(key)) ||
                     Object.keys(editedOutput.metadata_options).length !== 0 ||
                     Object.keys(editedOutput.protocol_options).length !== 0
                 "
@@ -1303,7 +1323,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                             :disabled="
                                 !newMuxerOptionName.trim() ||
                                 !newMuxerOptionValue.trim() ||
-                                newMuxerOptionName.trim() === moqOwnAudioOption ||
+                                dedicatedMoqOption(newMuxerOptionName.trim()) ||
                                 dedicatedHlsOption(newMuxerOptionName.trim()) ||
                                 newMuxerOptionName.trim() in editedOutput.muxer_options
                             "

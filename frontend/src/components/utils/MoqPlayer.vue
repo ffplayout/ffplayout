@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, computed, ref, shallowRef } from 'vue'
+import { onMounted, onBeforeUnmount, computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type MoqWatch from '@moq/watch/element'
 import { authFetch } from '@/composables/authFetch'
-import type { moqDiagnostics } from '@/composables/moqDiagnostics'
 import { refreshMoqTicketOnDisconnect } from '@/composables/moqTicketRefresh'
 import { resumeMoqAudio } from '@/composables/moqAudioResume'
 import { synchronizeMoqAudioLevel } from '@/composables/moqAudioLevelSync'
@@ -14,24 +13,15 @@ const props = withDefaults(defineProps<{ channel: number; publicAccess?: boolean
 })
 const emit = defineEmits<{ audioLevel: [level: AudioLevel | null] }>()
 const { t } = useI18n()
-// Explicitly opt in before mounting; production and public playback stay quiet.
-const diagnosticsEnabled =
-    import.meta.env.DEV && !props.publicAccess && new URLSearchParams(location.search).get('diagnostics') === '1'
 const host = ref<HTMLElement>()
-const status = ref('')
-const error = ref(false)
+const connectionError = ref('')
 const connectionState = ref<'connecting' | 'waiting' | ''>('connecting')
-const connectionMessage = computed(() =>
-    error.value
-        ? status.value
-        : connectionState.value === 'waiting'
-          ? t('config.moqWaiting')
-          : connectionState.value === 'connecting'
-            ? t('config.moqConnecting')
-            : '',
-)
-const measurements = shallowRef<ReturnType<typeof moqDiagnostics>>()
-const report = ref('')
+const connectionMessage = computed(() => {
+    if (connectionError.value) return connectionError.value
+    if (connectionState.value === 'waiting') return t('config.moqWaiting')
+    if (connectionState.value === 'connecting') return t('config.moqConnecting')
+    return ''
+})
 let player: MoqWatch | undefined
 let disposed = false
 
@@ -47,7 +37,7 @@ async function loadConfig(signal?: AbortSignal): Promise<MoqBootstrap> {
 
 async function connect(prefetched?: MoqBootstrap, signal?: AbortSignal) {
     if (disposed) return
-    error.value = false
+    connectionError.value = ''
     try {
         const config = prefetched ?? (await loadConfig(signal))
         if (disposed || signal?.aborted || !player) return
@@ -57,15 +47,13 @@ async function connect(prefetched?: MoqBootstrap, signal?: AbortSignal) {
         player.url = relay
     } catch (reason) {
         if (!disposed && !signal?.aborted) {
-            error.value = true
-            status.value = reason instanceof Error ? reason.message : String(reason)
+            connectionError.value = reason instanceof Error ? reason.message : String(reason)
         }
         throw reason
     }
 }
 
 onMounted(async () => {
-    status.value = t('config.moqLoading')
     try {
         const config = await loadConfig()
         if (disposed) return
@@ -89,6 +77,8 @@ onMounted(async () => {
         `
         ui.shadowRoot?.append(buttonStyle)
         player = document.createElement('moq-watch')
+        player.backend = config.canvas_2d ? '2d' : 'auto'
+
         const canvas = document.createElement('canvas')
         canvas.addEventListener('click', () => {
             if (player) player.paused = !player.paused
@@ -110,24 +100,6 @@ onMounted(async () => {
             document,
             window,
         )
-        if (diagnosticsEnabled) {
-            const { moqDiagnostics } = await import('@/composables/moqDiagnostics')
-            if (disposed) return
-            measurements.value = moqDiagnostics(player)
-            player.signals.run((effect) => {
-                const failure = effect.get(player!.connection.error)
-                const catalog = effect.get(player!.broadcast.out.catalog)
-                const paused = effect.get(player!.controls.paused)
-                error.value = Boolean(failure)
-                status.value = failure
-                    ? failure.message
-                    : catalog
-                      ? paused
-                          ? t('config.moqPaused')
-                          : t('config.moqPlaying')
-                      : t('config.moqWaiting')
-            })
-        }
         if (props.audioMeter && !props.publicAccess) {
             synchronizeMoqAudioLevel(player, (level) => emit('audioLevel', level))
         }
@@ -136,14 +108,12 @@ onMounted(async () => {
         }
         await connect(config)
     } catch (reason) {
-        error.value = true
-        status.value = reason instanceof Error ? reason.message : String(reason)
+        connectionError.value = reason instanceof Error ? reason.message : String(reason)
     }
 })
 
 onBeforeUnmount(() => {
     disposed = true
-    measurements.value?.close()
     if (player) {
         player.paused = true
         player.url = undefined
@@ -152,14 +122,6 @@ onBeforeUnmount(() => {
     host.value?.replaceChildren()
 })
 
-async function copyDiagnostics() {
-    const text = measurements.value?.report() ?? ''
-    try {
-        await navigator.clipboard.writeText(text)
-    } catch {
-        report.value = text
-    }
-}
 </script>
 <template>
     <div class="moq-player relative w-full">
@@ -174,23 +136,6 @@ async function copyDiagnostics() {
                 <span class="rounded bg-black/70 px-3 py-2">{{ connectionMessage }}</span>
             </div>
         </div>
-        <p v-if="diagnosticsEnabled && status" role="status" class="text-sm mt-1" :class="{ 'text-error': error }">
-            {{ status }}
-        </p>
-        <details v-if="diagnosticsEnabled && measurements" class="text-sm mt-2">
-            <summary class="cursor-pointer">{{ t('config.moqDiagnostics') }}</summary>
-            <pre class="overflow-auto text-xs">{{ JSON.stringify(measurements.snapshot.value, null, 2) }}</pre>
-            <button type="button" class="btn btn-xs" @click="copyDiagnostics">
-                {{ t('config.moqCopyDiagnostics') }}
-            </button>
-            <textarea
-                v-if="report"
-                :value="report"
-                readonly
-                class="textarea w-full"
-                :aria-label="t('config.moqDiagnostics')"
-            />
-        </details>
     </div>
 </template>
 <style scoped>

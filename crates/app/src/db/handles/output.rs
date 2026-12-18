@@ -7,7 +7,10 @@ use sqlx::{
 
 use crate::{
     db::models::Output,
-    utils::{config::OutputAudioMode, errors::ProcessError},
+    utils::{
+        config::{MOQ_CANVAS_2D, OutputAudioMode},
+        errors::ProcessError,
+    },
 };
 
 pub async fn select_outputs(pool: &SqlitePool, channel: i32) -> Result<Vec<Output>, ProcessError> {
@@ -541,10 +544,30 @@ pub async fn select_program_format(
         .transpose()?)
 }
 
-/// Public access follows the saved output setting, independently of encoder restarts.
-pub async fn moq_access(pool: &SqlitePool, channel: i32) -> Result<Option<bool>, ProcessError> {
-    Ok(sqlx::query_scalar("SELECT public_moq FROM config_output WHERE config_id = (SELECT id FROM config WHERE channel_id = $1) AND active = 1 AND name = 'moq' LIMIT 1")
-        .bind(channel).fetch_optional(pool).await?)
+#[derive(sqlx::FromRow)]
+pub struct MoqPlaybackSettings {
+    pub public_moq: bool,
+    pub canvas_2d: bool,
+}
+
+/// Playback settings follow the saved output independently of encoder restarts.
+pub async fn moq_playback_settings(
+    pool: &SqlitePool,
+    channel: i32,
+) -> Result<Option<MoqPlaybackSettings>, ProcessError> {
+    Ok(sqlx::query_as(
+        "SELECT public_moq,
+                COALESCE(CASE WHEN json_valid(muxer_options)
+                    THEN (muxer_options ->> $2) = '1' END, 0) AS canvas_2d
+         FROM config_output
+         WHERE config_id = (SELECT id FROM config WHERE channel_id = $1)
+               AND active = 1 AND name = 'moq'
+         LIMIT 1",
+    )
+    .bind(channel)
+    .bind(MOQ_CANVAS_2D)
+    .fetch_optional(pool)
+    .await?)
 }
 
 #[cfg(test)]

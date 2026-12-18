@@ -65,7 +65,7 @@ impl Tickets {
 }
 
 pub(super) async fn allowed(pool: &SqlitePool, channel: i32, bearer: Option<&str>) -> bool {
-    let Ok(Some(public)) = handles::moq_access(pool, channel).await else {
+    let Ok(Some(settings)) = handles::moq_playback_settings(pool, channel).await else {
         return false;
     };
     if let Some(bearer) = bearer {
@@ -81,7 +81,7 @@ pub(super) async fn allowed(pool: &SqlitePool, channel: i32, bearer: Option<&str
         return user.ensure_channel_or_admin(channel).is_ok();
     }
 
-    public
+    settings.public_moq
 }
 
 fn grant(channel: i32) -> Grant {

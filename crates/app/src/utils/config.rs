@@ -26,6 +26,7 @@ use crate::{
 pub const DUMMY_LEN: f64 = 60.0;
 pub(crate) const ENGINE_AUDIO_SAMPLE_RATE: u32 = 48_000;
 
+pub(crate) const MOQ_CANVAS_2D: &str = "moq_canvas_2d";
 const HLS_HTTP_URL: &str = "hls_http_url";
 const HLS_HTTP_AUTH: &str = "hls_http_auth";
 
@@ -1946,6 +1947,7 @@ impl Output {
         options.remove(HLS_COPY_FIXED_PROFILE);
         options.remove(HLS_COPY_AUDIO_RENDITIONS);
         options.remove("moq_own_audio");
+        options.remove(MOQ_CANVAS_2D);
         options
     }
 

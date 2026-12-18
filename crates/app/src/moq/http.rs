@@ -29,13 +29,16 @@ async fn public_bootstrap(
     State(state): State<AppState>,
     Query(query): Query<ChannelQuery>,
 ) -> Result<impl IntoResponse, ServiceError> {
-    if !super::access::allowed(&state.pool, query.channel, None).await {
-        return Err(ServiceError::NotFound(
-            "Public MoQ player is disabled for this channel".into(),
-        ));
-    }
+    let settings = handles::moq_playback_settings(&state.pool, query.channel)
+        .await
+        .ok()
+        .flatten()
+        .filter(|settings| settings.public_moq)
+        .ok_or_else(|| {
+            ServiceError::NotFound("Public MoQ player is disabled for this channel".into())
+        })?;
 
-    bootstrap(query.channel, None)
+    bootstrap(query.channel, None, settings.canvas_2d)
 }
 
 async fn private_bootstrap(
@@ -45,21 +48,16 @@ async fn private_bootstrap(
     headers: axum::http::HeaderMap,
 ) -> Result<impl IntoResponse, ServiceError> {
     user.ensure_channel_or_admin(query.channel)?;
-    if handles::moq_access(&state.pool, query.channel)
+    let settings = handles::moq_playback_settings(&state.pool, query.channel)
         .await?
-        .is_none()
-    {
-        return Err(ServiceError::NotFound(
-            "MoQ output is disabled for this channel".into(),
-        ));
-    }
+        .ok_or_else(|| ServiceError::NotFound("MoQ output is disabled for this channel".into()))?;
     let bearer = headers
         .get("authorization")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or_else(|| ServiceError::Unauthorized("Missing bearer token".into()))?;
 
-    let response = bootstrap(query.channel, Some(bearer.to_string()))?;
+    let response = bootstrap(query.channel, Some(bearer.to_string()), settings.canvas_2d)?;
     if let Some(manager) = state.controller.read().await.get(query.channel) {
         manager.moq_demand.request_start();
     }
@@ -67,7 +65,11 @@ async fn private_bootstrap(
     Ok(response)
 }
 
-fn bootstrap(channel: i32, bearer: Option<String>) -> Result<impl IntoResponse, ServiceError> {
+fn bootstrap(
+    channel: i32,
+    bearer: Option<String>,
+    canvas_2d: bool,
+) -> Result<impl IntoResponse, ServiceError> {
     let runtime = RUNTIME
         .get()
         .ok_or_else(|| ServiceError::ServiceUnavailable("MoQ relay is unavailable".into()))?;
@@ -79,7 +81,7 @@ fn bootstrap(channel: i32, bearer: Option<String>) -> Result<impl IntoResponse, 
         [("Cache-Control", "no-store")],
         Json(serde_json::json!({
             "broadcast": super::channel_broadcast(channel), "relay_url": runtime.public_url,
-            "relay_port": runtime.port, "delay_ms": 250, "ticket": ticket
+            "relay_port": runtime.port, "delay_ms": 250, "ticket": ticket, "canvas_2d": canvas_2d
         })),
     ))
 }
@@ -226,6 +228,13 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+
+        let settings = handles::moq_playback_settings(&pool, 1)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert!(!settings.canvas_2d);
         assert!(!allowed(&pool, 1, None).await);
         for uri in ["/moq/config?channel=1", "/moq/config?channel=999"] {
             let response = app
@@ -246,10 +255,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        sqlx::query("UPDATE config_output SET public_moq = 1 WHERE config_id = 1 AND active = 1")
-            .execute(&pool)
+        sqlx::query(
+            "UPDATE config_output SET public_moq = 1, muxer_options = json_object($1, '1')
+             WHERE config_id = 1 AND active = 1",
+        )
+        .bind(crate::utils::config::MOQ_CANVAS_2D)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let settings = handles::moq_playback_settings(&pool, 1)
             .await
+            .unwrap()
             .unwrap();
+
+        assert!(settings.canvas_2d);
         assert!(allowed(&pool, 1, None).await);
         assert!(!allowed(&pool, 999, None).await);
         let response = app

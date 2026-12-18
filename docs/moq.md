@@ -148,10 +148,10 @@ isolation is unavailable.
 
 ## Timing and status
 
-Browser status and playback diagnostics are disabled by default. In Vite development
-mode, open `/player?channel=ID&diagnostics=1` to opt in, then reload the page.
-Production builds and the public player never run these measurements. Private
-connection-ticket renewal remains active independently of diagnostics.
+The MoQ player selects its renderer automatically by default. In the MoQ
+output settings, enable **Use Canvas2D for the preview** if the image flickers
+or briefly goes black. The saved setting applies to private and public
+previews the next time the player loads.
 
 The Outputs page refreshes runtime status every five seconds. MoQ publisher state
 reflects received media; missing status information is shown as unknown.

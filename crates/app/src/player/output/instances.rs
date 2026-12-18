@@ -2,7 +2,7 @@
 use ff_engine::{AsyncPlayout, OutputConfig};
 
 use crate::utils::{
-    config::{EncodingSource, OutputMode, PlayoutConfig},
+    config::{EncodingSource, MOQ_CANVAS_2D, OutputMode, PlayoutConfig},
     errors::ServiceError,
 };
 
@@ -238,6 +238,13 @@ fn destination_revision(output: &crate::utils::config::Output) -> Result<String,
         }
     }
 
+    if let Some(options) = value
+        .get_mut("muxer_options")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        options.remove(MOQ_CANVAS_2D);
+    }
+
     Ok(value.to_string())
 }
 
@@ -281,6 +288,22 @@ fn encoding_revision(
 mod tests {
     use super::*;
     use crate::utils::config::Output;
+
+    #[test]
+    fn moq_canvas_setting_keeps_the_delivery_revision() {
+        let mut output = Output {
+            mode: OutputMode::Moq,
+            ..Default::default()
+        };
+        let revision = destination_revision(&output).unwrap();
+
+        output
+            .muxer_options
+            .insert(MOQ_CANVAS_2D.into(), "1".into());
+
+        assert_eq!(destination_revision(&output).unwrap(), revision);
+        assert!(!output.engine_muxer_options().contains_key(MOQ_CANVAS_2D));
+    }
 
     #[test]
     fn shared_hls_audio_rebuilds_encoders_when_variant_bitrates_change() {

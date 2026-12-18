@@ -395,7 +395,7 @@ The UUID expires after 30 minutes and is bound to the request IP address.
 | `GET` | `/moq/config?channel={id}` | Public, when enabled for the channel | Obtain public playback configuration. Returns HTTP 404 when public access is disabled. |
 | `GET` | `/moq/relay?channel={id}&ticket=<TICKET>` | Playback ticket, or enabled public access | WebSocket upgrade to the MoQ relay. Public playback can omit `ticket`. |
 
-Bootstrap responses contain `broadcast`, `relay_url`, `relay_port`, `delay_ms`
+Bootstrap responses contain `broadcast`, `relay_url`, `relay_port`, `delay_ms`, `canvas_2d`
 and `ticket` (`null` for public playback). An unavailable relay returns HTTP
 503. Private bootstrap responses must not be cached; obtain a fresh ticket
 when reconnecting. See [MoQ program preview](moq.md) for output

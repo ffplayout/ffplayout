@@ -3,6 +3,7 @@ export interface MoqBootstrap {
     relay_url: string | null
     relay_port: number
     delay_ms: number
+    canvas_2d?: boolean
     ticket: string | null
 }
 

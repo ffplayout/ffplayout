@@ -25,7 +25,7 @@ use crate::{
     },
     file::norm_abs_path,
     utils::{
-        config::{Audio, OutputMode, PlayoutConfig, get_config},
+        config::{Audio, MOQ_CANVAS_2D, OutputMode, PlayoutConfig, get_config},
         errors::ServiceError,
         paths::prepare_writable_directories,
     },
@@ -237,6 +237,34 @@ fn recording_encoder_key(config: &PlayoutConfig, id: Option<i32>) -> Option<Stri
         })
         .to_string(),
     )
+}
+
+fn changes_only_moq_canvas(current: &PlayoutConfig, updated: &PlayoutConfig) -> bool {
+    let (Ok(mut current), Ok(mut updated)) =
+        (serde_json::to_value(current), serde_json::to_value(updated))
+    else {
+        return false;
+    };
+
+    if current == updated {
+        return false;
+    }
+
+    for config in [&mut current, &mut updated] {
+        if let Some(options) = config["output"]["muxer_options"].as_object_mut() {
+            options.remove(MOQ_CANVAS_2D);
+        }
+
+        if let Some(outputs) = config["outputs"].as_array_mut() {
+            for output in outputs {
+                if let Some(options) = output["muxer_options"].as_object_mut() {
+                    options.remove(MOQ_CANVAS_2D);
+                }
+            }
+        }
+    }
+
+    current == updated
 }
 
 /// Outputs use independent live workers. Program format, desktop and recording
@@ -907,6 +935,7 @@ pub async fn update_playout_config(
             Some(ConfigUpdateScope::Logo | ConfigUpdateScope::GraphicsCache)
         )
         && running_config.is_some()
+        && !changes_only_moq_canvas(&config, &new_config)
     {
         if !requires_restart && manager.output_status.supports_live_updates() {
             crate::player::output::update_outputs(&manager, &new_config)?;
@@ -1429,6 +1458,47 @@ mod tests {
         assert!(!requires_playout_restart(&current, &updated));
         updated.output.width += 2;
         assert!(requires_playout_restart(&current, &updated));
+    }
+
+    #[test]
+    fn only_a_canvas_change_skips_output_reconciliation() {
+        use super::{MOQ_CANVAS_2D, changes_only_moq_canvas};
+
+        let mut current = PlayoutConfig::default();
+
+        current.output.mode = OutputMode::Moq;
+
+        let mut updated = current.clone();
+
+        assert!(!changes_only_moq_canvas(&current, &updated));
+
+        updated
+            .output
+            .muxer_options
+            .insert(MOQ_CANVAS_2D.into(), "1".into());
+
+        assert!(changes_only_moq_canvas(&current, &updated));
+        assert!(changes_only_moq_canvas(&updated, &current));
+
+        updated.output.audio_bitrate += 16;
+
+        assert!(!changes_only_moq_canvas(&current, &updated));
+
+        let mut moq = current.output.clone();
+
+        moq.id = 2;
+        current.output.mode = OutputMode::HLS;
+        current.outputs.push(moq);
+        updated = current.clone();
+        updated.outputs[0]
+            .muxer_options
+            .insert(MOQ_CANVAS_2D.into(), "1".into());
+
+        assert!(changes_only_moq_canvas(&current, &updated));
+
+        updated.outputs[0].enabled = !current.outputs[0].enabled;
+
+        assert!(!changes_only_moq_canvas(&current, &updated));
     }
 
     #[test]
