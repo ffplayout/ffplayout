@@ -166,7 +166,9 @@ impl AudioOutputStream {
     ) -> Result<()> {
         let mut packet = Packet::empty();
 
-        while self.encoder.receive_packet(&mut packet).is_ok() {
+        while super::packet_received(self.encoder.receive_packet(&mut packet))
+            .context("receiving encoded audio packet")?
+        {
             if let Some((&last, others)) = self.stream_indices.split_last() {
                 for &stream in others {
                     emit(reference_packet(&packet)?, stream, self.encoder.time_base())?;

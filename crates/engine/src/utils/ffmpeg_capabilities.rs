@@ -5,7 +5,9 @@ use std::{
     sync::OnceLock,
 };
 
-use ffmpeg_next::{codec, ffi, format::Pixel, media};
+use ffmpeg_next::{codec, ffi, media};
+
+use crate::output::video_encoder_supports_input_format;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FfmpegCapabilities {
@@ -198,7 +200,7 @@ fn detect_encoders() -> Vec<FfmpegCodec> {
                 .contains(codec::capabilities::Capabilities::EXPERIMENTAL),
             wrapper: codec_wrapper_name(codec),
             engine_video_format: media_type != FfmpegMediaType::Video
-                || video_encoder_supports_engine_format(codec, &name),
+                || video_encoder_supports_input_format(codec),
             codec_id_raw,
             name,
         });
@@ -487,34 +489,6 @@ fn is_hardware_encoder(codec: codec::codec::Codec, name: &str) -> bool {
     )
 }
 
-fn video_encoder_supports_engine_format(codec: codec::codec::Codec, name: &str) -> bool {
-    let Ok(video) = codec.video() else {
-        return false;
-    };
-    let Some(formats) = video.formats() else {
-        return true;
-    };
-
-    for pixel in formats {
-        if pixel == Pixel::YUV420P
-            || (is_qsv_encoder(name) && pixel == Pixel::NV12)
-            || (is_vaapi_encoder(name) && pixel == Pixel::VAAPI)
-        {
-            return true;
-        }
-    }
-
-    false
-}
-
-fn is_qsv_encoder(name: &str) -> bool {
-    name.ends_with("_qsv")
-}
-
-fn is_vaapi_encoder(name: &str) -> bool {
-    name.ends_with("_vaapi")
-}
-
 fn codec_wrapper_name(codec: codec::codec::Codec) -> Option<String> {
     let wrapper_name = unsafe { (*codec.as_ptr()).wrapper_name };
     non_empty_c_string(wrapper_name)
@@ -629,6 +603,14 @@ mod tests {
         {
             assert!(super::muxer_supports_codec("matroska", codec.codec_id_raw));
         }
+    }
+
+    #[test]
+    fn excludes_vp9_vaapi_without_a_matching_engine_format() {
+        let capabilities = ffmpeg_capabilities();
+        let encoders = capabilities.video_codecs_for(FfmpegOutputTarget::Matroska);
+
+        assert!(!encoders.iter().any(|codec| codec.name == "vp9_vaapi"));
     }
 
     #[test]

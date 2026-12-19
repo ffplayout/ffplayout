@@ -160,7 +160,9 @@ impl VideoOutputStream {
     ) -> Result<()> {
         let mut packet = Packet::empty();
 
-        while self.encoder.receive_packet(&mut packet).is_ok() {
+        while super::packet_received(self.encoder.receive_packet(&mut packet))
+            .context("receiving encoded video packet")?
+        {
             if packet.duration() == 0 {
                 packet.set_duration(1);
             }
@@ -311,6 +313,14 @@ pub(in crate::output) fn open_video_encoder(
         .video()?;
     let encoder_backend = VideoEncoderBackend::from_name(video_codec.name());
     let encoder_format = encoder_backend.encoder_format();
+
+    ensure!(
+        encoder_backend.supports_encoder_format(video_codec),
+        "video encoder {} does not support the engine's {:?} input format",
+        video_codec.name(),
+        encoder_format,
+    );
+
     let cpu_input_format = encoder_backend.cpu_input_format();
     let width = variant.map_or(cfg.width, |variant| variant.width);
     let height = variant.map_or(cfg.height, |variant| variant.height);
@@ -419,6 +429,11 @@ pub(in crate::output) fn open_video_encoder(
         last_copy_pts: None,
     })
 }
+
+pub(crate) fn video_encoder_supports_input_format(codec: codec::codec::Codec) -> bool {
+    VideoEncoderBackend::from_name(codec.name()).supports_encoder_format(codec)
+}
+
 /// Encoders in this pipeline receive CPU-backed frames. QSV accepts NV12 and
 /// uploads it internally; VAAPI receives an NV12 frame uploaded to a VAAPI
 /// frame pool immediately before encoding.
@@ -460,6 +475,18 @@ impl VideoEncoderBackend {
             Self::Vaapi => Pixel::VAAPI,
             _ => self.cpu_input_format(),
         }
+    }
+
+    fn supports_encoder_format(self, codec: codec::codec::Codec) -> bool {
+        let Ok(video) = codec.video() else {
+            return false;
+        };
+
+        self.supports_formats(video.formats())
+    }
+
+    fn supports_formats(self, formats: Option<impl Iterator<Item = Pixel>>) -> bool {
+        formats.is_none_or(|mut formats| formats.any(|format| format == self.encoder_format()))
     }
 
     pub(in crate::output) const fn cpu_input_format(self) -> Pixel {
@@ -913,6 +940,22 @@ mod tests {
 
         let cfg = OutputConfig::new(320, 240, 25, 44_100);
         assert!(!VideoEncoderBackend::X264.uses_target_bitrate(&cfg, codec));
+    }
+
+    #[test]
+    fn encoder_formats_follow_the_backend_without_requiring_hardware() {
+        let supports = |name, formats: &[Pixel]| {
+            VideoEncoderBackend::from_name(name).supports_formats(Some(formats.iter().copied()))
+        };
+
+        assert!(!supports("vp9_vaapi", &[Pixel::VAAPI]));
+        assert!(supports("h264_vaapi", &[Pixel::VAAPI]));
+        assert!(!supports("h264_vaapi", &[Pixel::NV12, Pixel::YUV420P]));
+        assert!(supports("hevc_qsv", &[Pixel::YUV420P, Pixel::NV12]));
+        assert!(!supports("hevc_qsv", &[Pixel::YUV420P]));
+        assert!(supports("libx264", &[Pixel::YUV420P]));
+        assert!(!supports("libx264", &[Pixel::NV12]));
+        assert!(VideoEncoderBackend::Software.supports_formats(None::<std::iter::Empty<Pixel>>));
     }
 
     #[test]

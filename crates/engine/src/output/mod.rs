@@ -36,6 +36,7 @@ use crate::{
 #[cfg(feature = "desktop-base")]
 use desktop::{DesktopFrameSender, DesktopOutput};
 use encoded::{EncodedFormat, EncodedOutput};
+pub(crate) use encoding::video::video_encoder_supports_input_format;
 pub use hls::resolved_variant_playlist_path;
 
 #[derive(Debug)]
