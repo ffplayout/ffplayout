@@ -96,6 +96,12 @@
     --shadow-glow: 0 0 10px rgba(0, 0, 0, 0.3);
 }
 
+/* daisyUI paints the current menu item with the dark neutral color, unreadable under dark text. */
+[data-theme='ffp-light'] .navbar .menu {
+    --menu-active-bg: var(--color-base-300);
+    --menu-active-fg: var(--color-base-content);
+}
+
 .dp__input,
 .file-input,
 .input,
