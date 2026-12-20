@@ -320,6 +320,7 @@ export default {
         generateDone: 'Playlist generated.',
         dateYesterday: 'Current time is before the playlist start time!',
         splitVideo: 'Split Video',
+        invalidClipRange: 'The out point must be later than the in point.',
         invalidSplitPoints: 'Cut points must be in ascending order between In and Out.',
         trimPreview: 'Trim preview',
         loadTrimPreview: 'Load preview',

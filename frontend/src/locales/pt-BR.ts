@@ -322,6 +322,7 @@ export default {
         generateDone: 'Playlist gerada.',
         dateYesterday: 'A hora atual é anterior à hora de início da lista de reprodução!',
         splitVideo: 'Dividir vídeo',
+        invalidClipRange: 'O ponto de saída deve ser posterior ao ponto de entrada.',
         invalidSplitPoints: 'Os pontos de corte devem estar em ordem crescente entre o início e o fim.',
         trimPreview: 'Prévia do corte',
         loadTrimPreview: 'Carregar prévia',

@@ -315,6 +315,7 @@ export default {
         generateDone: '节目单已生成。',
         dateYesterday: '当前时间早于节目单开始时间！',
         splitVideo: '拆分视频',
+        invalidClipRange: '出点必须晚于入点。',
         invalidSplitPoints: '切分点必须在入点与出点之间，并按时间顺序排列。',
         trimPreview: '剪辑预览',
         loadTrimPreview: '加载预览',

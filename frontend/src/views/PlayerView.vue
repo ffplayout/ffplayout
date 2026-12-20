@@ -407,6 +407,11 @@ function editPlaylistItem(i: number) {
 
 function loopClips() {
     if (!playlistStore.canEdit) return
+    // A clip without positive length never fills the day, the loop below would not end.
+    if (playlistStore.playlist.some((item) => !(item.out > item.in))) {
+        indexStore.msgAlert('error', t('player.invalidClipRange'), 4)
+        return
+    }
     const tempList = []
     let length = 0
 

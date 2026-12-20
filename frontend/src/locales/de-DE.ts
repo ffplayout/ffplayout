@@ -322,6 +322,7 @@ export default {
         generateDone: 'Wiedergabeliste erstellt.',
         dateYesterday: 'Aktuelle Uhrzeit liegt vor der Playlist-Startzeit!',
         splitVideo: 'Video aufteilen',
+        invalidClipRange: 'Der Out-Punkt muss nach dem In-Punkt liegen.',
         invalidSplitPoints: 'Schnittpunkte müssen zwischen In und Out liegen und aufsteigend angeordnet sein.',
         trimPreview: 'Schnittvorschau',
         loadTrimPreview: 'Vorschau laden',
