@@ -101,13 +101,13 @@ function dragFiles(name: string, event: DragEvent) {
                                 @click="mediaStore.getTree(crumb.path)"
                             >
                                 <i class="bi-folder-fill me-1" />
-                                <span class="text-xs font-bold text-base-content/60 leading-tight">
+                                <span class="text-xs font-bold text-base-content/70 leading-tight">
                                     {{ crumb.text }}
                                 </span>
                             </button>
                             <div v-else class="flex items-center">
                                 <i class="bi-folder-fill me-1" />
-                                <span class="text-xs font-bold text-base-content/60">{{ crumb.text }}</span>
+                                <span class="text-xs font-bold text-base-content/70">{{ crumb.text }}</span>
                             </div>
                         </li>
                     </ul>

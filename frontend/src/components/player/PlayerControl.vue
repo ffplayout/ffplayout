@@ -747,7 +747,7 @@ function runControl(button: PlayerControlButton) {
                                         v-else
                                         type="button"
                                         class="btn btn-xs h-auto min-h-7 py-1"
-                                        :class="input.status?.selected ? 'btn-success text-black' : 'btn-outline'"
+                                        :class="input.status?.selected ? 'btn-success' : 'btn-outline'"
                                         :disabled="
                                             !controlsUnlocked ||
                                             !playlistStore.playoutIsRunning ||

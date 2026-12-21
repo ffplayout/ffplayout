@@ -110,6 +110,10 @@
     --menu-active-fg: var(--color-base-content);
 }
 
+[data-theme='ffp-light'] .text-warning {
+    color: #8a4400;
+}
+
 .dp__input,
 .file-input,
 .input,
