@@ -51,6 +51,7 @@ import { stringFormatter, playlistOperations } from '@/composables/helper'
 import { createFilePreviewUrl, storagePreviewPath } from '@/composables/fileAccess'
 import { broadcastPosition } from '@/composables/livePlaylistSchedule'
 import { hasPlaylistGraphics } from '@/composables/playlistGraphics'
+import { maxRepeatedPlaylistEntries, repeatedPlaylistSize } from '@/composables/playlistRepeat'
 import { useAuth } from '@/stores/auth'
 import { useIndex } from '@/stores/index'
 import { useConfig } from '@/stores/config'
@@ -407,26 +408,23 @@ function editPlaylistItem(i: number) {
 
 function loopClips() {
     if (!playlistStore.canEdit) return
-    // A clip without positive length never fills the day, the loop below would not end.
-    if (playlistStore.playlist.some((item) => !(item.out > item.in))) {
+    const clips = playlistStore.playlist
+    const count = repeatedPlaylistSize(clips, configStore.playlistLength)
+    if (count === 'invalid-clip') {
         indexStore.msgAlert('error', t('player.invalidClipRange'), 4)
         return
     }
-    const tempList = []
-    let length = 0
-
-    while (length < configStore.playlistLength && playlistStore.playlist.length > 0) {
-        for (const item of playlistStore.playlist) {
-            if (length < configStore.playlistLength) {
-                item.uid = genUID()
-                tempList.push(cloneDeep(item))
-                length += item.out - item.in
-            } else {
-                break
-            }
-        }
+    if (count === 'limit') {
+        indexStore.msgAlert('error', t('player.repeatPlaylistLimit', { max: maxRepeatedPlaylistEntries }), 4)
+        return
     }
+    if (!count) return
 
+    const tempList = Array.from({ length: count }, (_, index) => {
+        const clip = cloneDeep(clips[index % clips.length]!)
+        clip.uid = genUID()
+        return clip
+    })
     playlistStore.playlist = processPlaylist(listDate.value, tempList, false)
 }
 

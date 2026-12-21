@@ -323,6 +323,7 @@ export default {
         dateYesterday: 'A hora atual é anterior à hora de início da lista de reprodução!',
         splitVideo: 'Dividir vídeo',
         invalidClipRange: 'O ponto de saída deve ser posterior ao ponto de entrada.',
+        repeatPlaylistLimit: 'Repetir esta lista de reprodução criaria mais de {max} itens.',
         invalidSplitPoints: 'Os pontos de corte devem estar em ordem crescente entre o início e o fim.',
         trimPreview: 'Prévia do corte',
         loadTrimPreview: 'Carregar prévia',

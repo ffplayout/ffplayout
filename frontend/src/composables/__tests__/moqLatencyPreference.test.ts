@@ -41,7 +41,7 @@ test('remembers fixed and automatic latency across player instances', async (t) 
 
     first.delay = Duration.secs(2)
     await Promise.resolve()
-    assert.deepEqual([...storage.values.values()], ['2000'])
+    assert.equal(storage.localStorage.getItem('moq_delay'), '2000')
 
     const second = player(t)
     rememberMoqLatency(second, 250, storage)
@@ -49,7 +49,7 @@ test('remembers fixed and automatic latency across player instances', async (t) 
 
     second.delay = 'auto'
     await Promise.resolve()
-    assert.deepEqual([...storage.values.values()], ['auto'])
+    assert.equal(storage.localStorage.getItem('moq_delay'), 'auto')
 
     const third = player(t)
     rememberMoqLatency(third, 250, storage)
@@ -59,10 +59,10 @@ test('remembers fixed and automatic latency across player instances', async (t) 
 test('falls back to the server delay for an invalid stored value', (t) => {
     const preview = player(t)
     const storage = browser()
-    storage.localStorage.setItem('ffplayout_moq_delay', '-2000')
+    storage.localStorage.setItem('moq_delay', '-2000')
 
     rememberMoqLatency(preview, 250, storage)
 
     assert.equal(Duration.is(preview.delay) && preview.delay.asMillis(), 250)
-    assert.deepEqual([...storage.values.values()], ['-2000'])
+    assert.equal(storage.localStorage.getItem('moq_delay'), '-2000')
 })

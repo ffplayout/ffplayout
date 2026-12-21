@@ -316,6 +316,7 @@ export default {
         dateYesterday: '当前时间早于节目单开始时间！',
         splitVideo: '拆分视频',
         invalidClipRange: '出点必须晚于入点。',
+        repeatPlaylistLimit: '重复此节目单将生成超过 {max} 个条目。',
         invalidSplitPoints: '切分点必须在入点与出点之间，并按时间顺序排列。',
         trimPreview: '剪辑预览',
         loadTrimPreview: '加载预览',

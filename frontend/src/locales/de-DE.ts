@@ -323,6 +323,7 @@ export default {
         dateYesterday: 'Aktuelle Uhrzeit liegt vor der Playlist-Startzeit!',
         splitVideo: 'Video aufteilen',
         invalidClipRange: 'Der Out-Punkt muss nach dem In-Punkt liegen.',
+        repeatPlaylistLimit: 'Beim Wiederholen würden mehr als {max} Einträge entstehen.',
         invalidSplitPoints: 'Schnittpunkte müssen zwischen In und Out liegen und aufsteigend angeordnet sein.',
         trimPreview: 'Schnittvorschau',
         loadTrimPreview: 'Vorschau laden',
