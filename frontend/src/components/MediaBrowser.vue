@@ -92,7 +92,7 @@ function dragFiles(name: string, event: DragEvent) {
         </div>
         <div class="shrink-0 bg-base-100 border-b border-base-content/30">
             <div v-if="mediaStore.folderTree.parent && mediaStore.crumbs">
-                <nav class="breadcrumbs px-2 py-1.5">
+                <nav class="breadcrumbs px-2 py-1.5 text-sm">
                     <ul>
                         <li v-for="(crumb, index) in mediaStore.crumbs" :key="index">
                             <button
@@ -100,13 +100,12 @@ function dragFiles(name: string, event: DragEvent) {
                                 class="flex items-center"
                                 @click="mediaStore.getTree(crumb.path)"
                             >
-                                <i class="bi-folder-fill me-1" />
+                                <i class="bi-folder-fill" />
                                 <span class="text-xs font-bold text-base-content/70 leading-tight">
                                     {{ crumb.text }}
                                 </span>
                             </button>
                             <div v-else class="flex items-center">
-                                <i class="bi-folder-fill me-1" />
                                 <span class="text-xs font-bold text-base-content/70">{{ crumb.text }}</span>
                             </div>
                         </li>

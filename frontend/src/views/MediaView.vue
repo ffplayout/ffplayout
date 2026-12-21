@@ -387,7 +387,7 @@ async function uploadFiles(upl: boolean) {
 <template>
     <div>
         <div class="flex h-[calc(100vh-140px)] flex-col px-2">
-            <nav class="text-sm breadcrumbs shrink-0 px-3">
+            <nav class="text-sm breadcrumbs shrink-0 px-2">
                 <ul @dragover.prevent>
                     <li
                         v-for="(crumb, index) in mediaStore.crumbs"
@@ -400,10 +400,10 @@ async function uploadFiles(upl: boolean) {
                             v-if="mediaStore.crumbs.length > 1 && mediaStore.crumbs.length - 1 > index"
                             @click="mediaStore.getTree(crumb.path)"
                         >
-                            <i class="bi-folder-fill me-1" />
+                            <i class="bi-folder-fill" />
                             {{ crumb.text }}
                         </button>
-                        <span v-else><i class="bi-folder-fill me-1" /> {{ crumb.text }}</span>
+                        <span v-else>{{ crumb.text }}</span>
                     </li>
                 </ul>
             </nav>
@@ -477,7 +477,7 @@ async function uploadFiles(upl: boolean) {
                                     <tr
                                         v-for="folder in mediaStore.folderTree.folders"
                                         :key="folder.uid"
-                                        class="grid grid-cols-[auto_64px] border-b border-base-content/20"
+                                        class="grid grid-cols-[minmax(0,1fr)_72px] border-b border-base-content/20"
                                         @drop="handleDrop($event, folder, false)"
                                         @dragover="handleDragOver"
                                         @dragleave="handleDragLeave"
@@ -495,9 +495,10 @@ async function uploadFiles(upl: boolean) {
                                                 {{ folder.name }}
                                             </a>
                                         </td>
-                                        <td class="ps-2 pe-3.5 py-1.5 flex justify-end gap-2">
+                                        <td class="flex justify-end px-2 py-1.5">
                                             <button
-                                                class="opacity-30 w-7 hover:opacity-100 cursor-pointer"
+                                                class="w-6 shrink-0 opacity-30 hover:opacity-100 cursor-pointer"
+                                                :title="t('media.rename')"
                                                 :disabled="!configStore.permissions?.media.move"
                                                 @click="
                                                     setRenameValues(
@@ -512,7 +513,8 @@ async function uploadFiles(upl: boolean) {
                                                 <i class="bi-pencil-square" />
                                             </button>
                                             <button
-                                                class="opacity-30 hover:opacity-100 cursor-pointer"
+                                                class="w-6 shrink-0 opacity-30 hover:opacity-100 cursor-pointer"
+                                                :title="t('media.delete')"
                                                 :disabled="!configStore.permissions?.media.delete"
                                                 @click="
                                                     ;((showDeleteModal = true),
@@ -550,22 +552,24 @@ async function uploadFiles(upl: boolean) {
                                             {{ element.name }}
                                         </td>
                                         <td class="px-2 py-1.5 flex">
-                                            <div class="inline-block w-20.5">{{ toMin(element.duration) }}</div>
+                                            <div class="min-w-0 flex-1 truncate">{{ toMin(element.duration) }}</div>
 
                                             <MediaInfoButton
-                                                class="w-7 shrink-0"
+                                                class="w-6 shrink-0"
                                                 :source="[mediaStore.folderTree.source, element.name].filter(Boolean).join('/').replace(/^\/+/, '')"
                                             />
 
                                             <button
-                                                class="w-7 cursor-pointer"
+                                                class="w-6 shrink-0 cursor-pointer"
+                                                :title="t('media.preview')"
                                                 @click=";((showPreviewModal = true), setPreviewData(element.name))"
                                             >
-                                                <i class="bi-play-fill" />
+                                                <i class="bi-play-fill inline-block translate-x-0.5" />
                                             </button>
 
                                             <button
-                                                class="w-7 cursor-pointer"
+                                                class="w-6 shrink-0 cursor-pointer"
+                                                :title="t('media.rename')"
                                                 :disabled="!configStore.permissions?.media.move"
                                                 @click="
                                                     setRenameValues(
@@ -581,7 +585,8 @@ async function uploadFiles(upl: boolean) {
                                             </button>
 
                                             <button
-                                                class="w-7 opacity-30 hover:opacity-100 cursor-pointer"
+                                                class="w-6 shrink-0 opacity-30 hover:opacity-100 cursor-pointer"
+                                                :title="t('media.delete')"
                                                 :disabled="!configStore.permissions?.media.delete"
                                                 @click="
                                                     ;((showDeleteModal = true),
