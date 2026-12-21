@@ -386,8 +386,8 @@ async function uploadFiles(upl: boolean) {
 </script>
 <template>
     <div>
-        <div class="h-[calc(100vh-140px)] px-2">
-            <nav class="text-sm breadcrumbs px-3">
+        <div class="flex h-[calc(100vh-140px)] flex-col px-2">
+            <nav class="text-sm breadcrumbs shrink-0 px-3">
                 <ul @dragover.prevent>
                     <li
                         v-for="(crumb, index) in mediaStore.crumbs"
@@ -408,7 +408,7 @@ async function uploadFiles(upl: boolean) {
                 </ul>
             </nav>
 
-            <div class="relative h-[calc(100%-34px)] min-h-75 bg-base-100">
+            <div class="relative min-h-0 flex-1 bg-base-100">
                 <div v-if="mediaStore.isLoading" class="w-full h-full absolute z-10 flex justify-center bg-base-100/70">
                     <span class="loading loading-spinner loading-lg" />
                 </div>

@@ -7,6 +7,7 @@ import { refreshMoqTicketOnDisconnect } from '@/composables/moqTicketRefresh'
 import { resumeMoqAudio } from '@/composables/moqAudioResume'
 import { synchronizeMoqAudioLevel } from '@/composables/moqAudioLevelSync'
 import { moqRelayUrl, type MoqBootstrap } from '@/composables/moqConnection'
+import { rememberMoqLatency } from '@/composables/moqLatencyPreference'
 
 const props = withDefaults(defineProps<{ channel: number; publicAccess?: boolean; audioMeter?: boolean }>(), {
     publicAccess: false,
@@ -42,7 +43,6 @@ async function connect(prefetched?: MoqBootstrap, signal?: AbortSignal) {
         const config = prefetched ?? (await loadConfig(signal))
         if (disposed || signal?.aborted || !player) return
         const relay = moqRelayUrl(config, props.channel)
-        player.setAttribute('delay', `${config.delay_ms}ms`)
         player.name = config.broadcast
         player.url = relay
     } catch (reason) {
@@ -78,6 +78,7 @@ onMounted(async () => {
         ui.shadowRoot?.append(buttonStyle)
         player = document.createElement('moq-watch')
         player.backend = config.canvas_2d ? '2d' : 'auto'
+        rememberMoqLatency(player, config.delay_ms)
 
         const canvas = document.createElement('canvas')
         canvas.addEventListener('click', () => {

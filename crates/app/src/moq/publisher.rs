@@ -1273,6 +1273,162 @@ mod tests {
         driver.abort();
         std::fs::remove_dir_all(directory).unwrap();
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "real-time MoQ playback with 16 rapid playlist skips"]
+    async fn moq_opus_and_shared_video_keep_their_program_clock_after_navigation() {
+        use ff_engine::{
+            AsyncPlayout, ClipPlaybackOptions, ClipResult, OutputConfig, OutputDestination,
+            OutputTarget,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let media = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests_assets/storage/media_mix/av_sync.mp4")
+            .to_string_lossy()
+            .into_owned();
+        let channel = -98776;
+        let (origin, driver) = moq_net::origin::Producer::new(Default::default());
+        let observer = origin.consume();
+        let driver = tokio::spawn(moq_net::clock::run(driver));
+        let endpoint = Arc::new(LocalEndpoint {
+            endpoint: Endpoint {
+                channel,
+                audio_level: Default::default(),
+                runtime: tokio::runtime::Handle::current(),
+                attached: Mutex::new(None),
+            },
+            origin,
+            connections: AtomicUsize::new(0),
+            disconnects: AtomicUsize::new(0),
+        });
+        let mut config = OutputConfig::new(160, 90, 25, 48_000);
+        config
+            .video_options
+            .insert("preset".into(), "veryfast".into());
+        config.video_options.insert("tune".into(), "none".into());
+        config
+            .muxer_options
+            .insert("ffplayout_packager".into(), "native".into());
+        let mut moq = config.clone();
+        moq.encoding_source = Some((1, 0));
+        moq.stream_endpoint = Some(endpoint.clone());
+        moq.encode_destination_audio = true;
+        moq.audio_codec = "libopus".into();
+        config.destinations = vec![
+            OutputDestination {
+                id: 1,
+                config: config.clone(),
+                target: OutputTarget::Hls {
+                    playlist: directory
+                        .path()
+                        .join("index.m3u8")
+                        .to_string_lossy()
+                        .into_owned(),
+                    variants: vec![],
+                    subtitle: None,
+                    segment_seconds: 2,
+                    list_size: 16,
+                },
+            },
+            OutputDestination {
+                id: 5,
+                config: moq,
+                target: OutputTarget::Stream { url: String::new() },
+            },
+        ];
+        let playout = AsyncPlayout::open_parallel(config, 1.0).await.unwrap();
+        let control = playout.playback_control();
+
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let read = async {
+                let broadcast = loop {
+                    if let Ok(broadcast) = observer.request(format!("channels/channel-{channel}.hang"), None).await {
+                        break broadcast;
+                    }
+
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                };
+                let mut readers = tokio::task::JoinSet::new();
+
+                for (name, kind) in [("0.video", moq_mux::container::Kind::Video), ("1.audio", moq_mux::container::Kind::Audio)] {
+                    let mut track = broadcast.track(name).unwrap().subscribe(None).await.unwrap();
+
+                    readers.spawn(async move {
+                        let mut frames = Vec::new();
+
+                        while let Some(group) = track.recv_group().await.unwrap() {
+                            let wire = moq_mux::catalog::hang::Wire::legacy(kind);
+                            let mut group = moq_mux::container::GroupConsumer::new(group, wire);
+
+                            while let Some(frame) = group.read().await.unwrap() {
+                                frames.push((frame.timestamp.as_micros().unwrap(), std::time::Instant::now()));
+                            }
+                        }
+
+                        (name, frames)
+                    });
+                }
+
+                let mut ranges = Vec::new();
+
+                while let Some(result) = readers.join_next().await {
+                    let (name, frames) = result.unwrap();
+                    assert!(frames.len() > 100, "{name}: {} packets", frames.len());
+                    let arrival_gap = frames.windows(2).map(|p| p[1].1.duration_since(p[0].1)).max().unwrap();
+                    let mut pts: Vec<_> = frames.into_iter().map(|(pts, _)| pts).collect();
+                    // Video arrives in decode order when the encoder uses B-frames.
+                    pts.sort_unstable();
+                    let pts_gap = pts.windows(2).map(|p| p[1] - p[0]).max().unwrap();
+                    eprintln!("{name}: {} packets, maximum PTS gap {pts_gap} us, maximum arrival gap {arrival_gap:?}", pts.len());
+                    assert!(pts_gap <= 100_000, "{name} PTS gap {pts_gap} us");
+                    ranges.push((pts[0], *pts.last().unwrap()));
+                }
+
+                assert_eq!(ranges.len(), 2);
+                let start_delta = ranges[0].0.abs_diff(ranges[1].0);
+                let end_delta = ranges[0].1.abs_diff(ranges[1].1);
+                eprintln!("A/V PTS start delta {start_delta} us, end delta {end_delta} us");
+                assert!(start_delta <= 100_000 && end_delta <= 100_000, "{ranges:?}");
+            };
+            let play = async {
+                const SKIPS: usize = 16;
+                let mut next_skip = tokio::time::Instant::now() + Duration::from_secs(4);
+
+                for round in 0..=SKIPS {
+                    let seek = if round % 2 == 0 { 0.0 } else { 4.0 + round as f64 };
+
+                    let clip = playout.play_clip(&media, ClipPlaybackOptions {
+                        seek_seconds: Some(seek),
+                        duration_seconds: Some(if round == SKIPS { 5.0 } else { 6.0 }),
+                        ..Default::default()
+                    });
+
+                    if round == SKIPS {
+                        assert_eq!(clip.await.unwrap(), ClipResult::Played);
+                    } else {
+                        let (result, ()) = tokio::join!(clip, async {
+                            tokio::time::sleep_until(next_skip).await;
+                            control.begin_navigation().unwrap().commit();
+                            next_skip += Duration::from_millis(500);
+                        });
+                        assert_eq!(result.unwrap(), ClipResult::Skipped, "round {round}");
+                    }
+                }
+
+                playout.finish().await.unwrap();
+            };
+
+            tokio::join!(play, read);
+        })
+        .await
+        .expect("navigation and MoQ playback timed out");
+
+        assert_eq!(endpoint.connections.load(Ordering::SeqCst), 1);
+        assert_eq!(endpoint.disconnects.load(Ordering::SeqCst), 1);
+        driver.abort();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shared_hls_and_moq_preserve_timing_through_repeated_subtitle_transitions() {
         use ff_engine::{

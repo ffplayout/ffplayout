@@ -86,11 +86,11 @@ function dragFiles(name: string, event: DragEvent) {
 }
 </script>
 <template>
-    <div class="h-full min-h-0" @click="clearSelectionOnBackground">
+    <div class="flex h-full min-h-0 flex-col" @click="clearSelectionOnBackground">
         <div v-if="mediaStore.isLoading" class="h-full w-full absolute z-10 flex justify-center bg-base-100/70">
             <span class="loading loading-spinner loading-lg" />
         </div>
-        <div class="bg-base-100 border-b border-base-content/30">
+        <div class="shrink-0 bg-base-100 border-b border-base-content/30">
             <div v-if="mediaStore.folderTree.parent && mediaStore.crumbs">
                 <nav class="breadcrumbs px-2 py-1.5">
                     <ul>
@@ -115,7 +115,7 @@ function dragFiles(name: string, event: DragEvent) {
             </div>
         </div>
 
-        <div class="w-full h-[calc(100%-40px)]">
+        <div class="w-full min-h-0 flex-1">
             <VirtualList
                 v-if="mediaStore.folderTree.files.length > 0 || mediaStore.folderTree.folders.length > 0"
                 id="mediaList"
