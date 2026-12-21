@@ -16,7 +16,7 @@ const paths = computed(() =>
 </script>
 
 <template>
-    <div class="mt-2 mx-auto w-[90%]">
+    <div class="mt-2 mx-auto">
         <svg
             viewBox="0 0 300 60"
             preserveAspectRatio="none"

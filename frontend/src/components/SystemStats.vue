@@ -120,20 +120,20 @@ watch(data, (sample) => {
         <p v-if="stale" class="xs:col-span-2 bg-warning px-4 py-2 text-sm text-warning-content" role="status">
             {{ t('system.stale') }}
         </p>
-        <div class="p-4 bg-base-100">
-            <span class="text-3xl">{{ sysStat.system.name }} {{ sysStat.system.version }}</span>
+        <div class="px-4 py-2 bg-base-100">
+            <span class="text-2xl">{{ sysStat.system.name }} {{ sysStat.system.version }}</span>
             <span v-if="sysStat.system.kernel">
                 <br />
                 {{ sysStat.system.kernel }}
             </span>
         </div>
-        <div class="p-4 bg-base-100 flex items-center">
+        <div class="px-4 py-2 bg-base-100 flex items-center">
             <span v-if="sysStat.system.ffp_version">
                 <strong>ffplayout:</strong>
                 v{{ sysStat.system.ffp_version }}
             </span>
         </div>
-        <div class="p-4 border border-primary">
+        <div class="px-4 py-2 border border-primary">
             <div class="text-xl">{{ t('system.cpu') }}</div>
             <div class="grid grid-cols-2 gap-2">
                 <div>
@@ -145,7 +145,7 @@ watch(data, (sample) => {
             </div>
             <SystemHistoryChart :history="history" :series="['cpu']" :maximum="100" :label="t('system.cpu')" />
         </div>
-        <div class="p-4 border border-primary">
+        <div class="px-4 py-2 border border-primary">
             <div class="text-xl">{{ t('system.load') }}</div>
             <div class="grid grid-cols-3 gap-2">
                 <div>
@@ -168,7 +168,7 @@ watch(data, (sample) => {
                 :label="t('system.load')"
             />
         </div>
-        <div class="p-4 border border-primary">
+        <div class="px-4 py-2 border border-primary">
             <div class="text-xl">{{ t('system.memory') }}</div>
             <div class="grid grid-cols-2 gap-2">
                 <div>
@@ -190,7 +190,7 @@ watch(data, (sample) => {
                 :label="t('system.memory')"
             />
         </div>
-        <div class="p-4 border border-primary">
+        <div class="px-4 py-2 border border-primary">
             <div class="text-xl">{{ t('system.swap') }}</div>
             <div class="grid grid-cols-2 gap-2">
                 <div>
@@ -201,7 +201,7 @@ watch(data, (sample) => {
                 </div>
             </div>
         </div>
-        <div class="p-4 border border-primary">
+        <div class="px-4 py-2 border border-primary">
             <div class="text-xl">
                 {{ t('system.network') }} <span v-if="sysStat.network" class="fs-6">{{ sysStat.network?.name }}</span>
             </div>
@@ -230,7 +230,7 @@ watch(data, (sample) => {
                 :label="t('system.network')"
             />
         </div>
-        <div v-if="sysStat.storage?.path" class="p-4 border border-primary">
+        <div v-if="sysStat.storage?.path" class="px-4 py-2 border border-primary">
             <div class="text-xl">{{ t('system.storage') }}</div>
 
             <div v-if="sysStat.storage" class="grid grid-cols-2 gap-2">
@@ -245,6 +245,6 @@ watch(data, (sample) => {
                 </div>
             </div>
         </div>
-        <div v-else class="p-4 border border-primary" />
+        <div v-else class="px-4 py-2 border border-primary" />
     </div>
 </template>
