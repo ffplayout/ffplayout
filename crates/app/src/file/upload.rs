@@ -42,7 +42,6 @@ const ALLOWED_MIME_TYPES: &[&str] = &[
     "video/webm",
 ];
 
-pub(crate) const MAX_UPLOAD_SIZE: u64 = 4096 * 1024 * 1024;
 pub(crate) const MAX_CHUNK_SIZE: u64 = 10 * 1024 * 1024;
 pub(crate) const MAX_UPLOAD_REQUEST_SIZE: usize = MAX_CHUNK_SIZE as usize + 64 * 1024;
 const ACTIVE_UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -120,15 +119,16 @@ fn validate_mime_type(filename: &str) -> Result<(), ServiceError> {
 pub(super) fn validate_upload_metadata(
     total_size: u64,
     batch_id: &str,
+    max_file_size: u64,
 ) -> Result<(), ServiceError> {
     if total_size == 0 {
         return Err(ServiceError::BadRequest(
             "Empty files cannot be uploaded".to_string(),
         ));
     }
-    if total_size > MAX_UPLOAD_SIZE {
+    if total_size > max_file_size {
         return Err(ServiceError::BadRequest(format!(
-            "File size exceeds maximum allowed size of {MAX_UPLOAD_SIZE} bytes"
+            "File size exceeds maximum allowed size of {max_file_size} bytes"
         )));
     }
     if batch_id.trim().is_empty() || batch_id.len() > MAX_BATCH_ID_LENGTH {
@@ -519,8 +519,12 @@ mod tests {
 
     #[test]
     fn rejects_invalid_upload_metadata_and_ranges() {
-        assert!(validate_upload_metadata(0, "batch").is_err());
-        assert!(validate_upload_metadata(1, "").is_err());
+        let limit = 12 * 1024 * 1024 * 1024;
+
+        assert!(validate_upload_metadata(0, "batch", limit).is_err());
+        assert!(validate_upload_metadata(1, "", limit).is_err());
+        assert!(validate_upload_metadata(limit, "batch", limit).is_ok());
+        assert!(validate_upload_metadata(limit + 1, "batch", limit).is_err());
         assert!(validate_chunk(3, 3, 6, 0).is_err());
         assert!(validate_chunk(0, 4, 6, 3).is_err());
         assert!(validate_chunk(4, 7, 6, 3).is_err());

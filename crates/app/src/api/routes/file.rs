@@ -28,7 +28,7 @@ use crate::{
     player::utils::import::import_file,
     utils::{
         errors::ServiceError,
-        host_config::{Permissions, playlist_io_error, require},
+        host_config::{Permissions, Uploads, playlist_io_error, require},
         playlist::playlist_path,
     },
 };
@@ -288,6 +288,7 @@ pub async fn remove(
 /// ```
 pub async fn upload_status(
     Extension(permissions): Extension<Permissions>,
+    Extension(uploads): Extension<Uploads>,
     State(state): State<AppState>,
     Path(id): Path<i32>,
     user: AuthUser,
@@ -312,13 +313,13 @@ pub async fn upload_status(
     Ok(Json(
         manager
             .storage
-            .upload_status(&query, user.id, &protected)
+            .upload_status(&query, user.id, &protected, uploads.max_file_size_bytes())
             .await?,
     ))
 }
 
 pub async fn upload_file(
-    Extension(permissions): Extension<Permissions>,
+    (Extension(permissions), Extension(uploads)): (Extension<Permissions>, Extension<Uploads>),
     State(state): State<AppState>,
     Path(id): Path<i32>,
     Query(obj): Query<FileObj>,
@@ -343,7 +344,13 @@ pub async fn upload_file(
 
     manager
         .storage
-        .upload(payload, &obj.path, user.id, &protected)
+        .upload(
+            payload,
+            &obj.path,
+            user.id,
+            &protected,
+            uploads.max_file_size_bytes(),
+        )
         .await?;
 
     Ok(StatusCode::OK)

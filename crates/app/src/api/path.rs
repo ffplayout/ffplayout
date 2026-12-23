@@ -21,7 +21,9 @@ fn auth_routes() -> Router<AppState> {
 pub fn routes_with_permissions(
     permissions: crate::utils::host_config::Permissions,
 ) -> Router<AppState> {
-    server_routes().layer(Extension(permissions))
+    server_routes()
+        .layer(Extension(permissions))
+        .layer(Extension(crate::utils::host_config::Uploads::default()))
 }
 
 pub fn routes() -> Router<AppState> {

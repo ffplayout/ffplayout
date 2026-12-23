@@ -31,6 +31,9 @@
 # ndi_library = "/path/to/libndi.so"
 # decklink_library = "/path/to/libDeckLinkAPI.so"
 
+[uploads]
+# max_file_size_mib = 4096
+
 # Omitted permissions default to true. Denials apply to all roles.
 [permissions.media]
 # upload = true

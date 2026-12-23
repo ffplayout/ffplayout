@@ -894,6 +894,7 @@ async fn existing_router_reads_reloaded_host_permissions_and_proxies() {
     let fixture = security_fixture().await;
     let token = access_token(&fixture.state, 2).await;
     let settings = LiveHostSettings::new(LiveHostConfig {
+        uploads: Default::default(),
         permissions: Permissions::default(),
         trusted_proxies: Vec::new(),
         log_level: log::LevelFilter::Info,

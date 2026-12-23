@@ -34,7 +34,7 @@
     "pinia": "^4.1.1",
     "splitpanes": "^4.1.2",
     "vue": "^3.5.48",
-    "vue-i18n": "^11.5.2",
+    "vue-i18n": "^11.5.3",
     "vue-router": "^5.7.6",
     "vue-virtual-sortable": "^3.1.0"
   },
@@ -48,7 +48,7 @@
     "@vue/tsconfig": "^0.9.1",
     "daisyui": "^5.8.3",
     "eslint": "^10.17.0",
-    "eslint-plugin-vue": "~10.13.0",
+    "eslint-plugin-vue": "~10.14.0",
     "jiti": "^2.7.0",
     "prettier": "3.10.3",
     "tailwindcss": "^4.3.5",

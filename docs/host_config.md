@@ -26,53 +26,31 @@ In containers, mount the file at `/etc/ffplayout/ffplayout.toml`. An explicit
 `--listen` overrides the file. A saved bind address does not turn a
 maintenance command into a server invocation.
 
-DEB and RPM packages install `/usr/share/ffplayout/ffplayout.toml.example`.
-Copy it to `/etc/ffplayout/ffplayout.toml` to enable it. The nginx example
-remains available as `ffplayout.conf.example` in the same directory.
+DEB and RPM packages create `/etc/ffplayout/ffplayout.toml` if no
+configuration exists in the package's usual search locations. The file
+contains commented options, so ffplayout uses its built-in defaults until
+you enable a setting. Existing files are kept. The original template and
+the nginx example are available under `/usr/share/ffplayout/` as
+`ffplayout.toml.example` and `ffplayout.conf.example`.
 
-## Upgrade from a release without host configuration
+## Upgrading from a release before 2.11
 
-The transition DEB and RPM packages create
-`/etc/ffplayout/ffplayout.toml` once if a previous packaged service supplies
-host settings and no host configuration already exists. This preserves the
-old packaged HTTP bind address. With a running service, the migration also
-reads supported settings from its effective environment, including values
-from systemd environment files. When the service is stopped, the installer
-can migrate its configured command line and plain `Environment=`
-assignments. If the stopped service uses environment files or additional
-systemd environment directives, those values continue to come from the
-existing unit and drop-ins.
-
-The generated TOML keeps unused options as comments from the packaged
-example. Only settings carried over from the previous service are active.
-
-The generated file is readable by root and the service group. Setup tokens,
-SMTP settings, allocator variables and `NDI_RUNTIME_DIR_V6` remain in their
-existing locations. Existing CLI and environment overrides retain priority
-after migration. Remove them individually when you want the TOML to control
-those settings.
-
-The old packaged `ExecStart` set the HTTP bind address explicitly and took
-precedence over `LISTEN`. If a different `LISTEN` is present, the upgrade
-writes `/etc/systemd/system/ffplayout.service.d/99-ffplayout-listen-migration.conf`
-to suppress that value. If the installer cannot determine the old environment,
-the drop-in suppresses `LISTEN` until you remove it. In both cases
-`server.listen` in the TOML preserves the old bind address. Remove the drop-in
-and run `systemctl daemon-reload` before restarting if you want to configure
-the listener through `LISTEN`.
-
-If migration fails, the package reports an error and keeps a root-only
-snapshot in `/var/lib/ffplayout-host-config-migration` for retry, including
-after a reboot. After resolving the reported error, retry with
-`dpkg --configure ffplayout` or reinstall the same RPM. Successful migration
-removes the snapshot.
+Host configuration was introduced in ffplayout 2.11. The package now
+installs the default template if needed. If you skip 2.11 and upgrade from
+an older release, copy any settings you want to keep from the previous
+vendor unit into the TOML. In particular, the old packaged unit explicitly
+bound the HTTP listener to `0.0.0.0:8787`. Set `server.listen` if you
+still need a non-loopback listener. Existing systemd overrides remain
+in place and supported CLI flags and environment variables still take
+precedence over the TOML. On installations already migrated by 2.11,
+the generated configuration and any listener drop-in remain in place.
 
 ## Reload during playout
 
 On systemd, run `sudo systemctl reload ffplayout` after saving your changes.
 The unit waits for ffplayout to report readiness before it accepts a reload.
 For a directly started Unix service, send `SIGHUP` to its process. The reload
-updates permissions, the log level and trusted proxies without interrupting
+updates permissions, the upload size limit, the log level and trusted proxies without interrupting
 playout. API requests started after the reload use the new permissions. An
 upload already in progress uses them on its next chunk. The web interface
 refreshes the displayed permissions when it regains focus and every 30
@@ -110,6 +88,9 @@ timestamp = false
 [moq]
 bind = "0.0.0.0:8089"
 
+[uploads]
+max_file_size_mib = 4096
+
 [permissions.media]
 upload = true
 delete = false
@@ -125,6 +106,12 @@ delete = false
 In this example, operators with the appropriate role can upload media into
 existing media folders. Set `upload = false` for read-only access to both media
 and playlists. Omitted permissions default to `true`.
+
+`uploads.max_file_size_mib` sets the maximum total size of each media upload
+in MiB. It defaults to 4096 (4 GiB). Use 12288 for 12 GiB. The server checks
+this limit when querying upload progress and accepting each chunk. If the limit
+is lowered during an upload, the next request can be refused. The per-chunk
+limit is 10 MiB.
 
 `media.delete` covers files and folders, including recursive deletion.
 `media.move` covers moves and renames. Playlist `write` allows creation,

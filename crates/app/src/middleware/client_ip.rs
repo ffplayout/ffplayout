@@ -141,6 +141,7 @@ pub async fn client_ip(
 ) -> Response<Body> {
     let config = settings.snapshot();
     req.extensions_mut().insert(config.permissions);
+    req.extensions_mut().insert(config.uploads);
 
     let peer = req
         .extensions()

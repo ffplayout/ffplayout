@@ -251,5 +251,4 @@ assets = [
     { source = "../../assets/ffplayout.conf", dest = "/usr/share/ffplayout/ffplayout.conf.example", mode = "644" },
     { source = "../../assets/ffplayout.toml.example", dest = "/usr/share/ffplayout/ffplayout.toml.example", mode = "644" },
 ]
-pre_install_script = "../../debian/preinst"
 post_install_script = "../../debian/postinst"

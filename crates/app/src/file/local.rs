@@ -317,9 +317,10 @@ impl LocalStorage {
         query: &UploadStatusQuery,
         user_id: i32,
         protected: &[PathBuf],
+        max_file_size: u64,
     ) -> Result<UploadStatus, ServiceError> {
         let file_name = sanitize_upload_filename(&query.file_name)?;
-        validate_upload_metadata(query.size, &query.batch_id)?;
+        validate_upload_metadata(query.size, &query.batch_id, max_file_size)?;
         let output_file = self.upload_output_file(&query.path, &file_name).await?;
         protect_playlist_paths(&output_file, protected)?;
         let upload =
@@ -336,6 +337,7 @@ impl LocalStorage {
         path: &Path,
         user_id: i32,
         protected: &[PathBuf],
+        max_file_size: u64,
     ) -> Result<(), ServiceError> {
         let mut file_name: Option<String> = None;
         let mut start: Option<u64> = None;
@@ -367,7 +369,7 @@ impl LocalStorage {
         let batch_id =
             batch_id.ok_or_else(|| ServiceError::BadRequest("Missing batch id".into()))?;
 
-        validate_upload_metadata(size, &batch_id)?;
+        validate_upload_metadata(size, &batch_id, max_file_size)?;
         validate_chunk(start, end, size, chunk_data.len())?;
 
         let output_file = self.upload_output_file(path, &file_name).await?;

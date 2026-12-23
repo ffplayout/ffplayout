@@ -7,9 +7,6 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(any(target_os = "linux", all(unix, test)))]
-pub mod legacy_systemd;
-
 use crate::middleware::client_ip::TrustedProxy;
 
 const FILE_NAME: &str = "ffplayout.toml";
@@ -26,6 +23,7 @@ pub struct HostConfig {
     pub runtime: Runtime,
     pub diagnostics: Diagnostics,
     pub devices: Devices,
+    pub uploads: Uploads,
     pub permissions: Permissions,
 }
 
@@ -78,6 +76,28 @@ pub struct Diagnostics {
 pub struct Devices {
     pub ndi_library: Option<PathBuf>,
     pub decklink_library: Option<PathBuf>,
+}
+
+const BYTES_PER_MIB: u64 = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Uploads {
+    max_file_size_mib: std::num::NonZeroU64,
+}
+
+impl Default for Uploads {
+    fn default() -> Self {
+        Self {
+            max_file_size_mib: std::num::NonZeroU64::new(4096).unwrap(),
+        }
+    }
+}
+
+impl Uploads {
+    pub fn max_file_size_bytes(self) -> u64 {
+        self.max_file_size_mib.get().saturating_mul(BYTES_PER_MIB)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -216,6 +236,10 @@ impl HostConfig {
             validate_moq_url(url)?;
         }
 
+        if config.uploads.max_file_size_mib.get() > u64::MAX / BYTES_PER_MIB {
+            return Err("uploads.max_file_size_mib is too large".into());
+        }
+
         Ok(config)
     }
 }
@@ -233,6 +257,7 @@ fn validate_moq_url(url: &str) -> Result<(), String> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveHostConfig {
+    pub uploads: Uploads,
     pub permissions: Permissions,
     pub trusted_proxies: Vec<TrustedProxy>,
     pub log_level: log::LevelFilter,
@@ -308,6 +333,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn packaged_template_uses_only_built_in_defaults() {
+        let template = include_str!("../../../../../assets/ffplayout.toml.example");
+
+        assert_eq!(HostConfig::parse(template).unwrap(), HostConfig::default());
+    }
+
+    #[test]
     fn configuration_uses_the_first_available_candidate() {
         let directory = tempfile::tempdir().unwrap();
         let system = directory.path().join("system.toml");
@@ -337,6 +369,23 @@ mod tests {
                 .unwrap_err()
                 .contains("unknown")
         );
+    }
+
+    #[test]
+    fn upload_size_uses_mib_and_validates_the_limit() {
+        let custom = HostConfig::parse("[uploads]\nmax_file_size_mib = 12288").unwrap();
+
+        assert_eq!(
+            HostConfig::parse("").unwrap().uploads.max_file_size_bytes(),
+            4 * 1024 * BYTES_PER_MIB
+        );
+        assert_eq!(
+            custom.uploads.max_file_size_bytes(),
+            12 * 1024 * BYTES_PER_MIB
+        );
+        assert!(HostConfig::parse("[uploads]\nmax_file_size_mib = 0").is_err());
+        assert!(HostConfig::parse("[uploads]\nmax_file_size_mib = -1").is_err());
+        assert!(HostConfig::parse("[uploads]\nmax_file_size_mib = 17592186044416").is_err());
     }
 
     #[test]

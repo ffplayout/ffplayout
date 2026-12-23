@@ -2033,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "ff-audio"
-version = "2.12.0-alpha.3"
+version = "2.12.0-alpha.4"
 dependencies = [
  "anyhow",
  "ebur128-stream",
@@ -2043,7 +2043,7 @@ dependencies = [
 
 [[package]]
 name = "ff-devices"
-version = "2.12.0-alpha.3"
+version = "2.12.0-alpha.4"
 dependencies = [
  "anyhow",
  "cc",
@@ -2053,7 +2053,7 @@ dependencies = [
 
 [[package]]
 name = "ff-engine"
-version = "2.12.0-alpha.3"
+version = "2.12.0-alpha.4"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -2094,7 +2094,7 @@ dependencies = [
 
 [[package]]
 name = "ff-graphics"
-version = "2.12.0-alpha.3"
+version = "2.12.0-alpha.4"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2114,7 +2114,7 @@ dependencies = [
 
 [[package]]
 name = "ff-hls"
-version = "2.12.0-alpha.3"
+version = "2.12.0-alpha.4"
 dependencies = [
  "anyhow",
  "aws-credential-types",
@@ -2158,7 +2158,7 @@ dependencies = [
 
 [[package]]
 name = "ffplayout"
-version = "2.12.0-alpha.3"
+version = "2.12.0-alpha.4"
 dependencies = [
  "anyhow",
  "argon2",

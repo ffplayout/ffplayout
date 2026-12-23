@@ -2,6 +2,88 @@ use super::*;
 
 #[tokio::test]
 #[serial]
+async fn configured_upload_limit_applies_to_status_and_chunks_after_reload() {
+    use ffplayout::{
+        middleware::client_ip::client_ip,
+        utils::host_config::{HostConfig, LiveHostConfig, LiveHostSettings},
+    };
+
+    let fixture = security_fixture().await;
+    let path = fixture.root.join("ffplayout.toml");
+    let host = |mib| {
+        std::fs::write(&path, format!("[uploads]\nmax_file_size_mib = {mib}")).unwrap();
+
+        LiveHostConfig {
+            uploads: HostConfig::load(Some(&path)).unwrap().uploads,
+            permissions: Default::default(),
+            trusted_proxies: Vec::new(),
+            log_level: log::LevelFilter::Off,
+        }
+    };
+    let settings = LiveHostSettings::new(host(1));
+    let app = path::server_routes()
+        .with_state(fixture.state.clone())
+        .layer(GrantsLayer::with_extractor(extract))
+        .layer(axum::Extension(fixture.state.pool.clone()))
+        .layer(axum::middleware::from_fn_with_state(
+            settings.clone(),
+            client_ip,
+        ));
+    let token = access_token(&fixture.state, 2).await;
+    let uri = "/api/file/1/upload?path=/&file_name=large.mp4&size=1048577&batch_id=example";
+    let status_request = || {
+        Request::get(uri)
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let mut multipart = String::new();
+
+    for (name, value) in [
+        ("fileName", "large.mp4"),
+        ("start", "0"),
+        ("end", "1"),
+        ("size", "1048577"),
+        ("batch_id", "example"),
+        ("chunk", "x"),
+    ] {
+        multipart.push_str(&format!(
+            "--probe\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        ));
+    }
+
+    multipart.push_str("--probe--\r\n");
+    let chunk_request = || {
+        Request::put("/api/file/1/upload?path=/")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "multipart/form-data; boundary=probe")
+            .body(Body::from(multipart.clone()))
+            .unwrap()
+    };
+
+    for request in [status_request(), chunk_request()] {
+        let response = app.clone().oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+
+        assert!(String::from_utf8_lossy(&body).contains("1048576 bytes"));
+    }
+
+    settings.replace(host(2));
+
+    for request in [status_request(), chunk_request()] {
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::OK
+        );
+    }
+}
+
+#[tokio::test]
+#[serial]
 async fn selection_browser_enforces_channel_access_and_lists_file_details() {
     let fixture = security_fixture().await;
     tokio::fs::write(fixture.root.join("storage/captions.vtt"), b"plain text")

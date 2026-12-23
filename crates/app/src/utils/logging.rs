@@ -823,6 +823,7 @@ mod tests {
                 log_level: level,
                 trusted_proxies: Vec::new(),
                 permissions: Default::default(),
+                uploads: Default::default(),
             }),
         }
     }
