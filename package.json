@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@moq/clock": "^0.22.1",
-    "@moq/net": "^0.22.2",
+    "@moq/net": "^0.22.3",
     "@moq/signals": "^0.22.1",
     "@moq/watch": "^0.22.1",
     "@unhead/vue": "^3.5.5",
@@ -35,7 +35,7 @@
     "splitpanes": "^4.1.2",
     "vue": "^3.5.48",
     "vue-i18n": "^11.6.0",
-    "vue-router": "^5.7.6",
+    "vue-router": "^5.7.7",
     "vue-virtual-sortable": "^3.1.0"
   },
   "devDependencies": {
