@@ -159,69 +159,6 @@ impl FromRow<'_, SqliteRow> for Channel {
     }
 }
 
-#[cfg(test)]
-mod channel_timezone_tests {
-    use serde_json::{Value, json};
-    use sqlx::SqlitePool;
-
-    use crate::utils::time_machine::time_now;
-
-    use super::{Channel, TimeZone};
-
-    #[test]
-    fn channel_json_accepts_iana_names_and_rejects_non_iana_zones() {
-        let mut json = serde_json::to_value(Channel::default()).unwrap();
-
-        for name in ["Europe/Berlin", "US/Eastern", "UTC"] {
-            json["timezone"] = json!(name);
-            let channel = serde_json::from_value::<Channel>(json.clone()).unwrap();
-
-            assert_eq!(serde_json::to_value(channel).unwrap()["timezone"], name);
-        }
-
-        for name in ["Etc/Unknown", "+02:00", "EST5EDT,M3.2.0,M11.1.0"] {
-            json["timezone"] = json!(name);
-
-            assert!(serde_json::from_value::<Channel>(json.clone()).is_err());
-        }
-
-        json["timezone"] = Value::Null;
-
-        assert!(
-            serde_json::from_value::<Channel>(json)
-                .unwrap()
-                .timezone
-                .is_none()
-        );
-    }
-
-    #[tokio::test]
-    async fn channel_timezone_fallback_matches_the_playout_clock() {
-        let system_zone = TimeZone::system();
-        let expected = if system_zone.iana_name().is_some() {
-            system_zone
-        } else {
-            TimeZone::UTC
-        };
-        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
-
-        for stored in [None, Some("+02:00"), Some("Etc/Unknown")] {
-            let channel = sqlx::query_as::<_, Channel>("SELECT ? AS timezone")
-                .bind(stored)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-
-            assert_eq!(channel.timezone.as_ref(), Some(&expected));
-            assert_eq!(time_now(&None).time_zone(), &expected);
-            assert_eq!(
-                serde_json::to_value(channel).unwrap()["timezone"],
-                expected.iana_name().unwrap()
-            );
-        }
-    }
-}
-
 fn default_id() -> i32 {
     1
 }
@@ -896,4 +833,67 @@ pub(crate) struct SetupRollback {
     pub channel: Channel,
     pub active_outputs: Vec<i32>,
     pub user_id: i32,
+}
+
+#[cfg(test)]
+mod channel_timezone_tests {
+    use serde_json::{Value, json};
+    use sqlx::SqlitePool;
+
+    use crate::utils::time_machine::time_now;
+
+    use super::{Channel, TimeZone};
+
+    #[test]
+    fn channel_json_accepts_iana_names_and_rejects_non_iana_zones() {
+        let mut json = serde_json::to_value(Channel::default()).unwrap();
+
+        for name in ["Europe/Berlin", "US/Eastern", "UTC"] {
+            json["timezone"] = json!(name);
+            let channel = serde_json::from_value::<Channel>(json.clone()).unwrap();
+
+            assert_eq!(serde_json::to_value(channel).unwrap()["timezone"], name);
+        }
+
+        for name in ["Etc/Unknown", "+02:00", "EST5EDT,M3.2.0,M11.1.0"] {
+            json["timezone"] = json!(name);
+
+            assert!(serde_json::from_value::<Channel>(json.clone()).is_err());
+        }
+
+        json["timezone"] = Value::Null;
+
+        assert!(
+            serde_json::from_value::<Channel>(json)
+                .unwrap()
+                .timezone
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn channel_timezone_fallback_matches_the_playout_clock() {
+        let system_zone = TimeZone::system();
+        let expected = if system_zone.iana_name().is_some() {
+            system_zone
+        } else {
+            TimeZone::UTC
+        };
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+
+        for stored in [None, Some("+02:00"), Some("Etc/Unknown")] {
+            let channel = sqlx::query_as::<_, Channel>("SELECT ? AS timezone")
+                .bind(stored)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+
+            assert_eq!(channel.timezone.as_ref(), Some(&expected));
+            assert_eq!(time_now(&None).time_zone(), &expected);
+            assert_eq!(
+                serde_json::to_value(channel).unwrap()["timezone"],
+                expected.iana_name().unwrap()
+            );
+        }
+    }
 }

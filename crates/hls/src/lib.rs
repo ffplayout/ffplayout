@@ -14,4 +14,7 @@ pub const SURROUND_AUDIO_NAME: &str = "audio_51";
 pub const SHARED_AUDIO_MARKER: &str = "# ffplayout-audio: shared";
 
 pub use durability::sync_directory;
-pub use packager::{Config, Cue, MediaPacket, Packager, RenditionConfig, SegmentWriter, Subtitle};
+pub use packager::{
+    Config, Cue, MediaPacket, Packager, RenditionConfig, SegmentWriter, Subtitle,
+    copy_cut_candidates, copy_duration_limit_us,
+};

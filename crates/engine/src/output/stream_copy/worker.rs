@@ -91,7 +91,7 @@ impl CopyWorker {
             let run = || -> Result<()> {
                 let mut writer = open(&target, &cancellation)?;
                 let mut last_dts = [None; 2];
-                let mut running = false;
+                let mut phase = "connecting";
 
                 cancellation.mark_opened();
                 if let Some(selection) = selection {
@@ -104,6 +104,8 @@ impl CopyWorker {
                     }
 
                     queue_bytes.fetch_sub(message.bytes(), Ordering::AcqRel);
+
+                    let is_packet = matches!(message, Message::Packet(_));
 
                     match message {
                         Message::Packet(mut packet) => {
@@ -131,18 +133,10 @@ impl CopyWorker {
                                 }
                             }
 
-                            let delivered = match &writer {
-                                Writer::Hls { output, .. } => output.has_delivered(),
-                                Writer::Stream(_) => true,
-                            };
-
+                            // The program clock can advance while a single HLS
+                            // destination is unable to publish its next segment.
                             if video {
                                 status.mark_program_frame();
-                            }
-
-                            if delivered && !running && !aborted.load(Ordering::Acquire) {
-                                status.set(target.id, "running", None);
-                                running = true;
                             }
                         }
                         Message::Configuration(boundary, tracks, selection) => {
@@ -164,7 +158,7 @@ impl CopyWorker {
                                     writer = reconnect_stream(&cancellation, || target.open(&tracks, &cancellation))?;
                                     cancellation.mark_opened();
                                     last_dts.fill(None);
-                                    running = false;
+                                    phase = "connecting";
                                 }
                             }
                             status.set_copy_tracks(target.id, selection);
@@ -187,6 +181,22 @@ impl CopyWorker {
                         Message::Selection(selection) => {
                             status.set_copy_tracks(target.id, selection);
                         }
+                    }
+
+                    // A configuration boundary can publish a segment, too.
+                    let next = match &writer {
+                        Writer::Hls { output, .. } => output.copy_phase(),
+                        Writer::Stream(_) if is_packet => "running",
+                        Writer::Stream(_) => phase,
+                    };
+
+                    if next != phase && !aborted.load(Ordering::Acquire) {
+                        let error = (next == "failed").then(|| {
+                            "HLS stream copy is not publishing segments. Check keyframe alignment and GOP duration.".to_owned()
+                        });
+
+                        status.set(target.id, next, error);
+                        phase = next;
                     }
                 }
 

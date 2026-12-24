@@ -1048,6 +1048,313 @@ fn missing_keyframes_fail_before_publishing_an_overlong_segment() {
     assert!(!fixture.0.join("master.m3u8").exists());
 }
 
+#[test]
+fn copy_prefers_a_legal_late_cut_and_times_the_next_segment_from_it() {
+    let fixture = Fixture::new();
+    let mut packager = Packager::new(fixture.config(1, 8), FragmentWriter::default()).unwrap();
+
+    packager.enable_stream_copy();
+
+    // The 1.48 s keyframe still rounds to one second. The key on the
+    // original 2 s grid must not shorten the following segment to 0.52 s.
+    for frame in 0..=62 {
+        let pts = frame * 40_000;
+
+        packager
+            .write(packet(0, pts, matches!(frame, 0 | 20 | 37 | 50 | 62)))
+            .unwrap();
+        packager.write(packet(1, pts, false)).unwrap();
+    }
+
+    let manifest = fs::read_to_string(fixture.0.join("v0.m3u8")).unwrap();
+
+    assert_eq!(manifest.matches("#EXTINF:").count(), 2);
+    assert!(manifest.contains("#EXTINF:1.480000,"));
+    assert!(manifest.contains("#EXTINF:1.000000,"));
+    assert!(!manifest.contains("#EXT-X-DISCONTINUITY\n"));
+}
+
+#[test]
+fn copy_uses_the_last_common_key_before_an_overrun_and_waits_for_audio() {
+    let fixture = Fixture::new();
+    let mut packager = Packager::new(
+        fixture.config(2, 8),
+        Writer {
+            fail_rendition: None,
+        },
+    )
+    .unwrap();
+
+    packager.enable_stream_copy();
+
+    for frame in 0..=38 {
+        let pts = frame * 40_000;
+
+        packager
+            .write(packet(0, pts, matches!(frame, 0 | 20 | 24)))
+            .unwrap();
+        packager
+            .write(packet(2, pts, matches!(frame, 0 | 20 | 23)))
+            .unwrap();
+        packager.write(packet(1, pts, false)).unwrap();
+    }
+
+    assert!(!fixture.0.join("v0.m3u8").exists());
+
+    for frame in 0..=45 {
+        let pts = frame * 40_000;
+
+        if frame > 38 {
+            packager.write(packet(0, pts, frame == 45)).unwrap();
+            packager.write(packet(2, pts, frame == 45)).unwrap();
+            packager.write(packet(1, pts, false)).unwrap();
+        }
+
+        packager.write(packet(3, pts, false)).unwrap();
+    }
+
+    for name in ["v0", "v1"] {
+        let manifest = fs::read_to_string(fixture.0.join(format!("{name}.m3u8"))).unwrap();
+
+        assert!(manifest.contains("#EXTINF:0.800000,"));
+        assert!(manifest.contains("#EXTINF:1.000000,"));
+        assert!(!manifest.contains("#EXT-X-DISCONTINUITY\n"));
+        assert_eq!(
+            fs::read_to_string(fixture.0.join(format!("{name}_1.ts"))).unwrap(),
+            "800000:25"
+        );
+    }
+}
+
+#[test]
+fn copy_splits_the_tail_on_finish_and_track_change() {
+    for change in [false, true] {
+        let fixture = Fixture::new();
+        let mut packager = Packager::new(
+            fixture.config(1, 8),
+            Writer {
+                fail_rendition: None,
+            },
+        )
+        .unwrap();
+
+        packager.enable_stream_copy();
+
+        // The last frame ends beyond the rounding limit although its DTS is below it.
+        for frame in 0..38 {
+            packager
+                .write(packet(0, frame * 40_000, matches!(frame, 0 | 20)))
+                .unwrap();
+            packager.write(packet(1, frame * 40_000, false)).unwrap();
+        }
+
+        if change {
+            packager.change_configuration(1_520_000, |_| {}).unwrap();
+            feed(&mut packager, 1, 1_520_000, 25).unwrap();
+        }
+
+        packager.finish().unwrap();
+
+        let manifest = fs::read_to_string(fixture.0.join("v0.m3u8")).unwrap();
+
+        assert!(manifest.contains("#EXTINF:0.800000,"));
+        assert!(manifest.contains("#EXTINF:0.720000,"));
+        assert_eq!(
+            manifest.matches("#EXT-X-DISCONTINUITY\n").count(),
+            usize::from(change)
+        );
+    }
+}
+
+#[test]
+fn copy_waits_for_a_distant_common_key_with_bounded_storage() {
+    let fixture = Fixture::new();
+    let mut packager = Packager::new(
+        fixture.config(2, 8),
+        Writer {
+            fail_rendition: None,
+        },
+    )
+    .unwrap();
+
+    packager.enable_stream_copy();
+    feed(&mut packager, 2, 0, 26).unwrap();
+
+    // The variants stay a second apart until 100 s. Their combined payload
+    // exceeds even the largest segment budget, but individual GOPs fit.
+    for frame in 26..2500 {
+        for rendition in 0..2 {
+            let pts = frame * 40_000;
+            let key = frame % 50 == rendition as i64 * 25;
+            let mut video = packet(rendition * 2, pts, key);
+            video.bytes = 125_000;
+
+            packager.write(video).unwrap();
+            packager
+                .write(packet(rendition * 2 + 1, pts, false))
+                .unwrap();
+        }
+    }
+
+    assert!(packager.copy_stalled());
+
+    // The first variant has already buffered part of the next GOP when
+    // the second variant delivers the matching keyframe.
+    for rendition in 0..2 {
+        for frame in 2500..2525 {
+            let pts = frame * 40_000;
+
+            packager
+                .write(packet(rendition * 2, pts, frame == 2500))
+                .unwrap();
+            packager
+                .write(packet(rendition * 2 + 1, pts, false))
+                .unwrap();
+        }
+    }
+
+    assert!(packager.copy_stalled());
+    packager.finish().unwrap();
+    assert!(!packager.copy_stalled());
+
+    for name in ["v0", "v1"] {
+        let manifest = fs::read_to_string(fixture.0.join(format!("{name}.m3u8"))).unwrap();
+
+        assert_eq!(manifest.matches("#EXT-X-DISCONTINUITY\n").count(), 1);
+        assert_eq!(manifest.matches("#EXTINF:1.000000,").count(), 2);
+        assert_eq!(
+            fs::read_to_string(fixture.0.join(format!("{name}_1.ts"))).unwrap(),
+            "100000000:25"
+        );
+    }
+}
+
+#[test]
+fn copy_releases_stale_audio_while_waiting_for_video_after_a_gap() {
+    let fixture = Fixture::new();
+    let mut config = fixture.config(1, 8);
+    config.shared_audio = true;
+    let mut packager = Packager::new(config, SharedWriter).unwrap();
+
+    packager.enable_stream_copy();
+    feed(&mut packager, 1, 0, 26).unwrap();
+
+    // Exceed the packet budget with audio while video has no new keyframe.
+    for frame in 26..33_000 {
+        let pts = frame * 40_000;
+
+        packager.write(packet(0, pts, false)).unwrap();
+        packager.write(packet(1, pts, false)).unwrap();
+    }
+
+    feed(&mut packager, 1, 33_000 * 40_000, 25).unwrap();
+    packager.finish().unwrap();
+
+    for name in ["v0", "audio"] {
+        let manifest = fs::read_to_string(fixture.0.join(format!("{name}.m3u8"))).unwrap();
+
+        assert_eq!(manifest.matches("#EXT-X-DISCONTINUITY\n").count(), 1);
+        assert_eq!(manifest.matches("#EXTINF:1.000000,").count(), 2);
+    }
+}
+
+#[test]
+fn copy_resumes_with_the_published_limit_and_prefers_the_configured_duration() {
+    let fixture = Fixture::new();
+    let mut config = fixture.config(1, 8);
+    config.shared_audio = true;
+    config.segment_seconds = 8;
+    let mut packager = Packager::new(config, SharedWriter).unwrap();
+
+    packager.enable_stream_copy();
+    feed(&mut packager, 1, 0, 200).unwrap();
+    packager.finish().unwrap();
+    drop(packager);
+
+    let mut config = fixture.config(1, 8);
+    config.shared_audio = true;
+    config.segment_seconds = 6;
+    let mut resumed = Packager::new(config, SharedWriter).unwrap();
+
+    resumed.enable_stream_copy();
+
+    for frame in 0..825 {
+        let pts = frame * 40_000;
+
+        resumed
+            .write(packet(
+                0,
+                pts,
+                matches!(frame, 0 | 175 | 350 | 525 | 650 | 675 | 700),
+            ))
+            .unwrap();
+        resumed.write(packet(1, pts, false)).unwrap();
+    }
+
+    resumed.finish().unwrap();
+
+    for name in ["v0", "audio", "v0_vtt"] {
+        let manifest = fs::read_to_string(fixture.0.join(format!("{name}.m3u8"))).unwrap();
+
+        assert!(manifest.contains("#EXT-X-TARGETDURATION:8\n"), "{manifest}");
+        assert_eq!(manifest.matches("#EXT-X-DISCONTINUITY\n").count(), 1);
+        assert_eq!(
+            manifest.matches("#EXTINF:7.000000,").count(),
+            3,
+            "{manifest}"
+        );
+        assert_eq!(
+            manifest.matches("#EXTINF:6.000000,").count(),
+            2,
+            "{manifest}"
+        );
+    }
+}
+
+#[test]
+fn copy_resumes_at_the_next_common_keyframe_after_an_oversized_gop() {
+    let fixture = Fixture::new();
+    let mut packager = Packager::new(
+        fixture.config(2, 8),
+        Writer {
+            fail_rendition: None,
+        },
+    )
+    .unwrap();
+
+    packager.enable_stream_copy();
+
+    for frame in 0..100 {
+        for rendition in 0..2 {
+            let pts = frame * 40_000;
+            let key = matches!(frame, 0 | 25 | 75) || (rendition == 0 && frame == 50);
+
+            packager.write(packet(rendition * 2, pts, key)).unwrap();
+            packager
+                .write(packet(rendition * 2 + 1, pts, false))
+                .unwrap();
+        }
+
+        assert!(!packager.copy_stalled());
+    }
+
+    packager.finish().unwrap();
+
+    for name in ["v0", "v1"] {
+        let manifest = fs::read_to_string(fixture.0.join(format!("{name}.m3u8"))).unwrap();
+
+        assert_eq!(manifest.matches("#EXTINF:1.000000,").count(), 2);
+        assert_eq!(manifest.matches("#EXT-X-DISCONTINUITY\n").count(), 1);
+        assert!(manifest.contains(&format!(
+            "{name}_0.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:1.000000,\n{name}_1.ts"
+        )));
+        assert_eq!(
+            fs::read_to_string(fixture.0.join(format!("{name}_1.ts"))).unwrap(),
+            "3000000:25"
+        );
+    }
+}
+
 struct SharedWriter;
 
 impl SegmentWriter<()> for SharedWriter {
@@ -1062,6 +1369,41 @@ impl SegmentWriter<()> for SharedWriter {
 
         Ok(())
     }
+}
+
+#[test]
+fn copy_checks_actual_shared_audio_duration_before_choosing_a_cut() {
+    let fixture = Fixture::new();
+    let mut config = fixture.config(1, 8);
+    config.shared_audio = true;
+    let mut packager = Packager::new(config, SharedWriter).unwrap();
+
+    packager.enable_stream_copy();
+
+    // The 1.48 s video cut would include a whole audio packet ending at 1.50 s.
+    for frame in 0..=45 {
+        let pts = frame * 40_000;
+        let mut audio = packet(1, pts + 20_000, false);
+
+        if frame == 0 {
+            audio.pts_us = 0;
+            audio.dts_us = 0;
+            audio.duration_us = 60_000;
+        }
+
+        packager
+            .write(packet(0, pts, matches!(frame, 0 | 20 | 37 | 45)))
+            .unwrap();
+        packager.write(audio).unwrap();
+    }
+
+    let video = fs::read_to_string(fixture.0.join("v0.m3u8")).unwrap();
+    let audio = fs::read_to_string(fixture.0.join("audio.m3u8")).unwrap();
+
+    assert!(video.contains("#EXTINF:0.800000,"));
+    assert!(audio.contains("#EXTINF:0.820000,"));
+    assert!(audio.contains("#EXTINF:1.000000,"));
+    assert!(!video.contains("#EXT-X-DISCONTINUITY\n"));
 }
 
 #[test]

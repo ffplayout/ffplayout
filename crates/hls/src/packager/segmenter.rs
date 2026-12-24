@@ -25,6 +25,28 @@ const MAX_PACKETS: u64 = 262_144;
 const AUDIO_PACKETS_PER_SECOND: u64 = 96;
 const MPEGTS_WRAP: i64 = 1 << 33;
 
+/// HLS rounds EXTINF to the nearest integer when comparing it to TARGETDURATION.
+/// The returned duration in microseconds is an exclusive upper bound.
+pub fn copy_duration_limit_us(segment_us: i64) -> i64 {
+    segment_us.saturating_add(500_000)
+}
+
+/// Given ordered keyframe timestamps in microseconds, prefer the usual cut
+/// at or just past the target, then try shorter segments, longest first.
+pub fn copy_cut_candidates(
+    keys: impl DoubleEndedIterator<Item = i64> + Clone,
+    start: i64,
+    segment_us: i64,
+) -> impl Iterator<Item = i64> {
+    let target = start.saturating_add(segment_us);
+    let limit = start.saturating_add(copy_duration_limit_us(segment_us));
+
+    keys.clone()
+        .skip_while(move |&pts| pts < target)
+        .take_while(move |&pts| pts < limit)
+        .chain(keys.rev().filter(move |&pts| pts > start && pts < target))
+}
+
 struct BufferBudget {
     bytes: usize,
     packets: usize,
@@ -59,6 +81,7 @@ struct Rendition {
     name: String,
     first_key: Option<i64>,
     keyframes: VecDeque<(i64, i64)>,
+    latest_video_dts: Option<i64>,
     latest_audio: Option<i64>,
     codecs: String,
     resumed_codecs: Option<String>,
@@ -92,6 +115,8 @@ pub struct Packager<T, W> {
     cues: VecDeque<Cue>,
     cue_bytes: usize,
     segment_us: i64,
+    copy_limit_us: Option<i64>,
+    unpublished_video_dts: Option<(i64, i64)>,
     list_size: usize,
     start: Option<i64>,
     next_target: Option<i64>,
@@ -253,6 +278,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                 name,
                 first_key: None,
                 keyframes: VecDeque::new(),
+                latest_video_dts: None,
                 latest_audio: None,
                 codecs,
                 width,
@@ -543,6 +569,8 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             cues: VecDeque::new(),
             cue_bytes: 0,
             segment_us: i64::from(config.segment_seconds) * 1_000_000,
+            copy_limit_us: None,
+            unpublished_video_dts: None,
             list_size: config.list_size as usize,
             start: None,
             next_target: None,
@@ -585,6 +613,15 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
 
     pub fn has_published(&self) -> bool {
         self.published
+    }
+
+    /// Two full copy windows have passed without publishing a segment set.
+    /// Use media time so this also works during unpaced playout and recovery.
+    pub fn copy_stalled(&self) -> bool {
+        matches!(
+            (self.unpublished_video_dts, self.copy_limit_us),
+            (Some((first, latest)), Some(limit)) if latest.saturating_sub(first) >= 2 * limit
+        )
     }
 
     pub fn write_cue(&mut self, cue: Cue) -> Result<()> {
@@ -713,10 +750,33 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         );
         ensure!(packet.duration_us >= 0, "negative packet duration");
 
+        if self.copy_limit_us.is_some()
+            && self.start.is_none()
+            && ((is_video(stream) && packet_keyframe)
+                || self.bytes.saturating_add(packet.bytes) > self.buffer_budget.bytes
+                || self.packets.len() >= self.buffer_budget.packets)
+            && let Some(floor) = self.copy_video_progress()
+        {
+            // All variants have passed these timestamps without a common
+            // keyframe. Keep the leading variants' still-matchable GOPs.
+            self.discard_copy_before(floor);
+        }
+
         if let Some(track) = self.audio.iter_mut().find(|track| track.stream == stream) {
             track.latest_pts = Some(pts);
         } else if is_video(stream) {
             let rendition = &mut self.renditions[stream / 2];
+
+            if self.copy_limit_us.is_some() {
+                rendition.latest_video_dts = Some(dts);
+
+                // Count even packets discarded while awaiting a common keyframe.
+                if stream == 0 {
+                    let (_, latest) = self.unpublished_video_dts.get_or_insert((dts, dts));
+
+                    *latest = (*latest).max(dts);
+                }
+            }
 
             if packet.keyframe {
                 rendition.first_key.get_or_insert(pts);
@@ -740,75 +800,258 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         );
         self.packets.push(packet);
 
-        if self.start.is_none() {
-            let common = self.renditions[0].keyframes.iter().find_map(|&(pts, _)| {
-                let cuts = self
-                    .renditions
-                    .iter()
-                    .map(|rendition| {
-                        rendition
-                            .keyframes
-                            .iter()
-                            .find(|(key, _)| *key == pts)
-                            .map(|(_, dts)| *dts)
-                    })
-                    .collect::<Option<Vec<_>>>();
-
-                cuts.map(|cuts| (pts, cuts))
-            });
-
-            if let Some((start, cuts)) = common {
-                let next_target = self.target_after(start)?;
-
-                if self.program_date_time && self.wall_anchor.is_none() {
-                    self.anchor_program_date_time(start, now())?;
-                }
-
-                // Reconnects may first encounter different scene-cut keyframes.
-                // Join the first common keyframe and discard preceding media.
-                self.packets.retain(|packet| {
-                    if is_video(packet.stream) {
-                        packet.dts_us >= cuts[packet.stream / 2]
-                    } else {
-                        packet.pts_us >= start
-                    }
-                });
-                self.bytes = self.packets.iter().map(|packet| packet.bytes).sum();
-                self.start = Some(start);
-                self.next_target = Some(next_target);
+        if self.start.is_none()
+            && is_video(stream)
+            && packet_keyframe
+            && let Some((start, cuts)) = self.first_common_keyframe()
+        {
+            if self.program_date_time && self.wall_anchor.is_none() {
+                self.anchor_program_date_time(start, now())?;
             }
+
+            self.join_at(start, &cuts)?;
+        }
+
+        if let Some(limit) = self.copy_limit_us
+            && let Some(start) = self.start
+            && (!is_video(stream)
+                || packet_keyframe
+                || dts.saturating_sub(start) >= copy_duration_limit_us(self.segment_us))
+            && self
+                .next_target
+                .is_some_and(|target| pts >= target || dts >= target)
+        {
+            self.advance_copy(limit, None)?;
         }
 
         if let Some(start) = self.start {
             ensure!(
-                pts.saturating_sub(start) <= self.segment_us * 3 + 5_000_000,
+                pts.saturating_sub(start)
+                    <= (self.segment_us * 3).max(self.copy_limit_us.unwrap_or(0)) + 5_000_000,
                 "native HLS could not find aligned segment boundaries"
             );
 
             // Only keyframes and audio progress can make a boundary ready.
-            if (!is_video(stream) || packet_keyframe)
+            if self.copy_limit_us.is_none()
+                && (!is_video(stream) || packet_keyframe)
                 && let Some((end, cuts)) = self.next_boundary(start)
             {
-                let next_target = self.target_after(end)?;
-
-                self.publish(end, Some(&cuts))?;
-                self.start = Some(end);
-                self.next_target = Some(next_target);
-
-                for rendition in &mut self.renditions {
-                    rendition.keyframes.retain(|(pts, _)| *pts >= end);
-                }
+                self.publish_cut(end, &cuts)?;
             }
         }
 
         Ok(())
     }
 
+    fn common_cut(&self, pts: i64) -> Option<Vec<i64>> {
+        self.renditions
+            .iter()
+            .map(|rendition| {
+                rendition
+                    .keyframes
+                    .iter()
+                    .find(|(key, _)| *key == pts)
+                    .map(|(_, dts)| *dts)
+            })
+            .collect()
+    }
+
+    fn first_common_keyframe(&self) -> Option<(i64, Vec<i64>)> {
+        self.renditions[0]
+            .keyframes
+            .iter()
+            .find_map(|&(pts, _)| self.common_cut(pts).map(|cuts| (pts, cuts)))
+    }
+
+    // Reconnects may first encounter different scene-cut keyframes.
+    // Join the first common keyframe and discard preceding media.
+    fn join_at(&mut self, start: i64, cuts: &[i64]) -> Result<()> {
+        let next_target = self.target_after(start)?;
+
+        self.packets.retain(|packet| {
+            if packet.stream < cuts.len() * 2 && packet.stream.is_multiple_of(2) {
+                packet.dts_us >= cuts[packet.stream / 2]
+            } else {
+                packet.pts_us >= start
+            }
+        });
+        self.bytes = self.packets.iter().map(|packet| packet.bytes).sum();
+        self.start = Some(start);
+        self.next_target = Some(next_target);
+
+        Ok(())
+    }
+
+    fn publish_cut(&mut self, end: i64, cuts: &[i64]) -> Result<()> {
+        let next_target = self.target_after(end)?;
+
+        self.publish(end, Some(cuts))?;
+        self.start = Some(end);
+        self.next_target = Some(next_target);
+
+        for rendition in &mut self.renditions {
+            rendition.keyframes.retain(|(pts, _)| *pts >= end);
+        }
+
+        Ok(())
+    }
+
     fn target_after(&self, pts: i64) -> Result<i64> {
+        if self.copy_limit_us.is_some() {
+            return pts
+                .checked_add(self.segment_us)
+                .context("HLS target timestamp overflow");
+        }
+
         pts.div_euclid(self.segment_us)
             .checked_add(1)
             .and_then(|slot| slot.checked_mul(self.segment_us))
             .context("HLS target timestamp overflow")
+    }
+
+    // A reordered PTS can cross the limit before a valid keyframe arrives.
+    // Use the slowest decode timestamp, waiting until every variant has one.
+    fn copy_video_progress(&self) -> Option<i64> {
+        self.renditions
+            .iter()
+            .map(|rendition| rendition.latest_video_dts)
+            .min()
+            .flatten()
+    }
+
+    fn advance_copy(&mut self, duration_limit: i64, tail: Option<i64>) -> Result<()> {
+        while let (Some(start), Some(target)) = (self.start, self.next_target) {
+            let limit = start.saturating_add(duration_limit);
+            let preferred_limit = start.saturating_add(copy_duration_limit_us(self.segment_us));
+            let tail_fits =
+                tail.is_some_and(|end| end < limit && self.copy_audio_fits(start, None));
+
+            if tail_fits && tail.is_some_and(|end| end < preferred_limit) {
+                break;
+            }
+
+            let progress = self.copy_video_progress();
+            let try_shorter = tail.is_some() || progress.is_some_and(|dts| dts >= preferred_limit);
+            let exhausted = match tail {
+                Some(_) => !tail_fits,
+                None => progress.is_some_and(|dts| dts >= limit),
+            };
+            let keys = self.renditions[0].keyframes.iter().map(|&(pts, _)| pts);
+
+            // On resume an older window may allow a longer GOP. Use that
+            // headroom only after trying the configured cadence.
+            let longer = (try_shorter && preferred_limit < limit)
+                .then(|| keys.clone())
+                .into_iter()
+                .flatten()
+                .filter(|&pts| (preferred_limit..limit).contains(&pts));
+            let mut selected = None;
+
+            for pts in copy_cut_candidates(keys, start, self.segment_us).chain(longer) {
+                if !try_shorter && (pts < target || !self.audio_reached(pts)) {
+                    return Ok(());
+                }
+
+                let Some(cuts) = self.common_cut(pts) else {
+                    continue;
+                };
+
+                if try_shorter && tail.is_none() && !self.audio_reached(pts) {
+                    return Ok(());
+                }
+
+                if self.copy_audio_fits(start, Some(pts)) {
+                    selected = Some((pts, cuts));
+                    break;
+                }
+            }
+
+            if let Some((end, cuts)) = selected {
+                self.publish_cut(end, &cuts)?;
+            } else if exhausted {
+                self.skip_copy_gap(start, limit)?;
+            } else {
+                break;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn audio_reached(&self, pts: i64) -> bool {
+        if self.audio.is_empty() {
+            return self
+                .renditions
+                .iter()
+                .all(|rendition| rendition.latest_audio.is_some_and(|audio| audio >= pts));
+        }
+
+        self.audio
+            .iter()
+            .all(|track| track.latest_pts.is_some_and(|audio| audio >= pts))
+    }
+
+    // Audio-only playlists use the actual sample interval. The last AAC or
+    // Opus packet may extend past an otherwise valid video boundary.
+    fn copy_audio_fits(&self, start: i64, cut: Option<i64>) -> bool {
+        self.audio.iter().all(|track| {
+            let mut packets = self.packets.iter().filter(|packet| {
+                packet.stream == track.stream
+                    && packet.pts_us >= start
+                    && cut.is_none_or(|end| packet.pts_us < end)
+            });
+            let Some(first) = packets.next() else {
+                // publish_tail skips a final video sliver without an audio sample.
+                return cut.is_none();
+            };
+            let last = packets.next_back().unwrap_or(first);
+            let end = last.pts_us.saturating_add(last.duration_us);
+
+            end.saturating_sub(first.pts_us)
+                < copy_duration_limit_us(track.playlist.target_duration_us())
+        })
+    }
+
+    fn skip_copy_gap(&mut self, start: i64, limit: i64) -> Result<()> {
+        log::warn!(
+            "Native HLS stream copy has no usable common cut after {start} µs within the target duration, resuming at the next common keyframe"
+        );
+        self.discontinuity = true;
+
+        for rendition in &mut self.renditions {
+            rendition.keyframes.retain(|(pts, _)| *pts > start);
+        }
+
+        if let Some((pts, cuts)) = self.first_common_keyframe() {
+            return self.join_at(pts, &cuts);
+        }
+
+        // Release the oversized GOP now. A faster rendition may already
+        // have delivered the start of the next one.
+        self.start = None;
+        self.next_target = None;
+        self.discard_copy_before(limit);
+
+        Ok(())
+    }
+
+    fn discard_copy_before(&mut self, floor: i64) {
+        for rendition in &mut self.renditions {
+            rendition.keyframes.retain(|(pts, _)| *pts >= floor);
+            rendition.first_key = rendition.keyframes.front().map(|&(pts, _)| pts);
+        }
+
+        self.packets.retain(|packet| {
+            if packet.stream < self.renditions.len() * 2 && packet.stream.is_multiple_of(2) {
+                self.renditions[packet.stream / 2]
+                    .keyframes
+                    .front()
+                    .is_some_and(|&(_, dts)| packet.dts_us >= dts)
+            } else {
+                packet.pts_us >= floor
+            }
+        });
+        self.bytes = self.packets.iter().map(|packet| packet.bytes).sum();
     }
 
     fn next_boundary(&self, start: i64) -> Option<(i64, Vec<i64>)> {
@@ -821,37 +1064,18 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                 continue;
             }
 
-            let audio_ready = if self.audio.is_empty() {
-                self.renditions
-                    .iter()
-                    .all(|rendition| rendition.latest_audio.is_some_and(|audio| audio >= pts))
-            } else {
-                // Both sides of the cut must contain audio in every track.
-                self.audio.iter().all(|track| {
-                    track.latest_pts.is_some_and(|latest| latest >= pts)
-                        && self.packets.iter().any(|packet| {
-                            packet.stream == track.stream && (start..pts).contains(&packet.pts_us)
-                        })
+            // Both sides of the cut must contain audio in every track.
+            if !self.audio_reached(pts)
+                || !self.audio.iter().all(|track| {
+                    self.packets.iter().any(|packet| {
+                        packet.stream == track.stream && (start..pts).contains(&packet.pts_us)
+                    })
                 })
-            };
-
-            if !audio_ready {
+            {
                 continue;
             }
 
-            let cuts = self
-                .renditions
-                .iter()
-                .map(|rendition| {
-                    rendition
-                        .keyframes
-                        .iter()
-                        .find(|(key, _)| *key == pts)
-                        .map(|(_, dts)| *dts)
-                })
-                .collect::<Option<Vec<_>>>();
-
-            if let Some(cuts) = cuts {
+            if let Some(cuts) = self.common_cut(pts) {
                 return Some((pts, cuts));
             }
         }
@@ -1148,6 +1372,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         }
 
         self.published = true;
+        self.unpublished_video_dts = None;
         self.cues.retain(|cue| cue.end_ms > end / 1000);
         self.cue_bytes = self.cues.iter().map(|cue| cue.text.len()).sum();
         self.sequence = self
@@ -1201,6 +1426,17 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
         for (rendition, bandwidth) in self.renditions.iter_mut().zip(bandwidths) {
             rendition.bandwidth = bandwidth;
         }
+    }
+
+    /// Copied packets have source-defined GOPs, independent of the program grid.
+    pub fn enable_stream_copy(&mut self) {
+        // All playlists validate the common video interval before publication.
+        self.copy_limit_us = self
+            .playlists()
+            .map(Playlist::target_duration_us)
+            .min()
+            .map(copy_duration_limit_us);
+        self.track_copy_codecs();
     }
 
     pub fn track_copy_codecs(&mut self) {
@@ -1456,6 +1692,7 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
             }
             rendition.first_key = None;
             rendition.keyframes.clear();
+            rendition.latest_video_dts = None;
             rendition.latest_audio = None;
         }
 
@@ -1483,6 +1720,16 @@ impl<T, W: SegmentWriter<T>> Packager<T, W> {
                 boundary_us.map_or(end, |boundary| end.max(boundary))
             } else {
                 end
+            };
+
+            if let Some(limit) = self.copy_limit_us {
+                let result = self.advance_copy(limit, Some(end));
+                self.failed = result.is_err();
+                result?;
+            }
+
+            let Some(start) = self.start else {
+                return Ok(());
             };
 
             // At shutdown a final sub-AAC-frame video tail can have no new

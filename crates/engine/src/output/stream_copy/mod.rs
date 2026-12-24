@@ -1502,7 +1502,7 @@ impl Destination {
             (*segment_seconds, *list_size),
             (resources, copy_audio),
         )?;
-        writer.track_copy_codecs();
+        writer.enable_stream_copy();
         let shared_bitrate = variants
             .first()
             .filter(|_| shared_audio)

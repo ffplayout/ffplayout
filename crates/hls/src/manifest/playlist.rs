@@ -265,6 +265,10 @@ impl Playlist {
         !self.segments.is_empty() && u64::from(segment_seconds) > self.target_duration
     }
 
+    pub fn target_duration_us(&self) -> i64 {
+        self.target_duration as i64 * 1_000_000
+    }
+
     pub fn reset_with_target(&mut self, sequence: u64, segment_seconds: u32) {
         self.reset_history(sequence);
         self.target_duration = u64::from(segment_seconds);

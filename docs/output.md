@@ -474,9 +474,20 @@ started use the normal channel recovery path.
 Copy mode selects the first video track and the configured source audio track
 number, counting audio tracks from 1. In-points use the
 preceding video keyframe, so prepare source cuts at independent keyframes for
-precise scheduling. Out-points use whole packets. Match the source GOP
-interval to the HLS segment duration. A configured filler file must have
+precise scheduling. Out-points use whole packets. A configured filler file must have
 compatible video parameters to cover a short video tail.
+
+For native HLS copy, use closed GOPs with aligned keyframes across all variants
+at least as often as the segment duration. If a seek, a shortened filler or a
+broadcast-day change would make a segment too long, ffplayout cuts at the last
+usable common keyframe before the target. For example, a 5.64-second filler
+can be followed by regular six-second segments. If no valid cut is possible,
+ffplayout skips the affected video and audio together and marks the next
+decodable segment with `EXT-X-DISCONTINUITY`. Repeatedly oversized GOPs can
+therefore leave gaps in playback. If video advances for twice the permitted
+segment duration without a new publication, the affected output reports
+`failed`. It keeps looking for a usable cut and returns to `running` when
+it publishes the next segment set.
 
 By default, native HLS copy supports one video variant, with muxed or shared audio. Changes in
 track parameters create an HLS discontinuity and, for fMP4, a new initialization
@@ -540,8 +551,9 @@ clock. A compatible HLS master with variants in the configured order,
 matching codecs, frame rate, resolution and audio topology can then be
 copied if the in-point is a common keyframe, the packets cover the
 requested interval through the out-point, and common keyframes meet the
-configured segment duration. For long VOD clips, ffplayout samples cuts near
-the start and middle and checks the end of the requested interval. The
+configured segment duration. For long VOD clips, ffplayout checks the first
+GOP, the interval between common keyframes around the midpoint and the
+end of the requested interval. The
 packager checks segment alignment during playback. A gap between probe
 windows may therefore surface only during playback.
 ffplayout transcodes the first variant and its

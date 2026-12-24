@@ -461,6 +461,10 @@ fn check_codec_switch(directory: &Path, alternative: &Path) {
 }
 
 fn assert_copy_fragments_decode(directory: &Path, manifest: &str) {
+    check_copy_fragments(directory, manifest, |_| {});
+}
+
+fn check_copy_fragments(directory: &Path, manifest: &str, mut inspect: impl FnMut(&Path)) {
     let mut init = None;
     let sample = directory.join("isolated-fragment.mp4");
 
@@ -475,6 +479,7 @@ fn assert_copy_fragments_decode(directory: &Path, manifest: &str) {
 
             media.extend(fs::read(directory.join(line)).unwrap());
             fs::write(&sample, media).unwrap();
+            inspect(&sample);
 
             let result = std::process::Command::new("ffmpeg")
                 .args(["-v", "error", "-xerror", "-i"])
@@ -692,6 +697,335 @@ fn a_failed_copy_destination_does_not_stop_a_healthy_destination() {
             .packets()
             .any(|(stream, _)| stream.parameters().medium() == media::Type::Video)
     );
+}
+
+#[test]
+fn native_hls_copy_reports_stalled_publication_and_recovers() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("gaps.mp4");
+    let playlist = directory.path().join("copy.m3u8");
+    let prepared = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=size=160x96:rate=25:duration=14",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=stereo:d=14",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-g",
+            "200",
+            "-force_key_frames",
+            "0,2,6,10,12",
+            "-bf",
+            "0",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&source)
+        .output()?;
+
+    ensure!(
+        prepared.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prepared.stderr)
+    );
+
+    let target = CopyTarget::Hls {
+        path: playlist.to_string_lossy().into_owned(),
+        segment_seconds: 2,
+        list_size: 6,
+    };
+    let config = OutputConfig::new(160, 96, 25, 48_000);
+    let status = config.output_status.clone();
+    let mut copy = StreamCopy::new(vec![(1, target, config)], PlaybackControl::default())?;
+    let options = SourceInputOptions::default();
+    let source = source.to_str().unwrap();
+    let wait_for = |phase: &str| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+
+        while status.snapshot()[&1].phase != phase {
+            assert!(
+                Instant::now() < deadline,
+                "expected {phase}, got {:?}",
+                status.snapshot()
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    copy.paced = false;
+    assert!(copy.play_clip(source, &options, 0.0, 10.0)?);
+    wait_for("failed");
+    assert!(status.snapshot()[&1].error.is_some());
+    assert_eq!(
+        fs::read_to_string(&playlist)?.matches("#EXTINF:").count(),
+        1
+    );
+
+    assert!(copy.play_clip(source, &options, 10.0, 4.0)?);
+    wait_for("running");
+    assert!(status.snapshot()[&1].error.is_none());
+    assert_eq!(
+        fs::read_to_string(&playlist)?.matches("#EXTINF:").count(),
+        2
+    );
+    copy.finish()?;
+
+    Ok(())
+}
+
+#[test]
+fn native_hls_copy_continues_after_joining_a_clip_between_keyframes() -> Result<()> {
+    check_native_hls_copy_after_off_grid_cut(&[(2.7, 5.3), (0.0, 12.0)], &[5.3, 6.0, 6.0])
+}
+
+#[test]
+fn native_hls_copy_continues_after_shortening_the_startup_filler() -> Result<()> {
+    check_native_hls_copy_after_off_grid_cut(&[(0.0, 5.64), (0.0, 12.0)], &[5.64, 6.0, 6.0])
+}
+
+#[test]
+fn native_hls_copy_continues_across_a_broadcast_day_cut_between_keyframes() -> Result<()> {
+    check_native_hls_copy_after_off_grid_cut(
+        &[(0.0, 8.0), (0.0, 3.32), (0.0, 12.0)],
+        &[6.0, 5.32, 6.0, 6.0],
+    )
+}
+
+fn check_native_hls_copy_after_off_grid_cut(clips: &[(f64, f64)], expected: &[f64]) -> Result<()> {
+    const AAC_FRAME_US: i64 = 1_024_000_000_u64.div_ceil(44_100) as i64;
+
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("closed-gop.mp4");
+    let playlist = directory.path().join("copy.m3u8");
+    let prepared = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x96:rate=25:duration=12",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=44100:cl=stereo:d=12",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-g",
+            "50",
+            "-sc_threshold",
+            "0",
+            "-bf",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&source)
+        .output()
+        .context("generating the closed-GOP copy fixture")?;
+
+    assert!(
+        prepared.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prepared.stderr)
+    );
+
+    let fragmented = directory.path().join("fmp4");
+
+    fs::create_dir(&fragmented)?;
+
+    let target = |playlist: &Path| CopyTarget::Hls {
+        path: playlist.to_string_lossy().into_owned(),
+        segment_seconds: 6,
+        list_size: 10,
+    };
+    let config = OutputConfig::new(160, 96, 25, 44_100);
+    let shared = config.clone().with_muxer_options(
+        [
+            ("hls_segment_type".into(), "fmp4".into()),
+            ("hls_shared_audio".into(), "1".into()),
+        ]
+        .into(),
+    );
+    let mut copy = StreamCopy::new(
+        vec![
+            (1, target(&playlist), config),
+            (2, target(&fragmented.join("video.m3u8")), shared),
+        ],
+        PlaybackControl::default(),
+    )?;
+    let options = SourceInputOptions::default();
+    let mut scheduled_end = 0;
+    let mut clip_ends = Vec::new();
+
+    // Supply the seek and remaining slot durations the playlist hands to
+    // StreamCopy, with pacing disabled so scheduler jitter cannot alter the cuts.
+    copy.paced = false;
+
+    let playback = clips
+        .iter()
+        .try_for_each(|&(seek, duration)| -> Result<()> {
+            assert!(copy.play_clip(source.to_str().unwrap(), &options, seek, duration)?);
+            scheduled_end += (duration * 1_000_000.0).round() as i64;
+            clip_ends.push((copy.timeline, scheduled_end));
+
+            Ok(())
+        });
+
+    // Prefer the worker's segmenter error over the producer's disconnect error.
+    copy.finish().context("finishing native HLS copy")?;
+    playback?;
+
+    for (actual, scheduled) in clip_ends {
+        assert!(
+            (actual - scheduled).abs() <= 40_000,
+            "{actual} vs {scheduled}"
+        );
+    }
+
+    let manifest = fs::read_to_string(&playlist)?;
+    let mut durations = Vec::new();
+    let mut segments = 0;
+
+    assert!(
+        manifest
+            .lines()
+            .any(|line| line == "#EXT-X-TARGETDURATION:6"),
+        "{manifest}"
+    );
+
+    for line in manifest.lines() {
+        if let Some(duration) = line.strip_prefix("#EXTINF:") {
+            let duration = duration.trim_end_matches(',').parse::<f64>()?;
+
+            durations.push(duration);
+        } else if line.ends_with(".ts") {
+            let path = directory.path().join(line);
+            let mut input = format::input(&path)?;
+            let mut video = None;
+            let mut audio = None;
+
+            for (track, packet) in input.packets() {
+                let pts = packet
+                    .pts()
+                    .map(|pts| pts.rescale(track.time_base(), rescale::TIME_BASE));
+
+                match track.parameters().medium() {
+                    media::Type::Video if video.is_none() => {
+                        assert!(packet.is_key(), "segment {line} starts between keyframes");
+                        video = pts;
+                    }
+                    media::Type::Audio if audio.is_none() => audio = pts,
+                    _ => {}
+                }
+
+                if video.is_some() && audio.is_some() {
+                    break;
+                }
+            }
+
+            let skew = video.context("segment has no video PTS")?
+                - audio.context("segment has no audio PTS")?;
+
+            // MPEG-TS timestamps are quantized to 90 kHz (one tick is 11.1 µs).
+            assert!(
+                skew.abs() <= AAC_FRAME_US + 12,
+                "segment {line} starts with {skew} µs A/V skew"
+            );
+
+            let decoded = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-xerror", "-i"])
+                .arg(&path)
+                .args(["-f", "null", "-"])
+                .output()?;
+
+            assert!(
+                decoded.status.success(),
+                "{line}: {}",
+                String::from_utf8_lossy(&decoded.stderr)
+            );
+            segments += 1;
+        }
+    }
+
+    assert_eq!(segments, expected.len(), "{manifest}");
+    assert_eq!(durations, expected, "{manifest}");
+    assert!(!manifest.contains("#EXT-X-DISCONTINUITY\n"), "{manifest}");
+
+    let mut video_starts = Vec::new();
+
+    for name in ["video", "audio"] {
+        let manifest = fs::read_to_string(fragmented.join(format!("{name}.m3u8")))?;
+        let durations = manifest
+            .lines()
+            .filter_map(|line| line.strip_prefix("#EXTINF:"))
+            .map(|value| value.trim_end_matches(',').parse::<f64>())
+            .collect::<Result<Vec<_>, _>>()?;
+
+        assert_eq!(durations.len(), expected.len(), "{manifest}");
+        assert!(!manifest.contains("#EXT-X-DISCONTINUITY\n"), "{manifest}");
+        assert!(manifest.contains("#EXT-X-TARGETDURATION:6\n"), "{manifest}");
+        assert_eq!(
+            manifest.matches(".m4s\n").count(),
+            expected.len(),
+            "{manifest}"
+        );
+
+        for (&actual, &expected) in durations.iter().zip(expected) {
+            // Both edges can fall between complete AAC frames at a clip cut.
+            let tolerance = if name == "audio" {
+                2.0 * 1024.0 / 44_100.0
+            } else {
+                0.0
+            };
+
+            assert!((actual - expected).abs() <= tolerance, "{manifest}");
+        }
+
+        let mut index = 0;
+
+        check_copy_fragments(&fragmented, &manifest, |path| {
+            let mut input = format::input(path).unwrap();
+            let (stream, packet) = input.packets().next().unwrap();
+            let pts = packet
+                .pts()
+                .unwrap()
+                .rescale(stream.time_base(), rescale::TIME_BASE);
+
+            if name == "video" {
+                assert_eq!(stream.parameters().medium(), media::Type::Video);
+                assert!(packet.is_key());
+                video_starts.push(pts);
+            } else {
+                assert_eq!(stream.parameters().medium(), media::Type::Audio);
+
+                let skew = video_starts[index] - pts;
+
+                assert!(
+                    skew.abs() <= AAC_FRAME_US + 1,
+                    "fMP4 segment {index} starts with {skew} µs A/V skew"
+                );
+            }
+
+            index += 1;
+        });
+        assert_eq!(index, expected.len());
+    }
+
+    Ok(())
 }
 
 #[test]
@@ -1737,6 +2071,23 @@ fn configured_single_hls_profile_copies_matching_mp4() {
     );
     assert!(!copy.ladder_transcoded);
     assert_eq!(copy.timeline, 4_000_000);
+
+    // A shortened slot puts the next file's two-second GOPs off the
+    // program grid. The next clip still fits without transcoding.
+    for duration in [1.0, 4.0] {
+        assert!(
+            copy.play_clip(
+                source.to_str().unwrap(),
+                &SourceInputOptions::default(),
+                0.0,
+                duration,
+            )
+            .unwrap()
+        );
+        assert!(!copy.ladder_transcoded);
+    }
+
+    assert_eq!(copy.timeline, 9_000_000);
     copy.finish().unwrap();
 }
 
@@ -2004,7 +2355,22 @@ fn configured_ladder_transcodes_a_reordered_out_point_before_publishing() {
 
 #[test]
 fn long_fixed_ladder_copies_beyond_the_packet_probe_budget() -> Result<()> {
+    check_long_fixed_ladder(false)
+}
+
+#[test]
+fn long_fixed_ladder_transcodes_when_a_long_gop_straddles_the_middle() -> Result<()> {
+    check_long_fixed_ladder(true)
+}
+
+fn check_long_fixed_ladder(missing_middle_key: bool) -> Result<()> {
     let directory = tempfile::tempdir()?;
+    let keyframes = (0..68)
+        .step_by(2)
+        .filter(|&second| !missing_middle_key || second != 32)
+        .map(|second| second.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
     let input = directory.path().join("input");
     let output = directory.path().join("output");
 
@@ -2032,7 +2398,9 @@ fn long_fixed_ladder_copies_beyond_the_packet_probe_budget() -> Result<()> {
                 "-preset",
                 "ultrafast",
                 "-g",
-                "50",
+                "200",
+                "-force_key_frames",
+                &keyframes,
                 "-bf",
                 "0",
                 "-c:a",
@@ -2068,6 +2436,10 @@ fn long_fixed_ladder_copies_beyond_the_packet_probe_budget() -> Result<()> {
         )?;
 
         let mut copy = fixed_test_output(&target);
+        if let CopyTarget::Hls { list_size, .. } = &mut copy.destinations[0].target {
+            *list_size = 40;
+        }
+
         copy.paced = false;
         copy.fixed_variants[0].width = 160;
         copy.fixed_variants[0].height = 96;
@@ -2082,8 +2454,24 @@ fn long_fixed_ladder_copies_beyond_the_packet_probe_budget() -> Result<()> {
             0.0,
             66.0
         )?);
-        assert!(!copy.ladder_transcoded, "{container}");
+        assert_eq!(copy.ladder_transcoded, missing_middle_key, "{container}");
         assert_eq!(copy.timeline, 66_000_000);
+
+        if missing_middle_key {
+            copy.finish()?;
+
+            // The interval from 30 to 34 seconds must survive the fallback.
+            let manifest = fs::read_to_string(target.join("primary.m3u8"))?;
+            let duration = manifest
+                .lines()
+                .filter_map(|line| line.strip_prefix("#EXTINF:"))
+                .map(|value| value.trim_end_matches(',').parse::<f64>().unwrap())
+                .sum::<f64>();
+
+            assert!((duration - 66.0).abs() <= 0.04, "{container}: {manifest}");
+            assert!(!manifest.contains("#EXT-X-DISCONTINUITY\n"), "{manifest}");
+            continue;
+        }
 
         // A short cut beyond the initial 4096 packets must stay in copy mode.
         assert!(copy.play_clip(

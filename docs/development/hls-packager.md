@@ -17,9 +17,9 @@ writes PAT/PMT and marks initial transport continuity counters for each fresh
 TS muxer. It closes and renames temporary segment files before the packager
 publishes playlists. Segment boundaries use common keyframes across all
 renditions and matching audio progress, rather than wall-clock file events.
-Nominal targets are multiples of the configured segment length on the shared
-program timestamp grid. Joining between grid points produces a shorter first
-segment; late cuts do not shift subsequent targets. EXTINF describes the actual
+For encoded output, nominal targets are multiples of the configured segment length
+on the shared program timestamp grid. Joining between grid points produces a shorter
+first segment. Late cuts do not shift subsequent targets. EXTINF describes the actual
 presentation interval. Fresh playlists use the configured segment length as the
 fixed TARGETDURATION, with HLS nearest-integer rounding tolerance: for a six-second
 target, 6.48 seconds is allowed but 6.5 seconds is rejected before writing media
@@ -28,6 +28,28 @@ also remain subject to the existing buffer and wait limits.
 Closed-GOP encoders receive forced I-frames on the common program-PTS grid,
 so scene cuts cannot shift each rendition onto a different schedule. Frame
 references share pixel buffers; forcing picture metadata does not copy pixels.
+
+In stream copy, each target is one segment duration after the actual start.
+The packager prefers the first common keyframe at or after the target within
+the rounding limit. Once all video tracks have reached that limit in decode
+order, or the interval ends, it can instead use the latest earlier common
+keyframe. Audio-only segments must also fit using their actual sample spans.
+Packets after a shorter cut remain buffered on the same program clock.
+When a resumed window has a larger TARGETDURATION, the packager first tries
+the configured cadence. If no such cut fits, a longer GOP can use the
+smallest published limit across all tracks.
+If there is no usable cut, the packager discards the unpublishable interval
+across tracks and resumes at a common keyframe with a discontinuity. While
+waiting it discards obsolete GOPs and audio based on the slowest video
+track's decode progress, preserving pending keyframes from faster tracks.
+The playlist sequence and target duration remain intact.
+
+Copy outputs report `running` only after the first successful publication.
+If the primary video DTS advances by twice the effective duration limit
+(including the rounding allowance) without a publication, the destination
+reports `failed` until a complete segment set is published again. With a
+six-second target this takes 13 seconds of video. The channel watchdog
+continues to track program progress independently of each destination.
 
 Existing encoding groups, destination workers and bounded queues are reused.
 A slow or failed native destination retains existing output failure isolation.
@@ -39,8 +61,9 @@ Each native HLS output can buffer up to 256 MiB of compressed packet payload
 and 262144 packets. Concurrent outputs contribute independently, and packet
 metadata, subtitles, and muxer allocations add to this memory. The estimate
 uses two segment durations. At sustained high bitrate, a delayed common keyframe
-can exhaust the budget before the separate boundary timeout (three segment
-durations plus five seconds of media time).
+can exhaust the budget before the separate boundary timeout. The timeout
+allows three segment durations plus five seconds of media time. In copy
+mode it also allows for a larger retained segment limit plus five seconds.
 
 ## Selection and rollout
 

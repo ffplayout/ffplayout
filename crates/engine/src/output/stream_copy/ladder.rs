@@ -664,7 +664,17 @@ impl LadderInput {
             .context("seeking HLS copy probe")
     }
 
-    fn verify_cut(&mut self, ladder: &Ladder, target: i64) -> Result<()> {
+    fn verify_cut(
+        &mut self,
+        ladder: &Ladder,
+        origin: i64,
+        sample: i64,
+        segment_us: i64,
+    ) -> Result<()> {
+        let limit = ff_hls::copy_duration_limit_us(segment_us);
+        // aligned_prefix already proved the in-point. A later sample must
+        // establish its own preceding common keyframe in decode order.
+        let mut previous = (sample == origin).then_some(origin);
         let mut keys = vec![std::collections::BTreeSet::new(); ladder.variants.len()];
         let mut bytes = 0usize;
 
@@ -685,16 +695,31 @@ impl LadderInput {
 
             let pts = packet.pts().context("missing HLS keyframe timestamp")?;
 
-            if pts < target {
+            if pts < origin {
                 continue;
             }
 
-            ensure!(pts - target < 500_000, "HLS source keyframe is too late");
             keys[index / 2].insert(pts);
 
-            if keys.iter().all(|variant| variant.contains(&pts)) {
-                return Ok(());
+            if !keys.iter().all(|variant| variant.contains(&pts)) {
+                continue;
             }
+
+            // At a keyframe exactly on the sample, check both adjacent GOPs.
+            if pts >= sample && pts > origin {
+                let start = previous.context("no common keyframe before the HLS probe point")?;
+
+                ensure!(
+                    pts.saturating_sub(start) < limit,
+                    "HLS source keyframe is too late"
+                );
+
+                if pts > sample {
+                    return Ok(());
+                }
+            }
+
+            previous = Some(pts);
         }
 
         anyhow::bail!("no aligned HLS keyframe in probe window")
@@ -954,7 +979,7 @@ fn play_inner(
                 Ladder::new(&probe, &source_variants, output_stem).map(|ladder| (probe, ladder))?,
                 origin,
                 length,
-                fixed.then_some((copy.timeline, segment_us)),
+                fixed.then_some(segment_us),
                 seek > 0.0,
                 None,
             )
@@ -1031,7 +1056,7 @@ fn probe_single_clip(
         (probe, ladder.clone()),
         origin,
         length,
-        Some((copy.timeline, segment_us)),
+        Some(segment_us),
         source.seek > 0.0,
         Some(deadline),
     )?;
@@ -1197,7 +1222,7 @@ fn verify_copy_interval(
     (input, mut ladder): (format::context::Input, Ladder),
     origin: i64,
     length: i64,
-    program_grid: Option<(i64, i64)>,
+    segment_us: Option<i64>,
     seeked: bool,
     full_probe_deadline: Option<Instant>,
 ) -> Result<i64> {
@@ -1208,9 +1233,7 @@ fn verify_copy_interval(
     // order. The packager still checks every common boundary during playout.
     let mut reader = LadderInput::prepare(input, &mut ladder, false)?;
     let mut window_start = origin;
-    let mut grid = program_grid;
-
-    let short_interval = program_grid.map_or(length <= 4_000_000, |(_, segment)| {
+    let short_interval = segment_us.map_or(length <= 4_000_000, |segment| {
         length <= segment * 3 + 1_000_000
     });
 
@@ -1218,32 +1241,26 @@ fn verify_copy_interval(
         if seeked {
             reader.seek_probe(origin.saturating_sub(500_000))?;
         }
-    } else if let Some((program_start, segment)) = program_grid {
-        let first = segment - program_start.rem_euclid(segment);
-        let middle = first + ((length / 2 - first) / segment) * segment;
-
-        for offset in [first, middle] {
-            let target = origin + offset;
-
-            if offset != first || seeked {
-                reader.seek_probe(target.saturating_sub(500_000).max(origin))?;
-            }
-
-            reader.verify_cut(&ladder, target)?;
+    } else if let Some(segment) = segment_us {
+        if seeked {
+            reader.seek_probe(origin.saturating_sub(500_000))?;
         }
 
-        let last = first + ((length - first - 1) / segment) * segment;
-        let offset = last - segment;
+        reader.verify_cut(&ladder, origin, origin, segment)?;
 
-        window_start = origin + offset;
-        grid = Some((program_start + offset, segment));
+        let middle = origin + length / 2;
+        let lookback = ff_hls::copy_duration_limit_us(segment);
+
+        reader.seek_probe(middle.saturating_sub(lookback).max(origin))?;
+        reader.verify_cut(&ladder, origin, middle, segment)?;
+
+        window_start = end - 2 * segment;
         reader.seek_probe(window_start)?;
     } else {
         reader.seek_probe(end.saturating_sub(2_000_000))?;
     }
 
     let origin = window_start;
-    let program_grid = grid;
     let tail = origin.max(end.saturating_sub(500_000));
     let mut spans = vec![Vec::new(); ladder.tracks.len()];
     let mut keys = vec![std::collections::BTreeSet::new(); ladder.variants.len()];
@@ -1293,7 +1310,7 @@ fn verify_copy_interval(
                 done[index] = true;
             } else if pts >= origin {
                 ensure!(packet.duration() > 0, "HLS source packet has no duration");
-                if program_grid.is_some() {
+                if segment_us.is_some() {
                     if ladder.is_video(index) {
                         if packet.is_key() {
                             keys[index / 2].insert(pts);
@@ -1364,11 +1381,10 @@ fn verify_copy_interval(
         );
     }
 
-    let Some((program_start, segment_us)) = program_grid else {
+    let Some(segment_us) = segment_us else {
         return Ok(cut_end - origin);
     };
 
-    // Match the native packager's program grid and its rounded target-duration limit.
     for track in &mut audio_pts {
         // The writer stops a track at its first packet crossing the cut.
         if let Some(excluded) = track
@@ -1380,31 +1396,31 @@ fn verify_copy_interval(
         track.sort_unstable();
     }
 
-    let mut start = program_start;
-    for &pts in keys[0].range(..cut_end) {
-        let cut = program_start + (pts - origin);
-        let target = (start.div_euclid(segment_us) + 1) * segment_us;
-        let source_start = origin + (start - program_start);
-        if cut < target
-            || !keys[1..].iter().all(|variant| variant.contains(&pts))
-            || !audio_pts.iter().all(|track| {
-                let index = track.partition_point(|&(audio, _)| audio < pts);
-                index < track.len() && index > 0 && track[index - 1].0 >= source_start
-            })
-        {
-            continue;
-        }
+    let mut start = origin;
+    let limit = ff_hls::copy_duration_limit_us(segment_us);
 
-        ensure!(
-            cut - start < segment_us + 500_000,
-            "HLS source has no common keyframe within the configured target duration"
+    while cut_end - start >= limit {
+        let candidates = ff_hls::copy_cut_candidates(
+            keys[0].range(start..start + limit).copied(),
+            start,
+            segment_us,
         );
-        start = cut;
+        let mut candidates =
+            candidates.filter(|pts| keys[1..].iter().all(|variant| variant.contains(pts)));
+
+        start = candidates
+            .find(|&pts| {
+                audio_pts.iter().all(|track| {
+                    let first = track.partition_point(|&(audio, _)| audio < start);
+                    let next = track.partition_point(|&(audio, _)| audio < pts);
+
+                    first < next
+                        && next < track.len()
+                        && (!ladder.shared_audio || track[next - 1].1 - track[first].0 < limit)
+                })
+            })
+            .context("HLS source has no common keyframe within the configured target duration")?;
     }
-    ensure!(
-        program_start + (cut_end - origin) - start < segment_us + 500_000,
-        "HLS source tail exceeds the configured target duration"
-    );
 
     Ok(cut_end - origin)
 }

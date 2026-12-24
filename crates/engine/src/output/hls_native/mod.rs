@@ -53,6 +53,16 @@ impl NativeHls {
         !self.packager.is_remote() || self.packager.has_published()
     }
 
+    pub(super) fn copy_phase(&self) -> &'static str {
+        if self.packager.copy_stalled() {
+            "failed"
+        } else if self.packager.has_published() {
+            "running"
+        } else {
+            "connecting"
+        }
+    }
+
     pub fn new(
         template: &format::context::Output,
         path: &str,
@@ -336,8 +346,8 @@ impl NativeHls {
         self.packager.set_copy_bandwidths(bandwidths);
     }
 
-    pub(super) fn track_copy_codecs(&mut self) {
-        self.packager.track_copy_codecs();
+    pub(super) fn enable_stream_copy(&mut self) {
+        self.packager.enable_stream_copy();
     }
 
     pub(super) fn set_copy_parameters(
