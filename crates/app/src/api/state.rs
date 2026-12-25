@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use sqlx::sqlite::SqlitePool;
+use turso_sql::sqlite::SqlitePool;
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 

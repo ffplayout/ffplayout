@@ -8,7 +8,7 @@ use argon2::{Argon2, PasswordHasher};
 use log::warn;
 use rand::{RngExt, distr::Alphanumeric};
 use serde::Deserialize;
-use sqlx::SqlitePool;
+use turso_sql::SqlitePool;
 use tokio::{
     sync::{Mutex, RwLock},
     task,
@@ -273,7 +273,7 @@ mod tests {
         Arc<RwLock<ChannelController>>,
         Arc<Mutex<Vec<Arc<Mutex<MailQueue>>>>>,
     ) {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        let pool = turso_sql::sqlite::SqlitePoolOptions::new()
             .max_connections(2)
             .connect("sqlite::memory:")
             .await
@@ -330,7 +330,7 @@ mod tests {
         let root = root();
         let global_before = handles::select_global(&pool).await.unwrap();
         let channel_before = handles::select_channel(&pool, &1).await.unwrap();
-        sqlx::query("UPDATE config_live_input SET options = 'invalid-json' WHERE backend = 'rtmp'")
+        turso_sql::query("UPDATE config_live_input SET options = 'invalid-json' WHERE backend = 'rtmp'")
             .execute(&pool)
             .await
             .unwrap();
@@ -354,7 +354,7 @@ mod tests {
         assert_eq!(channel.storage, channel_before.storage);
         assert!(controllers.read().await.managers.is_empty());
         assert!(queues.lock().await.is_empty());
-        sqlx::query("UPDATE config_live_input SET options = '{}' WHERE backend = 'rtmp'")
+        turso_sql::query("UPDATE config_live_input SET options = '{}' WHERE backend = 'rtmp'")
             .execute(&pool)
             .await
             .unwrap();

@@ -1,4 +1,4 @@
-use std::{error::Error, fmt, str::FromStr};
+use std::{fmt, str::FromStr};
 
 use jiff::{
     civil::{Date, Time},
@@ -7,7 +7,7 @@ use jiff::{
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{FromRow, Pool, Row, Sqlite, sqlite::SqliteRow, types::Json};
+use turso_sql::{FromRow, Pool, Row, Sqlite, sqlite::SqliteRow, types::Json};
 
 mod config_dump;
 
@@ -68,7 +68,7 @@ impl GraphicAppointment {
     }
 }
 
-#[derive(Clone, Default, Debug, Deserialize, Serialize, sqlx::FromRow)]
+#[derive(Clone, Default, Debug, Deserialize, Serialize, turso_sql::FromRow)]
 pub struct GlobalSettings {
     pub id: i32,
     pub secret: Option<String>,
@@ -136,7 +136,7 @@ pub struct Channel {
 }
 
 impl FromRow<'_, SqliteRow> for Channel {
-    fn from_row(row: &SqliteRow) -> sqlx::Result<Self> {
+    fn from_row(row: &SqliteRow) -> turso_sql::Result<Self> {
         let timezone = row
             .try_get::<String, _>("timezone")
             .ok()
@@ -187,7 +187,7 @@ pub struct User {
 }
 
 impl FromRow<'_, SqliteRow> for User {
-    fn from_row(row: &SqliteRow) -> sqlx::Result<Self> {
+    fn from_row(row: &SqliteRow) -> turso_sql::Result<Self> {
         Ok(Self {
             id: row.try_get("id").unwrap_or_default(),
             access_version: row.try_get("access_version").unwrap_or_default(),
@@ -254,22 +254,17 @@ impl fmt::Display for Role {
     }
 }
 
-impl<'r> sqlx::decode::Decode<'r, ::sqlx::Sqlite> for Role
-where
-    &'r str: sqlx::decode::Decode<'r, sqlx::Sqlite>,
-{
-    fn decode(
-        value: sqlx::sqlite::SqliteValueRef<'r>,
-    ) -> Result<Self, Box<dyn Error + 'static + Send + Sync>> {
-        let value = <&str as sqlx::decode::Decode<sqlx::Sqlite>>::decode(value)?;
-
-        Ok(value.parse()?)
+impl turso_sql::Decode for Role {
+    fn decode(value: turso_sql::Value) -> turso_sql::Result<Self> {
+        String::decode(value)?
+            .parse()
+            .map_err(turso_sql::Error::Decode)
     }
 }
 
 impl FromRow<'_, SqliteRow> for Role {
-    fn from_row(row: &SqliteRow) -> sqlx::Result<Self> {
-        match row.get("name") {
+    fn from_row(row: &SqliteRow) -> turso_sql::Result<Self> {
+        match row.get::<String, _>("name").as_str() {
             "global_admin" => Ok(Self::GlobalAdmin),
             "channel_admin" => Ok(Self::ChannelAdmin),
             "user" => Ok(Self::User),
@@ -278,14 +273,14 @@ impl FromRow<'_, SqliteRow> for Role {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone, sqlx::FromRow)]
+#[derive(Debug, Deserialize, Serialize, Clone, turso_sql::FromRow)]
 #[serde(default)]
 pub struct TextPreset {
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub id: i32,
     pub channel_id: i32,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub persistent: bool,
     pub name: String,
@@ -410,7 +405,7 @@ impl TextPreset {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, sqlx::FromRow)]
+#[derive(Clone, Debug, Deserialize, Serialize, turso_sql::FromRow)]
 /// Flattened read model assembled from the thematic `config_*` tables.
 ///
 /// Keeping this projection separate from persistence lets the runtime build a
@@ -584,7 +579,7 @@ impl Configuration {
     }
 }
 
-#[derive(Clone, Default, Debug, Deserialize, Serialize, sqlx::FromRow)]
+#[derive(Clone, Default, Debug, Deserialize, Serialize, turso_sql::FromRow)]
 pub struct Recording {
     pub id: i32,
     pub channel_id: i32,
@@ -607,71 +602,71 @@ pub struct Recording {
     pub audio_bitrate: i64,
 }
 
-#[derive(Clone, Default, Debug, Deserialize, Serialize, sqlx::FromRow)]
+#[derive(Clone, Default, Debug, Deserialize, Serialize, turso_sql::FromRow)]
 pub struct Output {
     pub id: i32,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(skip)]
     pub audio_layouts: Option<String>,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(skip)]
     pub audio_tracks: String,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub label: String,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub configured: bool,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub inherit_resolution: bool,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub share_encoding: bool,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub encoding_source_id: Option<i32>,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub forward_listener_id: Option<i32>,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub forward_mode: String,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub encoding_variant: String,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub public_moq: bool,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub active: bool,
-    #[sqlx(skip)]
+    #[turso_sql(skip)]
     #[serde(default)]
     pub runtime_status: Option<String>,
-    #[sqlx(skip)]
+    #[turso_sql(skip)]
     #[serde(default)]
     pub runtime_error: Option<String>,
-    #[sqlx(skip)]
+    #[turso_sql(skip)]
     #[serde(default)]
     pub runtime_retryable: bool,
-    #[sqlx(skip)]
+    #[turso_sql(skip)]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runtime_stream_copy: bool,
-    #[sqlx(skip)]
+    #[turso_sql(skip)]
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub runtime_copy_tracks: Option<ff_engine::CopyTracks>,
     pub channel_id: i32,
     pub name: String,
     pub hls_variants: String,
     pub stream_url: String,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub device_backend: String,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub device_identifier: String,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub device_options: String,
     pub stream_type: Option<String>,
@@ -679,7 +674,7 @@ pub struct Output {
     pub hls_playlist_name: Option<String>,
     pub hls_segment_duration: Option<i64>,
     pub hls_list_size: Option<i64>,
-    #[sqlx(default)]
+    #[turso_sql(default)]
     #[serde(default)]
     pub desktop_fullscreen: bool,
     pub width: i64,
@@ -770,7 +765,7 @@ fn default_vtt_language() -> String {
     "und".to_string()
 }
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Debug, turso_sql::FromRow)]
 pub struct LiveInputRecord {
     pub auto_takeover: bool,
     pub idle_timeout_ms: u32,
@@ -838,7 +833,7 @@ pub(crate) struct SetupRollback {
 #[cfg(test)]
 mod channel_timezone_tests {
     use serde_json::{Value, json};
-    use sqlx::SqlitePool;
+    use turso_sql::SqlitePool;
 
     use crate::utils::time_machine::time_now;
 
@@ -882,7 +877,7 @@ mod channel_timezone_tests {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
 
         for stored in [None, Some("+02:00"), Some("Etc/Unknown")] {
-            let channel = sqlx::query_as::<_, Channel>("SELECT ? AS timezone")
+            let channel = turso_sql::query_as::<_, Channel>("SELECT ? AS timezone")
                 .bind(stored)
                 .fetch_one(&pool)
                 .await

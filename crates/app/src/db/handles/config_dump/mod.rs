@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use sqlx::{Column, Row, SqliteConnection, SqlitePool, TypeInfo, ValueRef};
+use turso_sql::{SqliteConnection, SqlitePool};
 
 mod restore;
 mod tables;
@@ -26,7 +26,7 @@ fn invalid(message: impl Into<String>) -> ProcessError {
 
 async fn schema_version(connection: &mut SqliteConnection) -> Result<i64, ProcessError> {
     Ok(
-        sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations WHERE success = 1")
+        turso_sql::query_scalar("SELECT MAX(version) FROM _sqlx_migrations WHERE success = 1")
             .fetch_one(connection)
             .await?,
     )
@@ -38,7 +38,7 @@ async fn snapshot(connection: &mut SqliteConnection) -> Result<ConfigDump, Proce
     for &table in tables::TABLES {
         // Identifiers come exclusively from TABLES; data is never interpolated.
         let query = format!("SELECT * FROM \"{table}\" ORDER BY rowid");
-        let records = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
+        let records = turso_sql::query(turso_sql::AssertSqlSafe(query.as_str()))
             .fetch_all(&mut *connection)
             .await?;
         let mut rows = Vec::new();
@@ -46,26 +46,20 @@ async fn snapshot(connection: &mut SqliteConnection) -> Result<ConfigDump, Proce
         for record in records {
             let mut row = SettingsRow::new();
 
-            for column in record.columns() {
-                let name = column.name();
-
+            for (name, raw) in record.columns().iter().zip(record.values()) {
                 if tables::omitted(table, name) {
                     continue;
                 }
 
-                let raw = record.try_get_raw(name)?;
-                let value = if raw.is_null() {
-                    Value::Null
-                } else {
-                    match raw.type_info().name() {
-                        "INTEGER" | "BOOLEAN" => Value::from(record.try_get::<i64, _>(name)?),
-                        "REAL" => Value::from(record.try_get::<f64, _>(name)?),
-                        "TEXT" => Value::from(record.try_get::<String, _>(name)?),
-                        _ => {
-                            return Err(invalid(format!(
-                                "Unsupported settings type in {table}.{name}"
-                            )));
-                        }
+                let value = match raw {
+                    turso_sql::Value::Null => Value::Null,
+                    turso_sql::Value::Integer(v) => Value::from(*v),
+                    turso_sql::Value::Real(v) => Value::from(*v),
+                    turso_sql::Value::Text(v) => Value::from(v.as_str()),
+                    turso_sql::Value::Blob(_) => {
+                        return Err(invalid(format!(
+                            "Unsupported settings type in {table}.{name}"
+                        )));
                     }
                 };
 

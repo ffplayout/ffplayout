@@ -1,5 +1,5 @@
 use rand::{RngExt, distr::Alphanumeric};
-use sqlx::sqlite::SqlitePool;
+use turso_sql::sqlite::SqlitePool;
 
 use crate::{
     db::handles::select_global,
@@ -7,22 +7,22 @@ use crate::{
 };
 
 pub async fn db_migrate(pool: &SqlitePool) -> Result<bool, ProcessError> {
-    let existing_schema: bool = sqlx::query_scalar(
+    let existing_schema: bool = turso_sql::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('global', 'config_global'))",
     )
     .fetch_one(pool)
     .await?;
-    let migrator = sqlx::migrate!("../../migrations");
+    let migrator = turso_sql::migrate!("../../migrations");
     super::migration_backup::before_migrations(pool, &migrator).await?;
     migrator.run(pool).await?;
 
     if !existing_schema {
         // Earlier migrations seed the initial channel. It is a new configuration,
         // not an existing installation whose legacy selection must be preserved.
-        sqlx::query("UPDATE config_audio SET loudness_scope = 'all', loudness_enable = 1")
+        turso_sql::query("UPDATE config_audio SET loudness_scope = 'all', loudness_enable = 1")
             .execute(pool)
             .await?;
-        sqlx::query("UPDATE config_output SET muxer_options = $1 WHERE name = 'hls'")
+        turso_sql::query("UPDATE config_output SET muxer_options = $1 WHERE name = 'hls'")
             .bind(serde_json::to_string(&new_hls_muxer_options())?)
             .execute(pool)
             .await?;
@@ -37,15 +37,17 @@ pub async fn db_migrate(pool: &SqlitePool) -> Result<bool, ProcessError> {
             .collect();
         let shared = is_running_in_container();
 
-        const QUERY: &str = "CREATE TRIGGER config_global_row_count
+        const TRIGGER: &str = "CREATE TRIGGER config_global_row_count
         BEFORE INSERT ON config_global
         WHEN (SELECT COUNT(*) FROM config_global) >= 1
         BEGIN
             SELECT RAISE(FAIL, 'Database is already initialized!');
-        END;
-        INSERT INTO config_global(secret, shared, setup_completed) VALUES($1, $2, 0);";
+        END;";
+        const QUERY: &str =
+            "INSERT INTO config_global(secret, shared, setup_completed) VALUES($1, $2, 0)";
 
-        sqlx::query(QUERY)
+        turso_sql::raw_sql(TRIGGER).execute(pool).await?;
+        turso_sql::query(QUERY)
             .bind(secret)
             .bind(shared)
             .execute(pool)
@@ -59,7 +61,7 @@ pub async fn db_migrate(pool: &SqlitePool) -> Result<bool, ProcessError> {
 
 #[cfg(test)]
 mod tests {
-    use sqlx::sqlite::SqlitePoolOptions;
+    use turso_sql::sqlite::SqlitePoolOptions;
 
     use super::*;
 
@@ -83,7 +85,7 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&output.muxer_options).unwrap()
         };
         let scope: String =
-            sqlx::query_scalar("SELECT loudness_scope FROM config_audio WHERE config_id = 1")
+            turso_sql::query_scalar("SELECT loudness_scope FROM config_audio WHERE config_id = 1")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
@@ -93,18 +95,18 @@ mod tests {
             serde_json::json!({"ffplayout_packager": "native", "hls_flags": "program_date_time"})
         );
 
-        sqlx::query("UPDATE config_audio SET loudness_scope = 'off' WHERE config_id = 1")
+        turso_sql::query("UPDATE config_audio SET loudness_scope = 'off' WHERE config_id = 1")
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("UPDATE config_output SET muxer_options = '{}' WHERE name = 'hls'")
+        turso_sql::query("UPDATE config_output SET muxer_options = '{}' WHERE name = 'hls'")
             .execute(&pool)
             .await
             .unwrap();
         db_migrate(&pool).await.unwrap();
 
         let scope: String =
-            sqlx::query_scalar("SELECT loudness_scope FROM config_audio WHERE config_id = 1")
+            turso_sql::query_scalar("SELECT loudness_scope FROM config_audio WHERE config_id = 1")
                 .fetch_one(&pool)
                 .await
                 .unwrap();

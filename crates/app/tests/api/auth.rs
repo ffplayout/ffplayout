@@ -63,7 +63,7 @@ async fn test_login() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
-    sqlx::query("UPDATE auth_user SET role_id = 3 WHERE username = 'admin'")
+    turso_sql::query("UPDATE auth_user SET role_id = 3 WHERE username = 'admin'")
         .execute(&pool)
         .await
         .unwrap();
@@ -282,7 +282,7 @@ async fn verification_rejects_wrong_expired_and_replayed_codes() {
 async fn verification_uses_current_rights_and_rejects_deleted_users() {
     let fixture = security_fixture().await;
     let username = store_verification(&fixture.state, 2, 0).await;
-    sqlx::query("UPDATE auth_user SET role_id = 3 WHERE id = 2")
+    turso_sql::query("UPDATE auth_user SET role_id = 3 WHERE id = 2")
         .execute(&fixture.state.pool)
         .await
         .unwrap();

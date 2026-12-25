@@ -1,5 +1,5 @@
 use serde_json::Value;
-use sqlx::{SqliteConnection, SqlitePool};
+use turso_sql::{SqliteConnection, SqlitePool};
 
 use crate::{
     db::{
@@ -25,7 +25,7 @@ async fn insert_rows(
             names.join(","),
             vec!["?"; row.len()].join(",")
         );
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+        let mut query = turso_sql::query(turso_sql::AssertSqlSafe(sql.as_str()));
 
         for value in row.values() {
             query = match value {
@@ -45,7 +45,7 @@ async fn insert_rows(
 
 /// Restore only into an untouched, migrated database. Every write is transactional.
 pub async fn restore(pool: &SqlitePool, mut dump: ConfigDump) -> Result<(), ProcessError> {
-    let baseline = sqlx::sqlite::SqlitePoolOptions::new()
+    let baseline = turso_sql::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await?;
@@ -106,21 +106,21 @@ pub async fn restore(pool: &SqlitePool, mut dump: ConfigDump) -> Result<(), Proc
         return Err(invalid("Unsupported authorization roles in settings dump"));
     }
 
-    sqlx::query("PRAGMA defer_foreign_keys = ON")
+    turso_sql::query("PRAGMA defer_foreign_keys = ON")
         .execute(&mut *transaction)
         .await?;
-    sqlx::query("DELETE FROM channels")
+    turso_sql::query("DELETE FROM channels")
         .execute(&mut *transaction)
         .await?;
 
-    let secret: String = sqlx::query_scalar("SELECT secret FROM config_global WHERE id = 1")
+    let secret: String = turso_sql::query_scalar("SELECT secret FROM config_global WHERE id = 1")
         .fetch_one(&mut *transaction)
         .await?;
 
-    sqlx::query("DELETE FROM config_global")
+    turso_sql::query("DELETE FROM config_global")
         .execute(&mut *transaction)
         .await?;
-    sqlx::query("DELETE FROM auth_roles")
+    turso_sql::query("DELETE FROM auth_roles")
         .execute(&mut *transaction)
         .await?;
     dump.tables.get_mut("config_global").unwrap()[0].insert("secret".into(), Value::from(secret));
@@ -129,7 +129,7 @@ pub async fn restore(pool: &SqlitePool, mut dump: ConfigDump) -> Result<(), Proc
         insert_rows(&mut transaction, table, &dump.tables[table]).await?;
     }
 
-    let broken = sqlx::query("PRAGMA foreign_key_check")
+    let broken = turso_sql::query("PRAGMA foreign_key_check")
         .fetch_all(&mut *transaction)
         .await?;
 

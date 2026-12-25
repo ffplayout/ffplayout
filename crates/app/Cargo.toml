@@ -99,13 +99,7 @@ sysinfo = { version = "0.40", default-features = false, features = [
     "linux-netdevs",
     "linux-tmpfs",
 ] }
-sqlx = { version = "0.9", default-features = false, features = [
-    "json",
-    "macros",
-    "migrate",
-    "runtime-tokio",
-    "sqlite",
-] }
+turso_sql = { path = "../turso_sql" }
 tokio = { version = "1.44", features = [
     "fs",
     "io-util",

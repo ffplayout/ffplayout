@@ -67,7 +67,7 @@ pub async fn extract(req: &mut Request) -> Result<HashSet<Role>, Response> {
         return Err(ServiceError::Unauthorized("Unauthorized".to_string()).into_response());
     }
 
-    let Some(pool) = req.extensions().get::<sqlx::SqlitePool>() else {
+    let Some(pool) = req.extensions().get::<turso_sql::SqlitePool>() else {
         return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response());
     };
 

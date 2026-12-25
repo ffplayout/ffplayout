@@ -9,7 +9,7 @@ use axum::{
 use protect_axum::GrantsLayer;
 use serde_json::json;
 use serial_test::serial;
-use sqlx::{Pool, Sqlite, sqlite::SqlitePoolOptions};
+use turso_sql::{Pool, Sqlite, sqlite::SqlitePoolOptions};
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use tower::util::ServiceExt;
@@ -57,7 +57,7 @@ async fn prepare_config() -> (PlayoutConfig, ChannelManager, Pool<Sqlite>) {
         .join("../../tests_assets")
         .canonicalize()
         .unwrap();
-    sqlx::query("UPDATE config_global SET public = $1, logs = $2, playlists = $3, storage = $4; UPDATE channels SET public = $1, playlists = $3, storage = $4;")
+    turso_sql::query("UPDATE config_global SET public = $1, logs = $2, playlists = $3, storage = $4; UPDATE channels SET public = $1, playlists = $3, storage = $4;")
         .bind(assets.join("hls").to_string_lossy())
         .bind(assets.join("log").to_string_lossy())
         .bind(assets.join("playlists").to_string_lossy())
@@ -129,7 +129,7 @@ async fn security_fixture_with_permissions(
     )
     .await
     .unwrap();
-    sqlx::query(
+    turso_sql::query(
         "UPDATE config_global SET logs = $1, playlists = $2, public = $3, storage = $4, shared = 0",
     )
     .bind(root.join("logs").to_string_lossy().as_ref())
@@ -139,16 +139,16 @@ async fn security_fixture_with_permissions(
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE channels SET playlists = $1, public = $2, storage = $3")
+    turso_sql::query("UPDATE channels SET playlists = $1, public = $2, storage = $3")
         .bind(root.join("playlists").to_string_lossy().as_ref())
         .bind(root.join("public").to_string_lossy().as_ref())
         .bind(root.join("storage").to_string_lossy().as_ref())
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO auth_user (id, mail, username, password, role_id, two_factor) VALUES (1, 'user@example.org', 'regular', 'unchanged', 3, 1), (2, 'admin@example.org', 'administrator', 'unchanged', 1, 0)")
+    turso_sql::query("INSERT INTO auth_user (id, mail, username, password, role_id, two_factor) VALUES (1, 'user@example.org', 'regular', 'unchanged', 3, 1), (2, 'admin@example.org', 'administrator', 'unchanged', 1, 0)")
         .execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO auth_user_channels (channel_id, user_id) VALUES (1, 1), (1, 2)")
+    turso_sql::query("INSERT INTO auth_user_channels (channel_id, user_id) VALUES (1, 1), (1, 2)")
         .execute(&pool)
         .await
         .unwrap();

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use log::*;
-use sqlx::{Pool, Sqlite};
+use turso_sql::{Pool, Sqlite};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::{

@@ -9,7 +9,7 @@ pub(super) async fn set_password(state: &AppState, id: i32, password: &str) -> S
         .unwrap()
         .to_string();
 
-    sqlx::query("UPDATE auth_user SET password = $1 WHERE id = $2")
+    turso_sql::query("UPDATE auth_user SET password = $1 WHERE id = $2")
         .bind(&hash)
         .bind(id)
         .execute(&state.pool)

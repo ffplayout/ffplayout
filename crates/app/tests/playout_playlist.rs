@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::atomic::Ordering};
 
 use serial_test::serial;
-use sqlx::sqlite::SqlitePoolOptions;
+use turso_sql::sqlite::SqlitePoolOptions;
 
 use ffplayout::{
     db::handles,
@@ -34,7 +34,7 @@ async fn prepare_config() -> (PlayoutConfig, ChannelManager) {
     let storage = current_path.join("storage");
     let filler = current_path.join("storage/media_filler/filler_0.mp4");
 
-    sqlx::query(
+    turso_sql::query(
         r#"
         UPDATE config_global SET public = $1, logs = $2, playlists = $3, storage = $4;
         UPDATE channels SET public = $1, playlists = $3, storage = $4;

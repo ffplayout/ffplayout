@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 
 use ff_engine::ClipGraphics;
 use serde_json::{Value, json};
-use sqlx::types::Json;
+use turso_sql::types::Json;
 
 mod preparation;
 mod runtime;

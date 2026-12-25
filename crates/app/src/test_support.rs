@@ -1,4 +1,4 @@
-use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
+use turso_sql::{SqlitePool, sqlite::SqlitePoolOptions};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -21,14 +21,14 @@ pub(crate) async fn channel_manager() -> (ChannelManager, SqlitePool) {
 
     // Configuration loading creates playlists and logs too. Keep every path
     // inside the fixture root so tests need no system directory permissions.
-    sqlx::query("UPDATE channels SET storage = $1, playlists = $2, public = $3")
+    turso_sql::query("UPDATE channels SET storage = $1, playlists = $2, public = $3")
         .bind(storage.to_string_lossy())
         .bind(playlists.to_string_lossy())
         .bind(public.to_string_lossy())
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE config_global SET storage = $1, playlists = $2, logs = $3, public = $4")
+    turso_sql::query("UPDATE config_global SET storage = $1, playlists = $2, logs = $3, public = $4")
         .bind(storage.to_string_lossy())
         .bind(playlists.to_string_lossy())
         .bind(logs.to_string_lossy())

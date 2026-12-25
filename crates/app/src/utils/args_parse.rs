@@ -8,7 +8,7 @@ use std::os::unix::fs::MetadataExt;
 
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum, parser::ValueSource};
 use inquire::{Confirm, CustomType, Password, PasswordDisplayMode, Text};
-use sqlx::{Pool, Sqlite};
+use turso_sql::{Pool, Sqlite};
 
 #[cfg(target_family = "unix")]
 use tokio::fs;

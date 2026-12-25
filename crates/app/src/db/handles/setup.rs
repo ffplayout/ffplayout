@@ -1,4 +1,4 @@
-use sqlx::{SqliteConnection, SqlitePool};
+use turso_sql::{SqliteConnection, SqlitePool};
 
 use crate::{
     db::models::{Channel, GlobalSettings, InitialSetup, SetupRollback},
@@ -18,20 +18,20 @@ pub(crate) async fn initialize_setup_with_rollback(
     data: &InitialSetup,
 ) -> Result<SetupRollback, ServiceError> {
     let mut transaction = pool.begin().await?;
-    let global: GlobalSettings = sqlx::query_as("SELECT * FROM config_global WHERE id = 1")
+    let global: GlobalSettings = turso_sql::query_as("SELECT * FROM config_global WHERE id = 1")
         .fetch_one(&mut *transaction)
         .await?;
-    let channel: Channel = sqlx::query_as("SELECT * FROM channels WHERE id = 1")
+    let channel: Channel = turso_sql::query_as("SELECT * FROM channels WHERE id = 1")
         .fetch_one(&mut *transaction)
         .await?;
-    let active_outputs = sqlx::query_scalar(
+    let active_outputs = turso_sql::query_scalar(
         "SELECT id FROM config_output WHERE active = 1
          AND config_id = (SELECT id FROM config WHERE channel_id = 1)",
     )
     .fetch_all(&mut *transaction)
     .await?;
 
-    let result = sqlx::query(
+    let result = turso_sql::query(
         "UPDATE config_global SET logs = $1, playlists = $2, public = $3, storage = $4, shared = $5,
         smtp_server = $6, smtp_user = $7, smtp_password = $8, smtp_starttls = $9, smtp_port = $10,
         setup_completed = 0 WHERE id = 1 AND setup_completed = 0
@@ -56,28 +56,28 @@ pub(crate) async fn initialize_setup_with_rollback(
         ));
     }
 
-    sqlx::query("UPDATE channels SET public = $1, playlists = $2, storage = $3 WHERE id = 1")
+    turso_sql::query("UPDATE channels SET public = $1, playlists = $2, storage = $3 WHERE id = 1")
         .bind(&data.channel_public)
         .bind(&data.channel_playlists)
         .bind(&data.channel_storage)
         .execute(&mut *transaction)
         .await?;
 
-    sqlx::query(
+    turso_sql::query(
         "UPDATE config_output SET active = 0
          WHERE config_id = (SELECT id FROM config WHERE channel_id = 1)",
     )
     .execute(&mut *transaction)
     .await?;
 
-    sqlx::query(
+    turso_sql::query(
         "UPDATE config_output SET active = 1
          WHERE config_id = (SELECT id FROM config WHERE channel_id = 1) AND name = 'hls'",
     )
     .execute(&mut *transaction)
     .await?;
 
-    let user_id: i32 = sqlx::query_scalar(
+    let user_id: i32 = turso_sql::query_scalar(
         "INSERT INTO auth_user (mail, username, password, role_id, two_factor)
         VALUES ($1, $2, $3, 1, $4) RETURNING id",
     )
@@ -88,12 +88,12 @@ pub(crate) async fn initialize_setup_with_rollback(
     .fetch_one(&mut *transaction)
     .await?;
 
-    sqlx::query("INSERT INTO auth_user_channels (channel_id, user_id) VALUES (1, $1)")
+    turso_sql::query("INSERT INTO auth_user_channels (channel_id, user_id) VALUES (1, $1)")
         .bind(user_id)
         .execute(&mut *transaction)
         .await?;
 
-    sqlx::query("UPDATE config_global SET setup_completed = 1 WHERE id = 1")
+    turso_sql::query("UPDATE config_global SET setup_completed = 1 WHERE id = 1")
         .execute(&mut *transaction)
         .await?;
 
@@ -124,12 +124,12 @@ async fn restore_setup(
     connection: &mut SqliteConnection,
     snapshot: SetupRollback,
 ) -> Result<(), ProcessError> {
-    sqlx::query("DELETE FROM auth_user WHERE id = $1")
+    turso_sql::query("DELETE FROM auth_user WHERE id = $1")
         .bind(snapshot.user_id)
         .execute(&mut *connection)
         .await?;
     let global = snapshot.global;
-    sqlx::query(
+    turso_sql::query(
         "UPDATE config_global SET logs = $1, playlists = $2, public = $3, storage = $4,
          shared = $5, smtp_server = $6, smtp_user = $7, smtp_password = $8,
          smtp_starttls = $9, smtp_port = $10, setup_completed = $11 WHERE id = 1",
@@ -147,7 +147,7 @@ async fn restore_setup(
     .bind(global.setup_completed)
     .execute(&mut *connection)
     .await?;
-    sqlx::query(
+    turso_sql::query(
         "UPDATE channels SET public = $1, playlists = $2, storage = $3, active = $4 WHERE id = 1",
     )
     .bind(snapshot.channel.public)
@@ -156,7 +156,7 @@ async fn restore_setup(
     .bind(snapshot.channel.active)
     .execute(&mut *connection)
     .await?;
-    sqlx::query(
+    turso_sql::query(
         "UPDATE config_output SET active = 0
          WHERE config_id = (SELECT id FROM config WHERE channel_id = 1)",
     )
@@ -164,7 +164,7 @@ async fn restore_setup(
     .await?;
 
     for id in snapshot.active_outputs {
-        sqlx::query("UPDATE config_output SET active = 1 WHERE id = $1")
+        turso_sql::query("UPDATE config_output SET active = 1 WHERE id = $1")
             .bind(id)
             .execute(&mut *connection)
             .await?;
@@ -175,7 +175,7 @@ async fn restore_setup(
 
 #[cfg(test)]
 mod tests {
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use turso_sql::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
     use crate::db::{handles, models::SetupSettings};
 
@@ -246,7 +246,7 @@ mod tests {
         let user = handles::select_login(&pool, "setup-admin").await.unwrap();
         let channel = handles::select_channel(&pool, &1).await.unwrap();
         let outputs: Vec<String> =
-            sqlx::query_scalar("SELECT name FROM config_output WHERE active = 1")
+            turso_sql::query_scalar("SELECT name FROM config_output WHERE active = 1")
                 .fetch_all(&pool)
                 .await
                 .unwrap();
@@ -272,7 +272,7 @@ mod tests {
         let global = handles::select_global(&pool).await.unwrap();
         let channel = handles::select_channel(&pool, &1).await.unwrap();
         let user = handles::select_login(&pool, "setup-admin").await.unwrap();
-        let active_outputs: Vec<String> = sqlx::query_scalar(
+        let active_outputs: Vec<String> = turso_sql::query_scalar(
             "SELECT name FROM config_output WHERE active = 1 AND config_id = (SELECT id FROM config WHERE channel_id = 1)",
         )
         .fetch_all(&pool)
@@ -308,7 +308,7 @@ mod tests {
         let pool = setup_pool().await;
         let global_before = handles::select_global(&pool).await.unwrap();
         let channel_before = handles::select_channel(&pool, &1).await.unwrap();
-        sqlx::query("CREATE TRIGGER reject_setup_assignment BEFORE INSERT ON auth_user_channels BEGIN SELECT RAISE(ABORT, 'forced assignment failure'); END")
+        turso_sql::query("CREATE TRIGGER reject_setup_assignment BEFORE INSERT ON auth_user_channels BEGIN SELECT RAISE(ABORT, 'forced assignment failure'); END")
             .execute(&pool)
             .await
             .unwrap();

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use sqlx::{
+use turso_sql::{
     Executor, Row, Sqlite, SqliteConnection,
     sqlite::{SqlitePool, SqliteQueryResult},
 };
@@ -30,7 +30,7 @@ pub async fn select_outputs(pool: &SqlitePool, channel: i32) -> Result<Vec<Outpu
         JOIN config ON config.id = output.config_id
         WHERE config.channel_id = $1 ORDER BY output.priority, output.id";
 
-    let result = sqlx::query_as(QUERY).bind(channel).fetch_all(pool).await?;
+    let result = turso_sql::query_as(QUERY).bind(channel).fetch_all(pool).await?;
 
     Ok(result)
 }
@@ -46,7 +46,7 @@ where
 {
     const QUERY: &str = "INSERT INTO config_output (config_id, active, name, hls_variants, stream_url, stream_type, stream_format, hls_playlist_name, hls_segment_duration, hls_list_size, desktop_fullscreen, width, height, fps, video_codec, video_options, protocol_options, muxer_options, metadata_options, audio_codec, audio_options, audio_bitrate) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) RETURNING id";
 
-    let output_id = sqlx::query(QUERY)
+    let output_id = turso_sql::query(QUERY)
         .bind(config_id)
         .bind(active)
         .bind(&output.name)
@@ -156,7 +156,7 @@ pub async fn update_output_on(
 ) -> Result<SqliteQueryResult, ProcessError> {
     const QUERY: &str = "UPDATE config_output SET hls_variants = $3, stream_url = $4, stream_type = $5, stream_format = $6, hls_playlist_name = $7, hls_segment_duration = $8, hls_list_size = $9, desktop_fullscreen = $10, width = $11, height = $12, fps = $13, video_codec = $14, video_options = $15, protocol_options = $16, muxer_options = $17, metadata_options = $18, audio_codec = $19, audio_options = $20, audio_bitrate = $21 WHERE id = $1 AND config_id = (SELECT id FROM config WHERE channel_id = $2)";
 
-    let result = sqlx::query(QUERY)
+    let result = turso_sql::query(QUERY)
         .bind(id)
         .bind(channel_id)
         .bind(hls_variants)
@@ -190,7 +190,7 @@ pub async fn save_outputs_on(
     config_id: i32,
     config: &mut crate::utils::config::PlayoutConfig,
 ) -> Result<(), ProcessError> {
-    sqlx::query("UPDATE config_output SET active = 0, configured = 0, forward_listener_id = NULL WHERE config_id = $1")
+    turso_sql::query("UPDATE config_output SET active = 0, configured = 0, forward_listener_id = NULL WHERE config_id = $1")
         .bind(config_id)
         .execute(&mut *connection)
         .await?;
@@ -206,7 +206,7 @@ pub async fn save_outputs_on(
         }
     }
     if !directories.is_empty() {
-        let occupied = sqlx::query_scalar::<_, String>(
+        let occupied = turso_sql::query_scalar::<_, String>(
             "SELECT directory FROM (
                 SELECT json_extract(
                     CASE WHEN json_valid(muxer_options) THEN muxer_options ELSE '{}' END,
@@ -235,7 +235,7 @@ pub async fn save_outputs_on(
         .filter_map(|output| output.ndi_source_name())
         .collect();
     if !names.is_empty() {
-        let identifiers = sqlx::query_scalar::<_, String>(
+        let identifiers = turso_sql::query_scalar::<_, String>(
             "SELECT device_identifier FROM config_output
              WHERE config_id != $1 AND active = 1 AND name = 'device' AND device_backend = 'ndi'",
         )
@@ -256,7 +256,7 @@ pub async fn save_outputs_on(
         }
     }
 
-    let channel_id: i32 = sqlx::query_scalar("SELECT channel_id FROM config WHERE id = $1")
+    let channel_id: i32 = turso_sql::query_scalar("SELECT channel_id FROM config WHERE id = $1")
         .bind(config_id)
         .fetch_one(&mut *connection)
         .await?;
@@ -352,7 +352,7 @@ pub async fn save_outputs_on(
                 )));
             }
         }
-        sqlx::query(
+        turso_sql::query(
             "UPDATE config_output SET active = $4, name = $3, configured = 1, label = $5, inherit_resolution = $6, share_encoding = $7, encoding_source_id = $8, encoding_variant = $9, public_moq = $10, forward_listener_id = $11, forward_mode = $12, device_backend = $13, device_identifier = $14, device_options = $15 WHERE id = $1 AND config_id = $2",
         )
         .bind(output.id)
@@ -400,7 +400,7 @@ pub async fn save_outputs_on(
                     .map(serde_json::to_string)
                     .transpose()?
                     .unwrap_or_else(|| "{}".into());
-                let result = sqlx::query(
+                let result = turso_sql::query(
                     "UPDATE config_output_audio
                      SET title = $3, language = $4, codec = $5, bitrate = $6,
                          encoder_options = $7, channel_map = $8
@@ -428,7 +428,7 @@ pub async fn save_outputs_on(
         }
     }
 
-    sqlx::query("UPDATE config SET program_format = $2 WHERE id = $1")
+    turso_sql::query("UPDATE config SET program_format = $2 WHERE id = $1")
         .bind(config_id)
         .bind(
             config
@@ -448,7 +448,7 @@ async fn save_output_audio_mode(
     output_id: i32,
     mode: OutputAudioMode,
 ) -> Result<(), ProcessError> {
-    let rows: Vec<(String, i64, String)> = sqlx::query_as(
+    let rows: Vec<(String, i64, String)> = turso_sql::query_as(
         "SELECT source, source_index, channel_layout FROM config_output_audio
          WHERE output_id = $1 ORDER BY position",
     )
@@ -474,7 +474,7 @@ async fn save_output_audio_mode(
 
     for existing in &layouts {
         if !mode.layouts().contains(existing) {
-            sqlx::query(
+            turso_sql::query(
                 "DELETE FROM config_output_audio WHERE output_id = $1 AND channel_layout = $2",
             )
             .bind(output_id)
@@ -491,7 +491,7 @@ async fn save_output_audio_mode(
             continue;
         }
 
-        let result = sqlx::query(
+        let result = turso_sql::query(
             "UPDATE config_output_audio SET position = $3, default_track = $4
              WHERE output_id = $1 AND channel_layout = $2",
         )
@@ -514,7 +514,7 @@ async fn save_output_audio_mode(
             continue;
         }
 
-        sqlx::query(
+        turso_sql::query(
             "INSERT INTO config_output_audio (output_id, position, channel_layout, default_track)
              VALUES ($1, $2, $3, $4)",
         )
@@ -534,7 +534,7 @@ pub async fn select_program_format(
     config_id: i32,
 ) -> Result<Option<crate::utils::config::ProgramFormat>, ProcessError> {
     let value: Option<String> =
-        sqlx::query_scalar("SELECT program_format FROM config WHERE id = $1")
+        turso_sql::query_scalar("SELECT program_format FROM config WHERE id = $1")
             .bind(config_id)
             .fetch_one(pool)
             .await?;
@@ -544,7 +544,7 @@ pub async fn select_program_format(
         .transpose()?)
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(turso_sql::FromRow)]
 pub struct MoqPlaybackSettings {
     pub public_moq: bool,
     pub canvas_2d: bool,
@@ -555,7 +555,7 @@ pub async fn moq_playback_settings(
     pool: &SqlitePool,
     channel: i32,
 ) -> Result<Option<MoqPlaybackSettings>, ProcessError> {
-    Ok(sqlx::query_as(
+    Ok(turso_sql::query_as(
         "SELECT public_moq,
                 COALESCE(CASE WHEN json_valid(muxer_options)
                     THEN (muxer_options ->> $2) = '1' END, 0) AS canvas_2d
@@ -572,7 +572,7 @@ pub async fn moq_playback_settings(
 
 #[cfg(test)]
 mod tests {
-    use sqlx::sqlite::SqlitePoolOptions;
+    use turso_sql::sqlite::SqlitePoolOptions;
 
     use super::*;
     use crate::{
@@ -653,7 +653,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let other_id: i32 = sqlx::query_scalar("SELECT id FROM config WHERE channel_id = ?")
+        let other_id: i32 = turso_sql::query_scalar("SELECT id FROM config WHERE channel_id = ?")
             .bind(other_channel.id)
             .fetch_one(&pool)
             .await
@@ -756,7 +756,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let config_id: i32 = sqlx::query_scalar("SELECT id FROM config WHERE channel_id = ?")
+        let config_id: i32 = turso_sql::query_scalar("SELECT id FROM config WHERE channel_id = ?")
             .bind(other_channel.id)
             .fetch_one(&pool)
             .await
@@ -799,7 +799,7 @@ mod tests {
         db_migrate(&pool).await.unwrap();
 
         let listener: i32 =
-            sqlx::query_scalar("SELECT id FROM config_live_input WHERE config_id = 1 LIMIT 1")
+            turso_sql::query_scalar("SELECT id FROM config_live_input WHERE config_id = 1 LIMIT 1")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
@@ -949,7 +949,7 @@ mod tests {
             .await
             .unwrap();
         db_migrate(&pool).await.unwrap();
-        let side_tables: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('config_preview', 'config_moq')")
+        let side_tables: i64 = turso_sql::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('config_preview', 'config_moq')")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(side_tables, 0);
         let mut output = Output::new(1, OutputMode::Moq);

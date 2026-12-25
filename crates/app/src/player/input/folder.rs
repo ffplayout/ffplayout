@@ -316,7 +316,7 @@ mod tests {
         config.storage.extensions = vec!["mp4".into()];
 
         let manager = ChannelManager::new(
-            sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap(),
+            turso_sql::SqlitePool::connect("sqlite::memory:").await.unwrap(),
             Channel::default(),
             config.clone(),
             CancellationToken::new(),

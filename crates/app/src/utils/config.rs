@@ -9,7 +9,7 @@ use ff_engine::{HlsHttpAuth, SourceInputOptions};
 use flexi_logger::Level;
 use jiff::{civil::Time, tz::TimeZone};
 use serde::{Deserialize, Serialize};
-use sqlx::{Pool, Sqlite};
+use turso_sql::{Pool, Sqlite};
 use tokio::{fs, io::AsyncReadExt};
 use ts_rs::TS;
 
@@ -3175,8 +3175,8 @@ mod output_tests {
         }
     }
 
-    async fn cli_pool() -> sqlx::SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+    async fn cli_pool() -> turso_sql::SqlitePool {
+        let pool = turso_sql::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -3184,13 +3184,13 @@ mod output_tests {
         crate::db::handles::db_migrate(&pool).await.unwrap();
         let dir =
             std::env::temp_dir().join(format!("ffplayout-cli-config-{}", uuid::Uuid::new_v4()));
-        sqlx::query("UPDATE config_global SET public=$1, logs=$1, playlists=$1, storage=$1; UPDATE channels SET public=$1, playlists=$1, storage=$1; UPDATE config_storage SET filler='';")
+        turso_sql::query("UPDATE config_global SET public=$1, logs=$1, playlists=$1, storage=$1; UPDATE channels SET public=$1, playlists=$1, storage=$1; UPDATE config_storage SET filler='';")
             .bind(dir.to_string_lossy()).execute(&pool).await.unwrap();
 
         pool
     }
 
-    async fn cli_config(pool: &sqlx::SqlitePool, selection: CliOutput) -> PlayoutConfig {
+    async fn cli_config(pool: &turso_sql::SqlitePool, selection: CliOutput) -> PlayoutConfig {
         super::get_config_with_args(
             pool,
             1,
@@ -3206,7 +3206,7 @@ mod output_tests {
     #[tokio::test]
     async fn cli_activates_a_disabled_configured_output_without_writing_it() {
         let pool = cli_pool().await;
-        sqlx::query("UPDATE config_output SET active=(name='hls'), configured=1; UPDATE config_output SET width=640,height=360,inherit_resolution=1 WHERE name='stream'; UPDATE config SET program_format='{\"width\":1920,\"height\":1080,\"fps\":30.0}';")
+        turso_sql::query("UPDATE config_output SET active=(name='hls'), configured=1; UPDATE config_output SET width=640,height=360,inherit_resolution=1 WHERE name='stream'; UPDATE config SET program_format='{\"width\":1920,\"height\":1080,\"fps\":30.0}';")
             .execute(&pool).await.unwrap();
         let before =
             serde_json::to_value(crate::db::handles::select_outputs(&pool, 1).await.unwrap())
@@ -3244,9 +3244,9 @@ mod output_tests {
             .find(|output| output.name == "stream")
             .unwrap()
             .id;
-        sqlx::query("UPDATE config_output SET active=1,configured=1,share_encoding=0, video_codec='libx264',audio_codec='aac' WHERE id IN ($1,$2)")
+        turso_sql::query("UPDATE config_output SET active=1,configured=1,share_encoding=0, video_codec='libx264',audio_codec='aac' WHERE id IN ($1,$2)")
             .bind(hls).bind(stream).execute(&pool).await.unwrap();
-        sqlx::query("UPDATE config_output SET hls_playlist_name='base',hls_variants='small:320x180:450k:64k' WHERE id=$1")
+        turso_sql::query("UPDATE config_output SET hls_playlist_name='base',hls_variants='small:320x180:450k:64k' WHERE id=$1")
             .bind(hls).execute(&pool).await.unwrap();
         // A derived HLS output forwards the original small rendition under its own name.
         let mut derived = records
@@ -3258,11 +3258,11 @@ mod output_tests {
         let derived_id = crate::db::handles::insert_output(&pool, 1, &derived, true)
             .await
             .unwrap();
-        sqlx::query("UPDATE config_output SET configured=1,share_encoding=1,encoding_source_id=$1,encoding_variant='small' WHERE id=$2")
+        turso_sql::query("UPDATE config_output SET configured=1,share_encoding=1,encoding_source_id=$1,encoding_variant='small' WHERE id=$2")
             .bind(hls).bind(derived_id).execute(&pool).await.unwrap();
-        sqlx::query("UPDATE config_output SET priority=0,share_encoding=1,encoding_source_id=$1,encoding_variant='derived' WHERE id=$2")
+        turso_sql::query("UPDATE config_output SET priority=0,share_encoding=1,encoding_source_id=$1,encoding_variant='derived' WHERE id=$2")
             .bind(derived_id).bind(stream).execute(&pool).await.unwrap();
-        sqlx::query("UPDATE config_output SET priority=1 WHERE id!=$1")
+        turso_sql::query("UPDATE config_output SET priority=1 WHERE id!=$1")
             .bind(stream)
             .execute(&pool)
             .await
@@ -3309,14 +3309,14 @@ mod output_tests {
         let active = crate::db::handles::insert_output(&pool, 1, &preset, true)
             .await
             .unwrap();
-        sqlx::query("UPDATE config_output SET configured=1 WHERE id IN ($1,$2)")
+        turso_sql::query("UPDATE config_output SET configured=1 WHERE id IN ($1,$2)")
             .bind(configured)
             .bind(active)
             .execute(&pool)
             .await
             .unwrap();
         assert_eq!(cli_config(&pool, CliOutput::Stream).await.output.id, active);
-        sqlx::query("UPDATE config_output SET active=0 WHERE id=$1")
+        turso_sql::query("UPDATE config_output SET active=0 WHERE id=$1")
             .bind(active)
             .execute(&pool)
             .await
@@ -3325,7 +3325,7 @@ mod output_tests {
             cli_config(&pool, CliOutput::Stream).await.output.id,
             configured
         );
-        sqlx::query("UPDATE config_output SET configured=0 WHERE id IN ($1,$2)")
+        turso_sql::query("UPDATE config_output SET configured=0 WHERE id IN ($1,$2)")
             .bind(configured)
             .bind(active)
             .execute(&pool)
@@ -3340,7 +3340,7 @@ mod output_tests {
     #[tokio::test]
     async fn null_override_does_not_persist_or_replace_the_stored_output() {
         use crate::db::handles;
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        let pool = turso_sql::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -3352,7 +3352,7 @@ mod output_tests {
             .join("../../tests_assets/storage")
             .canonicalize()
             .unwrap();
-        sqlx::query("UPDATE config_global SET public=$1, logs=$1, playlists=$1, storage=$2; UPDATE channels SET public=$1, playlists=$1, storage=$2; UPDATE config_output SET active=(name IN ('hls', 'stream'));")
+        turso_sql::query("UPDATE config_global SET public=$1, logs=$1, playlists=$1, storage=$2; UPDATE channels SET public=$1, playlists=$1, storage=$2; UPDATE config_output SET active=(name IN ('hls', 'stream'));")
             .bind(dir.to_string_lossy()).bind(storage.to_string_lossy()).execute(&pool).await.unwrap();
         let before = super::get_config_with_args(&pool, 1, Args::default())
             .await

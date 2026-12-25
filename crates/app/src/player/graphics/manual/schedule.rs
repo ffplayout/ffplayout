@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn short_exit_fade_uses_its_deadline_between_regular_wakeups() {
-        use sqlx::types::Json;
+        use turso_sql::types::Json;
 
         let end = "2026-11-23T12:00:01Z".parse::<Timestamp>().unwrap();
         let before_fade = "2026-11-23T12:00:00.91Z".parse().unwrap();

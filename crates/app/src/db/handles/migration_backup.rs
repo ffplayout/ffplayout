@@ -1,11 +1,11 @@
 use std::{
     collections::HashMap,
-    fs::{self, OpenOptions},
+    fs,
     path::{Path, PathBuf},
 };
 
 use jiff::{ZonedDateTime, civil::Date};
-use sqlx::{SqlitePool, migrate::Migrator};
+use turso_sql::{SqlitePool, migrate::Migrator};
 use uuid::Uuid;
 
 use crate::utils::errors::ProcessError;
@@ -18,14 +18,14 @@ pub(super) async fn before_migrations(
     migrator: &Migrator,
 ) -> Result<(), ProcessError> {
     let tables: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table'")
+        turso_sql::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table'")
             .fetch_all(pool)
             .await?;
     if !tables.iter().any(|name| !name.starts_with("sqlite_")) {
         return Ok(());
     }
     let applied: HashMap<i64, Vec<u8>> = if tables.iter().any(|name| name == "_sqlx_migrations") {
-        sqlx::query_as("SELECT version, checksum FROM _sqlx_migrations WHERE success = 1")
+        turso_sql::query_as("SELECT version, checksum FROM _sqlx_migrations WHERE success = 1")
             .fetch_all(pool)
             .await?
             .into_iter()
@@ -41,7 +41,7 @@ pub(super) async fn before_migrations(
     }) {
         return Ok(());
     }
-    let databases: Vec<(i64, String, String)> = sqlx::query_as("PRAGMA database_list")
+    let databases: Vec<(i64, String, String)> = turso_sql::query_as("PRAGMA database_list")
         .fetch_all(pool)
         .await?;
     let Some((_, _, filename)) = databases
@@ -82,27 +82,26 @@ struct TemporaryBackup(PathBuf);
 impl Drop for TemporaryBackup {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+        let mut wal = self.0.clone().into_os_string();
+        wal.push("-wal");
+        let _ = fs::remove_file(wal);
     }
 }
 
 async fn create_backup(pool: &SqlitePool, backup: &Path) -> Result<(), ProcessError> {
     // An incomplete snapshot must never replace an earlier usable backup.
     let temporary = TemporaryBackup(backup.with_extension(format!("{}.tmp", Uuid::new_v4())));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options.open(&temporary.0)?;
-    // SQLite generates a consistent snapshot, including committed WAL data.
-    // A plain filesystem copy of the main database would omit that data.
-    sqlx::query("VACUUM main INTO ?")
+    // Turso refuses to write into an existing file, so the snapshot creates it.
+    turso_sql::query("VACUUM main INTO ?")
         .bind(temporary.0.to_string_lossy().as_ref())
         .execute(pool)
         .await?;
-    file.sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&temporary.0, fs::Permissions::from_mode(0o600))?;
+    }
+    fs::File::open(&temporary.0)?.sync_all()?;
     fs::rename(&temporary.0, backup)?;
     #[cfg(unix)]
     if let Some(parent) = backup.parent() {
@@ -156,7 +155,7 @@ fn prune_backups(database: &Path, newest: &Path) -> Result<(), ProcessError> {
 
 #[cfg(test)]
 mod tests {
-    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+    use turso_sql::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
     use super::*;
     use crate::db::handles::db_migrate;
@@ -199,15 +198,15 @@ mod tests {
     async fn pending_migration_backs_up_pre_migration_schema_and_wal_data() {
         let directory = TestDirectory::new();
         let pool = directory.pool().await;
-        sqlx::migrate!("../../migrations")
+        turso_sql::migrate!("../../migrations")
             .run_to(6, &pool)
             .await
             .unwrap();
-        sqlx::query("PRAGMA wal_autocheckpoint = 0")
+        turso_sql::query("PRAGMA wal_autocheckpoint = 0")
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE backup_marker(value TEXT); INSERT INTO backup_marker VALUES ('committed in WAL')")
+        turso_sql::query("CREATE TABLE backup_marker(value TEXT); INSERT INTO backup_marker VALUES ('committed in WAL')")
             .execute(&pool)
             .await
             .unwrap();
@@ -229,17 +228,17 @@ mod tests {
             )
             .await
             .unwrap();
-        let version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+        let version: i64 = turso_sql::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
             .fetch_one(&snapshot)
             .await
             .unwrap();
         assert_eq!(version, 6);
-        let marker: String = sqlx::query_scalar("SELECT value FROM backup_marker")
+        let marker: String = turso_sql::query_scalar("SELECT value FROM backup_marker")
             .fetch_one(&snapshot)
             .await
             .unwrap();
         assert_eq!(marker, "committed in WAL");
-        let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+        let integrity: String = turso_sql::query_scalar("PRAGMA integrity_check")
             .fetch_one(&snapshot)
             .await
             .unwrap();
@@ -267,7 +266,7 @@ mod tests {
     async fn failed_backup_prevents_schema_changes_and_cleans_temporary_file() {
         let directory = TestDirectory::new();
         let pool = directory.pool().await;
-        sqlx::migrate!("../../migrations")
+        turso_sql::migrate!("../../migrations")
             .run_to(6, &pool)
             .await
             .unwrap();
@@ -275,7 +274,7 @@ mod tests {
         fs::create_dir(directory.backup()).unwrap();
         let error = db_migrate(&pool).await.unwrap_err();
         assert!(error.to_string().contains("Migration aborted"));
-        let version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+        let version: i64 = turso_sql::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -294,13 +293,13 @@ mod tests {
     async fn same_schema_and_date_replace_backup_only_after_success() {
         let directory = TestDirectory::new();
         let pool = directory.pool().await;
-        sqlx::query("CREATE TABLE marker(value INTEGER); INSERT INTO marker VALUES (1)")
+        turso_sql::query("CREATE TABLE marker(value INTEGER); INSERT INTO marker VALUES (1)")
             .execute(&pool)
             .await
             .unwrap();
         create_backup(&pool, &directory.backup()).await.unwrap();
         let first = fs::read(directory.backup()).unwrap();
-        sqlx::query("INSERT INTO marker VALUES (2)")
+        turso_sql::query("INSERT INTO marker VALUES (2)")
             .execute(&pool)
             .await
             .unwrap();

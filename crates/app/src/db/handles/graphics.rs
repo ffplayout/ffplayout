@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use sqlx::{QueryBuilder, SqliteConnection, SqlitePool, types::Json};
+use turso_sql::{QueryBuilder, SqliteConnection, SqlitePool, types::Json};
 
 use crate::{
     db::models::{GraphicAppointment, GraphicLayer},
@@ -26,12 +26,12 @@ async fn select_layers(
     channel: i32,
 ) -> Result<(i64, Vec<GraphicLayer>), ProcessError> {
     let revision =
-        sqlx::query_scalar("SELECT revision FROM config_graphics_state WHERE channel_id = $1")
+        turso_sql::query_scalar("SELECT revision FROM config_graphics_state WHERE channel_id = $1")
             .bind(channel)
             .fetch_optional(&mut *connection)
             .await?
             .unwrap_or(0);
-    let layers = sqlx::query_as("SELECT layer_id, name, settings, running, visible FROM config_graphics WHERE channel_id = $1 ORDER BY layer_id")
+    let layers = turso_sql::query_as("SELECT layer_id, name, settings, running, visible FROM config_graphics WHERE channel_id = $1 ORDER BY layer_id")
         .bind(channel).fetch_all(connection).await?;
 
     Ok((revision, layers))
@@ -43,7 +43,7 @@ pub async fn select_graphics(
 ) -> Result<(i64, Vec<GraphicLayer>, GraphicSchedules), ProcessError> {
     let mut transaction = pool.begin().await?;
     let (revision, layers) = select_layers(&mut transaction, channel).await?;
-    let rows: Vec<(i64, Json<GraphicAppointment>)> = sqlx::query_as(
+    let rows: Vec<(i64, Json<GraphicAppointment>)> = turso_sql::query_as(
         "SELECT layer_id, appointment FROM config_graphics_schedule WHERE channel_id = $1 ORDER BY layer_id, position",
     )
     .bind(channel)
@@ -71,11 +71,11 @@ async fn bump_revision(
         ));
     }
 
-    sqlx::query("INSERT INTO config_graphics_state(channel_id) VALUES($1) ON CONFLICT DO NOTHING")
+    turso_sql::query("INSERT INTO config_graphics_state(channel_id) VALUES($1) ON CONFLICT DO NOTHING")
         .bind(channel)
         .execute(&mut *connection)
         .await?;
-    let changed = sqlx::query("UPDATE config_graphics_state SET revision = revision + 1 WHERE channel_id = $1 AND revision = $2")
+    let changed = turso_sql::query("UPDATE config_graphics_state SET revision = revision + 1 WHERE channel_id = $1 AND revision = $2")
         .bind(channel).bind(expected).execute(connection).await?;
 
     if changed.rows_affected() != 1 {
@@ -99,7 +99,7 @@ pub async fn store_graphic_schedule(
     let revision = bump_revision(&mut transaction, channel, expected).await?;
 
     if let Some(baseline) = baseline {
-        let saved: Vec<Json<GraphicAppointment>> = sqlx::query_scalar(
+        let saved: Vec<Json<GraphicAppointment>> = turso_sql::query_scalar(
             "SELECT appointment FROM config_graphics_schedule WHERE channel_id = $1 AND layer_id = $2 ORDER BY position",
         )
         .bind(channel)
@@ -114,14 +114,14 @@ pub async fn store_graphic_schedule(
         }
     }
 
-    sqlx::query("DELETE FROM config_graphics_schedule WHERE channel_id = $1 AND layer_id = $2")
+    turso_sql::query("DELETE FROM config_graphics_schedule WHERE channel_id = $1 AND layer_id = $2")
         .bind(channel)
         .bind(layer)
         .execute(&mut *transaction)
         .await?;
 
     for (position, appointment) in appointments.iter().enumerate() {
-        sqlx::query("INSERT INTO config_graphics_schedule(channel_id, layer_id, position, appointment) VALUES($1,$2,$3,$4)")
+        turso_sql::query("INSERT INTO config_graphics_schedule(channel_id, layer_id, position, appointment) VALUES($1,$2,$3,$4)")
             .bind(channel).bind(layer).bind(position as i64).bind(Json(appointment))
             .execute(&mut *transaction).await?;
     }
@@ -152,19 +152,22 @@ pub async fn store_graphic_layers(
 
     if !layers.is_empty() {
         delete.push(" AND layer_id NOT IN (");
-        let mut ids = delete.separated(", ");
 
-        for layer in layers {
-            ids.push_bind(layer.layer_id);
+        for (index, layer) in layers.iter().enumerate() {
+            if index > 0 {
+                delete.push(", ");
+            }
+
+            delete.push_bind(layer.layer_id);
         }
 
-        ids.push_unseparated(")");
+        delete.push(")");
     }
 
     delete.build().execute(&mut *transaction).await?;
 
     for layer in layers {
-        sqlx::query("INSERT INTO config_graphics(channel_id, layer_id, name, settings, running, visible) VALUES($1,$2,$3,$4,$5,$6)
+        turso_sql::query("INSERT INTO config_graphics(channel_id, layer_id, name, settings, running, visible) VALUES($1,$2,$3,$4,$5,$6)
             ON CONFLICT(channel_id, layer_id) DO UPDATE SET name=excluded.name, settings=excluded.settings, running=excluded.running, visible=excluded.visible")
             .bind(channel).bind(layer.layer_id).bind(&layer.name).bind(&layer.settings).bind(layer.running).bind(layer.visible)
             .execute(&mut *transaction).await?;
@@ -178,7 +181,7 @@ pub async fn store_graphic_layers(
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use sqlx::{sqlite::SqlitePoolOptions, types::Json};
+    use turso_sql::{sqlite::SqlitePoolOptions, types::Json};
 
     use crate::db::handles::db_migrate;
 
@@ -192,7 +195,7 @@ mod tests {
             .await
             .unwrap();
         db_migrate(&pool).await.unwrap();
-        sqlx::query("INSERT INTO channels(id, name, preview_url) VALUES(2, 'Second', '')")
+        turso_sql::query("INSERT INTO channels(id, name, preview_url) VALUES(2, 'Second', '')")
             .execute(&pool)
             .await
             .unwrap();
@@ -217,7 +220,7 @@ mod tests {
         let (revision, saved) = select_graphic_layers(&pool, 1).await.unwrap();
         assert_eq!(revision, 1);
         assert_eq!(saved[0].name, "First");
-        sqlx::query("DELETE FROM channels WHERE id = 1")
+        turso_sql::query("DELETE FROM channels WHERE id = 1")
             .execute(&pool)
             .await
             .unwrap();

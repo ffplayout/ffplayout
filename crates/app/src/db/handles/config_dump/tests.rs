@@ -5,7 +5,7 @@ use crate::db::handles::{create_channel_records, db_migrate, select_global};
 use super::*;
 
 async fn pool() -> SqlitePool {
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+    let pool = turso_sql::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
@@ -66,7 +66,7 @@ async fn restores_settings_from_before_stream_copy() {
 async fn populated() -> SqlitePool {
     let pool = pool().await;
 
-    sqlx::raw_sql(
+    turso_sql::raw_sql(
         "UPDATE config_global SET smtp_server='smtp.private.test', smtp_password='private-password', notification_token='private-token', setup_completed=1;
          UPDATE channels SET name='Original channel', timezone='Europe/Berlin', active=1;
          UPDATE config_processing SET logo='missing-but-configured.png', add_logo=1, graphics_cache_mib=512;
@@ -106,7 +106,7 @@ async fn restores_every_persistent_table_with_sparse_ids_and_relationships() {
     // that are not represented by a database foreign key.
     let mut transaction = source.begin().await.unwrap();
 
-    sqlx::raw_sql(
+    turso_sql::raw_sql(
         "PRAGMA defer_foreign_keys = ON;
          UPDATE channels SET id=id+1000;
          UPDATE config_graphics SET channel_id=channel_id+1000;
@@ -125,7 +125,7 @@ async fn restores_every_persistent_table_with_sparse_ids_and_relationships() {
     transaction.commit().await.unwrap();
 
     let target = pool().await;
-    let target_secret: String = sqlx::query_scalar("SELECT secret FROM config_global")
+    let target_secret: String = turso_sql::query_scalar("SELECT secret FROM config_global")
         .fetch_one(&target)
         .await
         .unwrap();
@@ -144,7 +144,7 @@ async fn restores_every_persistent_table_with_sparse_ids_and_relationships() {
 
     assert_eq!(export(&target).await.unwrap(), dump);
     assert_ne!(
-        sqlx::query_scalar::<_, i64>("SELECT access_version FROM auth_user")
+        turso_sql::query_scalar::<_, i64>("SELECT access_version FROM auth_user")
             .fetch_one(&target)
             .await
             .unwrap(),
@@ -152,21 +152,21 @@ async fn restores_every_persistent_table_with_sparse_ids_and_relationships() {
     );
     assert!(select_global(&target).await.unwrap().setup_completed);
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT secret FROM config_global")
+        turso_sql::query_scalar::<_, String>("SELECT secret FROM config_global")
             .fetch_one(&target)
             .await
             .unwrap(),
         target_secret
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM auth_refresh_tokens")
+        turso_sql::query_scalar::<_, i64>("SELECT COUNT(*) FROM auth_refresh_tokens")
             .fetch_one(&target)
             .await
             .unwrap(),
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT password FROM auth_user")
+        turso_sql::query_scalar::<_, String>("SELECT password FROM auth_user")
             .fetch_one(&target)
             .await
             .unwrap(),
@@ -258,7 +258,7 @@ async fn refuses_existing_installations_even_without_users() {
     let dump = export(&source).await.unwrap();
     let target = pool().await;
 
-    sqlx::query("UPDATE config_audio SET volume=0.4")
+    turso_sql::query("UPDATE config_audio SET volume=0.4")
         .execute(&target)
         .await
         .unwrap();
@@ -278,7 +278,7 @@ async fn refuses_existing_installations_even_without_users() {
 #[tokio::test]
 async fn table_allowlist_covers_schema_except_sessions_and_migration_state() {
     let pool = pool().await;
-    let tables: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").fetch_all(&pool).await.unwrap();
+    let tables: Vec<String> = turso_sql::query_scalar("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").fetch_all(&pool).await.unwrap();
     let actual: BTreeSet<_> = tables
         .iter()
         .filter(|table| !matches!(table.as_str(), "_sqlx_migrations" | "auth_refresh_tokens"))
@@ -301,7 +301,7 @@ async fn concurrent_imports_cannot_replace_an_already_restored_installation() {
         "exactly one import must commit"
     );
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT username FROM auth_user")
+        turso_sql::query_scalar::<_, String>("SELECT username FROM auth_user")
             .fetch_one(&target)
             .await
             .unwrap(),
@@ -431,7 +431,7 @@ async fn import_compatibility_is_independent_of_migration_numbering() {
     dump.ffplayout_version = "3.0.0".into();
 
     // Simulate squashing the target migrations to revision 1 without schema changes.
-    sqlx::query("DELETE FROM _sqlx_migrations WHERE version != 1")
+    turso_sql::query("DELETE FROM _sqlx_migrations WHERE version != 1")
         .execute(&target)
         .await
         .unwrap();

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use sqlx::{Row, SqliteConnection};
+use turso_sql::{Row, SqliteConnection};
 
 use crate::{
     db::models::{ConfigDump, GraphicAppointment},
@@ -15,7 +15,7 @@ async fn columns(
     connection: &mut SqliteConnection,
     table: &str,
 ) -> Result<BTreeMap<String, (String, bool)>, ProcessError> {
-    let records = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let records = turso_sql::query(turso_sql::AssertSqlSafe(format!(
         "PRAGMA table_info(\"{table}\")"
     )))
     .fetch_all(connection)

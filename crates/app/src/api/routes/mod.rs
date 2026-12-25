@@ -260,7 +260,7 @@ where
             ));
         };
 
-        let pool = parts.extensions.get::<sqlx::SqlitePool>().ok_or_else(|| {
+        let pool = parts.extensions.get::<turso_sql::SqlitePool>().ok_or_else(|| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "detail": "Missing authentication database" })),

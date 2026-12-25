@@ -7,7 +7,7 @@ use std::{
 
 use moq_auth::{Grant, Prefixes, lease};
 use moq_relay::auth::{Admissions, Error};
-use sqlx::SqlitePool;
+use turso_sql::SqlitePool;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -197,7 +197,7 @@ mod tests {
     #[tokio::test]
     async fn relay_admissions_enforce_channel_scope_and_revoke_public_access() {
         let (manager, pool) = crate::test_support::channel_manager().await;
-        sqlx::query("UPDATE config_output SET name = 'moq', public_moq = 1 WHERE config_id = 1 AND active = 1").execute(&pool).await.unwrap();
+        turso_sql::query("UPDATE config_output SET name = 'moq', public_moq = 1 WHERE config_id = 1 AND active = 1").execute(&pool).await.unwrap();
         let stopped = CancellationToken::new();
         let tickets = Arc::new(Tickets::default());
         let (auth, admissions) = moq_relay::auth::Auth::embedded("ffplayout-test");
@@ -226,12 +226,12 @@ mod tests {
             serde_json::to_value(&lease.granted().subscribe).unwrap(),
             serde_json::json!(["channel-1.hang"])
         );
-        sqlx::query("UPDATE config_output SET public_moq = 0 WHERE config_id = 1")
+        turso_sql::query("UPDATE config_output SET public_moq = 0 WHERE config_id = 1")
             .execute(&pool)
             .await
             .unwrap();
         assert!(auth.admit(request(1)).await.is_err());
-        sqlx::query("INSERT INTO auth_user (id, username, mail, password, role_id) VALUES (1, 'viewer', 'viewer@example.org', '', 3)")
+        turso_sql::query("INSERT INTO auth_user (id, username, mail, password, role_id) VALUES (1, 'viewer', 'viewer@example.org', '', 3)")
             .execute(&pool)
             .await
             .unwrap();

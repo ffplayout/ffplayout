@@ -1,4 +1,4 @@
-use sqlx::{
+use turso_sql::{
     Executor, Sqlite,
     sqlite::{SqlitePool, SqliteQueryResult},
 };
@@ -11,7 +11,7 @@ pub async fn select_presets(pool: &SqlitePool, id: i32) -> Result<Vec<TextPreset
         JOIN config ON config.id = preset.config_id
         WHERE config.channel_id = $1";
 
-    let result = sqlx::query_as(QUERY).bind(id).fetch_all(pool).await?;
+    let result = turso_sql::query_as(QUERY).bind(id).fetch_all(pool).await?;
 
     Ok(result)
 }
@@ -26,7 +26,7 @@ pub async fn select_preset(
         JOIN config ON config.id = preset.config_id
         WHERE config.channel_id = $1 AND preset.id = $2";
 
-    Ok(sqlx::query_as(QUERY)
+    Ok(turso_sql::query_as(QUERY)
         .bind(channel_id)
         .bind(preset_id)
         .fetch_one(pool)
@@ -39,17 +39,17 @@ pub async fn set_persistent_preset(
     preset_id: Option<i32>,
 ) -> Result<(), ProcessError> {
     let mut transaction = pool.begin().await?;
-    let config_id: i32 = sqlx::query_scalar("SELECT id FROM config WHERE channel_id = $1")
+    let config_id: i32 = turso_sql::query_scalar("SELECT id FROM config WHERE channel_id = $1")
         .bind(channel_id)
         .fetch_one(&mut *transaction)
         .await?;
-    sqlx::query("UPDATE config_text_presets SET persistent = 0 WHERE config_id = $1")
+    turso_sql::query("UPDATE config_text_presets SET persistent = 0 WHERE config_id = $1")
         .bind(config_id)
         .execute(&mut *transaction)
         .await?;
 
     if let Some(preset_id) = preset_id {
-        let result = sqlx::query(
+        let result = turso_sql::query(
             "UPDATE config_text_presets SET persistent = 1 WHERE config_id = $1 AND id = $2",
         )
         .bind(config_id)
@@ -82,7 +82,7 @@ pub async fn update_preset(
         fade_in_seconds = $21, fade_out_seconds = $22 WHERE id = $23
         AND config_id = (SELECT id FROM config WHERE channel_id = $24)";
 
-    let result = sqlx::query(QUERY)
+    let result = turso_sql::query(QUERY)
         .bind(preset.name)
         .bind(preset.text)
         .bind(preset.use_filename)
@@ -127,7 +127,7 @@ pub async fn insert_preset(
         $16, $17, $18, $19, $20, $21, $22, $23
     )";
 
-    let result = sqlx::query(QUERY)
+    let result = turso_sql::query(QUERY)
         .bind(preset.channel_id)
         .bind(preset.name)
         .bind(preset.text)
@@ -173,7 +173,7 @@ where
         ('Scrolling Text', 'We have a very important announcement to make.', 0, 'center', 'end:72', 1, 'right_to_left', 0.0, 0.0, $1),
         ('Filename overlay', '', 1, 'center', 'end:72', 1, 'none', 0.0, 0.0, $1);";
 
-    let result = sqlx::query(QUERY).bind(config_id).execute(executor).await?;
+    let result = turso_sql::query(QUERY).bind(config_id).execute(executor).await?;
 
     Ok(result)
 }
@@ -186,7 +186,7 @@ pub async fn delete_preset(
     const QUERY: &str = "DELETE FROM config_text_presets WHERE id = $1
         AND config_id = (SELECT id FROM config WHERE channel_id = $2);";
 
-    let result = sqlx::query(QUERY)
+    let result = turso_sql::query(QUERY)
         .bind(id)
         .bind(channel_id)
         .execute(pool)
@@ -197,7 +197,7 @@ pub async fn delete_preset(
 
 #[cfg(test)]
 mod tests {
-    use sqlx::sqlite::SqlitePoolOptions;
+    use turso_sql::sqlite::SqlitePoolOptions;
 
     use super::*;
     use crate::db::handles::db_migrate;
@@ -228,7 +228,7 @@ mod tests {
             1
         );
         let id: i32 =
-            sqlx::query_scalar("SELECT id FROM config_text_presets WHERE name = 'CRUD preset'")
+            turso_sql::query_scalar("SELECT id FROM config_text_presets WHERE name = 'CRUD preset'")
                 .fetch_one(&pool)
                 .await
                 .unwrap();

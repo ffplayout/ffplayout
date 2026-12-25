@@ -1,5 +1,5 @@
 use argon2::{Argon2, PasswordHasher};
-use sqlx::{
+use turso_sql::{
     Executor, QueryBuilder, Row, Sqlite,
     sqlite::{SqliteConnection, SqlitePool, SqliteQueryResult},
 };
@@ -12,7 +12,7 @@ use crate::{
 
 pub async fn select_role(pool: &SqlitePool, id: &i32) -> Result<Role, ProcessError> {
     const QUERY: &str = "SELECT name FROM auth_roles WHERE id = $1";
-    let result: Role = sqlx::query_as(QUERY).bind(id).fetch_one(pool).await?;
+    let result: Role = turso_sql::query_as(QUERY).bind(id).fetch_one(pool).await?;
 
     Ok(result)
 }
@@ -24,7 +24,7 @@ pub async fn select_login(pool: &SqlitePool, user: &str) -> Result<User, Process
     WHERE u.username = $1
     GROUP BY u.id";
 
-    let result = sqlx::query_as(QUERY).bind(user).fetch_one(pool).await?;
+    let result = turso_sql::query_as(QUERY).bind(user).fetch_one(pool).await?;
 
     Ok(result)
 }
@@ -35,7 +35,7 @@ pub async fn select_user(pool: &SqlitePool, id: i32) -> Result<User, ProcessErro
     WHERE u.id = $1
     GROUP BY u.id";
 
-    let result = sqlx::query_as(QUERY).bind(id).fetch_one(pool).await?;
+    let result = turso_sql::query_as(QUERY).bind(id).fetch_one(pool).await?;
 
     Ok(result)
 }
@@ -45,7 +45,7 @@ pub async fn select_access_version(
     id: i32,
 ) -> Result<Option<i64>, ProcessError> {
     Ok(
-        sqlx::query_scalar("SELECT access_version FROM auth_user WHERE id = $1")
+        turso_sql::query_scalar("SELECT access_version FROM auth_user WHERE id = $1")
             .bind(id)
             .fetch_optional(pool)
             .await?,
@@ -53,7 +53,7 @@ pub async fn select_access_version(
 }
 
 pub async fn select_user_password_hash(pool: &SqlitePool, id: i32) -> Result<String, ProcessError> {
-    let hash = sqlx::query_scalar("SELECT password FROM auth_user WHERE id = $1")
+    let hash = turso_sql::query_scalar("SELECT password FROM auth_user WHERE id = $1")
         .bind(id)
         .fetch_one(pool)
         .await?;
@@ -64,7 +64,7 @@ pub async fn select_user_password_hash(pool: &SqlitePool, id: i32) -> Result<Str
 pub async fn select_users(pool: &SqlitePool) -> Result<Vec<User>, ProcessError> {
     const QUERY: &str = "SELECT id, username FROM auth_user";
 
-    let result = sqlx::query_as(QUERY).fetch_all(pool).await?;
+    let result = turso_sql::query_as(QUERY).fetch_all(pool).await?;
 
     Ok(result)
 }
@@ -81,7 +81,7 @@ pub async fn insert_user(pool: &SqlitePool, user: User) -> Result<(), ServiceErr
     .map_err(|error| ServiceError::Conflict(error.to_string()))?;
 
     let mut transaction = pool.begin().await?;
-    let user_id: i32 = sqlx::query(QUERY)
+    let user_id: i32 = turso_sql::query(QUERY)
         .bind(user.mail)
         .bind(user.username)
         .bind(password_hash)
@@ -115,7 +115,7 @@ pub async fn insert_or_update_user(pool: &SqlitePool, user: User) -> Result<(), 
         RETURNING id";
 
     let mut transaction = pool.begin().await?;
-    let user_id: i32 = sqlx::query(QUERY)
+    let user_id: i32 = turso_sql::query(QUERY)
         .bind(user.mail)
         .bind(user.username)
         .bind(password_hash)
@@ -203,7 +203,7 @@ pub async fn update_user_with_channels(
     }
 
     if invalidate_access {
-        sqlx::query("UPDATE auth_user SET access_version = random() WHERE id = $1")
+        turso_sql::query("UPDATE auth_user SET access_version = random() WHERE id = $1")
             .bind(id)
             .execute(&mut *transaction)
             .await?;
@@ -225,13 +225,13 @@ pub async fn update_user_with_channels(
 pub async fn delete_user(pool: &SqlitePool, id: i32) -> Result<SqliteQueryResult, ProcessError> {
     const QUERY: &str = "DELETE FROM auth_user WHERE id = $1;";
 
-    let result = sqlx::query(QUERY).bind(id).execute(pool).await?;
+    let result = turso_sql::query(QUERY).bind(id).execute(pool).await?;
 
     Ok(result)
 }
 
 pub async fn count_users(pool: &SqlitePool) -> Result<i64, ProcessError> {
-    let count = sqlx::query_scalar("SELECT COUNT(*) FROM auth_user")
+    let count = turso_sql::query_scalar("SELECT COUNT(*) FROM auth_user")
         .fetch_one(pool)
         .await?;
 
@@ -242,7 +242,7 @@ pub async fn delete_user_channels<'e, E>(executor: E, user_id: i32) -> Result<()
 where
     E: Executor<'e, Database = Sqlite>,
 {
-    sqlx::query("DELETE FROM auth_user_channels WHERE user_id = $1")
+    turso_sql::query("DELETE FROM auth_user_channels WHERE user_id = $1")
         .bind(user_id)
         .execute(executor)
         .await?;
@@ -251,7 +251,7 @@ where
 }
 
 pub async fn map_global_admins(pool: &SqlitePool) -> Result<(), ProcessError> {
-    sqlx::query(
+    turso_sql::query(
         "INSERT OR IGNORE INTO auth_user_channels (channel_id, user_id)
          SELECT channels.id, auth_user.id FROM channels CROSS JOIN auth_user WHERE auth_user.role_id = 1",
     )
@@ -268,7 +268,7 @@ pub async fn assign_channel_to_global_admins<'e, E>(
 where
     E: Executor<'e, Database = Sqlite>,
 {
-    sqlx::query(
+    turso_sql::query(
         "INSERT OR IGNORE INTO auth_user_channels (channel_id, user_id)
          SELECT $1, id FROM auth_user WHERE role_id = 1",
     )
@@ -288,7 +288,7 @@ pub async fn insert_user_channel(
         const QUERY: &str =
             "INSERT OR IGNORE INTO auth_user_channels (channel_id, user_id) VALUES ($1, $2);";
 
-        sqlx::query(QUERY)
+        turso_sql::query(QUERY)
             .bind(channel)
             .bind(user_id)
             .execute(&mut *executor)
@@ -305,11 +305,11 @@ mod tests {
     #[tokio::test]
     async fn updates_only_two_factor() {
         let pool = SqlitePool::connect(":memory:").await.unwrap();
-        sqlx::query("CREATE TABLE auth_user (id INTEGER PRIMARY KEY, two_factor INTEGER, mail TEXT, password TEXT)")
+        turso_sql::query("CREATE TABLE auth_user (id INTEGER PRIMARY KEY, two_factor INTEGER, mail TEXT, password TEXT)")
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO auth_user (id, two_factor) VALUES (1, 1)")
+        turso_sql::query("INSERT INTO auth_user (id, two_factor) VALUES (1, 1)")
             .execute(&pool)
             .await
             .unwrap();
@@ -318,7 +318,7 @@ mod tests {
             .await
             .unwrap();
 
-        let two_factor: i32 = sqlx::query_scalar("SELECT two_factor FROM auth_user WHERE id = 1")
+        let two_factor: i32 = turso_sql::query_scalar("SELECT two_factor FROM auth_user WHERE id = 1")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -327,13 +327,13 @@ mod tests {
 
     #[tokio::test]
     async fn updating_user_and_channels_is_atomic() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        let pool = turso_sql::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
             .unwrap();
         crate::db::handles::db_migrate(&pool).await.unwrap();
-        sqlx::query("INSERT INTO auth_user (id, mail, username, password, role_id) VALUES (1, 'before@example.org', 'update-user', 'old-hash', 3)")
+        turso_sql::query("INSERT INTO auth_user (id, mail, username, password, role_id) VALUES (1, 'before@example.org', 'update-user', 'old-hash', 3)")
             .execute(&pool)
             .await
             .unwrap();
@@ -376,7 +376,7 @@ mod tests {
         crate::db::handles::insert_refresh_token(&pool, "old-session", "family", 1, now + 600, now)
             .await
             .unwrap();
-        sqlx::query(
+        turso_sql::query(
             "CREATE TRIGGER reject_revocation BEFORE UPDATE OF revoked_at ON auth_refresh_tokens
              BEGIN SELECT RAISE(ABORT, 'revocation failed'); END",
         )
@@ -391,7 +391,7 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(unchanged.password, "old-hash");
 
-        sqlx::query("DROP TRIGGER reject_revocation")
+        turso_sql::query("DROP TRIGGER reject_revocation")
             .execute(&pool)
             .await
             .unwrap();
@@ -406,13 +406,13 @@ mod tests {
 
     #[tokio::test]
     async fn insert_user_rolls_back_when_channel_assignment_fails() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        let pool = turso_sql::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
             .unwrap();
         crate::db::handles::db_migrate(&pool).await.unwrap();
-        sqlx::query("PRAGMA foreign_keys = ON")
+        turso_sql::query("PRAGMA foreign_keys = ON")
             .execute(&pool)
             .await
             .unwrap();
@@ -427,7 +427,7 @@ mod tests {
         };
 
         assert!(insert_user(&pool, user).await.is_err());
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_user WHERE username = $1")
+        let count: i64 = turso_sql::query_scalar("SELECT COUNT(*) FROM auth_user WHERE username = $1")
             .bind("rollback-user")
             .fetch_one(&pool)
             .await

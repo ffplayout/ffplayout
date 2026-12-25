@@ -10,10 +10,10 @@ use std::{
 use faccess::PathExt;
 use inquire::Confirm;
 use log::*;
-use sqlx::{
+use turso_sql::{
     Pool, Sqlite,
     migrate::MigrateDatabase,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 
 pub mod handles;
@@ -97,8 +97,6 @@ pub async fn db_pool() -> Result<Pool<Sqlite>, ProcessError> {
     }
 
     let options = SqliteConnectOptions::from_str(&db_path)?
-        .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal)
         .busy_timeout(SQLITE_BUSY_TIMEOUT);
 
     let conn = SqlitePoolOptions::new()

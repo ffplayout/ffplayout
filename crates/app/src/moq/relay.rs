@@ -44,7 +44,7 @@ fn relay_config(bind: SocketAddr) -> Result<Config> {
 
 impl Server {
     pub async fn start(
-        pool: sqlx::SqlitePool,
+        pool: turso_sql::SqlitePool,
         controller: Arc<RwLock<ChannelController>>,
     ) -> Result<Self> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();

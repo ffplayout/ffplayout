@@ -334,7 +334,7 @@ async fn selection_browser_enforces_channel_access_and_lists_file_details() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-    sqlx::query("UPDATE auth_user SET role_id = 4 WHERE id = 1")
+    turso_sql::query("UPDATE auth_user SET role_id = 4 WHERE id = 1")
         .execute(&fixture.state.pool)
         .await
         .unwrap();
@@ -352,7 +352,7 @@ async fn selection_browser_enforces_channel_access_and_lists_file_details() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-    sqlx::query("UPDATE auth_user SET role_id = 2 WHERE id = 1")
+    turso_sql::query("UPDATE auth_user SET role_id = 2 WHERE id = 1")
         .execute(&fixture.state.pool)
         .await
         .unwrap();

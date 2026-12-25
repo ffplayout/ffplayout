@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use ff_engine::SourceInputOptions;
-use sqlx::{
+use turso_sql::{
     SqliteConnection,
     sqlite::{SqlitePool, SqliteQueryResult},
 };
@@ -14,7 +14,7 @@ pub async fn insert_source(
     config_id: i32,
 ) -> Result<SqliteQueryResult, ProcessError> {
     Ok(
-        sqlx::query("INSERT INTO config_source (config_id) VALUES ($1)")
+        turso_sql::query("INSERT INTO config_source (config_id) VALUES ($1)")
             .bind(config_id)
             .execute(connection)
             .await?,
@@ -25,7 +25,7 @@ pub async fn select_source(
     pool: &SqlitePool,
     config_id: i32,
 ) -> Result<SourceInputOptions, ProcessError> {
-    let (protocol, demuxer): (String, String) = sqlx::query_as(
+    let (protocol, demuxer): (String, String) = turso_sql::query_as(
         "SELECT protocol_options, demuxer_options FROM config_source WHERE config_id = $1",
     )
     .bind(config_id)
@@ -53,7 +53,7 @@ pub async fn update_source(
 ) -> Result<(), ProcessError> {
     options.validate_defaults().map_err(ProcessError::Custom)?;
 
-    sqlx::query(
+    turso_sql::query(
         "UPDATE config_source SET protocol_options = $2, demuxer_options = $3 WHERE config_id = $1",
     )
     .bind(config_id)
@@ -67,7 +67,7 @@ pub async fn update_source(
 
 #[cfg(test)]
 mod tests {
-    use sqlx::sqlite::SqlitePoolOptions;
+    use turso_sql::sqlite::SqlitePoolOptions;
 
     use super::*;
     use crate::db::{
@@ -94,7 +94,7 @@ mod tests {
         .await
         .unwrap();
         let config_id: i32 =
-            sqlx::query_scalar("INSERT INTO config (channel_id) VALUES ($1) RETURNING id")
+            turso_sql::query_scalar("INSERT INTO config (channel_id) VALUES ($1) RETURNING id")
                 .bind(channel.id)
                 .fetch_one(&pool)
                 .await
@@ -103,7 +103,7 @@ mod tests {
 
         insert_source(&mut connection, config_id).await.unwrap();
 
-        let options: (String, String) = sqlx::query_as(
+        let options: (String, String) = turso_sql::query_as(
             "SELECT demuxer_options, protocol_options FROM config_source WHERE config_id = $1",
         )
         .bind(config_id)
@@ -112,7 +112,7 @@ mod tests {
         .unwrap();
         assert_eq!(options, ("{}".to_string(), "{}".to_string()));
 
-        sqlx::query("UPDATE config_source SET protocol_options = '', demuxer_options = '' WHERE config_id = $1")
+        turso_sql::query("UPDATE config_source SET protocol_options = '', demuxer_options = '' WHERE config_id = $1")
             .bind(config_id)
             .execute(&mut *connection)
             .await

@@ -124,8 +124,8 @@ impl From<jsonwebtoken::errors::Error> for ServiceError {
     }
 }
 
-impl From<sqlx::Error> for ServiceError {
-    fn from(err: sqlx::Error) -> Self {
+impl From<turso_sql::Error> for ServiceError {
+    fn from(err: turso_sql::Error) -> Self {
         Self::BadRequest(err.to_string())
     }
 }
@@ -216,14 +216,14 @@ impl From<serde_json::Error> for ProcessError {
     }
 }
 
-impl From<sqlx::Error> for ProcessError {
-    fn from(err: sqlx::Error) -> Self {
+impl From<turso_sql::Error> for ProcessError {
+    fn from(err: turso_sql::Error) -> Self {
         Self::DB(err.to_string())
     }
 }
 
-impl From<sqlx::migrate::MigrateError> for ProcessError {
-    fn from(err: sqlx::migrate::MigrateError) -> Self {
+impl From<turso_sql::migrate::MigrateError> for ProcessError {
+    fn from(err: turso_sql::migrate::MigrateError) -> Self {
         Self::DB(err.to_string())
     }
 }

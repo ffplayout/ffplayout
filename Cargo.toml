@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/app", "crates/audio", "crates/devices", "crates/engine", "crates/graphics", "crates/hls"]
+members = ["crates/app", "crates/audio", "crates/devices", "crates/engine", "crates/graphics", "crates/hls", "crates/turso_sql", "crates/turso_sql_macros"]
 resolver = "2"
 
 [workspace.package]

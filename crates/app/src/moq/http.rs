@@ -224,7 +224,7 @@ mod tests {
             system,
         };
         let app = routes().with_state(state);
-        sqlx::query("UPDATE config_output SET name = 'moq' WHERE config_id = 1 AND active = 1")
+        turso_sql::query("UPDATE config_output SET name = 'moq' WHERE config_id = 1 AND active = 1")
             .execute(&pool)
             .await
             .unwrap();
@@ -255,7 +255,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        sqlx::query(
+        turso_sql::query(
             "UPDATE config_output SET public_moq = 1, muxer_options = json_object($1, '1')
              WHERE config_id = 1 AND active = 1",
         )
@@ -285,7 +285,7 @@ mod tests {
             response.status(),
             StatusCode::OK | StatusCode::SERVICE_UNAVAILABLE
         ));
-        sqlx::query("UPDATE config_output SET public_moq = 0 WHERE config_id = 1")
+        turso_sql::query("UPDATE config_output SET public_moq = 0 WHERE config_id = 1")
             .execute(&pool)
             .await
             .unwrap();

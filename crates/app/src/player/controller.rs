@@ -15,7 +15,7 @@ use ff_engine::{
 };
 use log::*;
 use serde::{Deserialize, Serialize};
-use sqlx::{Pool, Sqlite};
+use turso_sql::{Pool, Sqlite};
 use tokio::{
     process::{Child, ChildStdout},
     sync::{Mutex, RwLock},

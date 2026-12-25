@@ -632,7 +632,7 @@ pub fn host_log_specification(log_level: LevelFilter) -> LogSpecification {
         .module("rustls", LevelFilter::Error)
         .module("serial_test", LevelFilter::Error)
         .module("sctk", LevelFilter::Error)
-        .module("sqlx", LevelFilter::Error)
+        .module("turso_sql", LevelFilter::Error)
         .module("tokio", LevelFilter::Error)
         .module("moq_auth", LevelFilter::Error)
         .module("hang", LevelFilter::Error)

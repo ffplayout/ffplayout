@@ -13,7 +13,7 @@ use crate::{
 
 const MAX_DUMP_BYTES: u64 = 32 * 1024 * 1024;
 
-pub async fn dump(pool: &sqlx::SqlitePool) -> Result<PathBuf, ProcessError> {
+pub async fn dump(pool: &turso_sql::SqlitePool) -> Result<PathBuf, ProcessError> {
     let dump = handles::config_dump::export(pool).await?;
     let path = PathBuf::from("ffplayout.json");
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
@@ -52,7 +52,7 @@ pub async fn dump(pool: &sqlx::SqlitePool) -> Result<PathBuf, ProcessError> {
     Ok(path)
 }
 
-pub async fn import(pool: &sqlx::SqlitePool, path: &Path) -> Result<(), ProcessError> {
+pub async fn import(pool: &turso_sql::SqlitePool, path: &Path) -> Result<(), ProcessError> {
     let mut file = fs::File::open(path).await?.take(MAX_DUMP_BYTES + 1);
     let mut contents = Vec::new();
 

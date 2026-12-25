@@ -8,7 +8,7 @@ use ffplayout::db::{
     handles::{self, config_dump},
     models::ConfigDump,
 };
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use turso_sql::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
 fn run(directory: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ffplayout"))
@@ -37,7 +37,7 @@ async fn json_cli_export_import_preserves_settings_and_protects_existing_databas
         .unwrap();
 
     handles::db_migrate(&source_pool).await.unwrap();
-    sqlx::query("UPDATE config_global SET smtp_password='private-cli-secret'")
+    turso_sql::query("UPDATE config_global SET smtp_password='private-cli-secret'")
         .execute(&source_pool)
         .await
         .unwrap();

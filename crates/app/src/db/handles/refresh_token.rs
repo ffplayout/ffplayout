@@ -1,4 +1,4 @@
-use sqlx::{Row, SqliteConnection, sqlite::SqlitePool};
+use turso_sql::{Row, SqliteConnection, sqlite::SqlitePool};
 
 use crate::utils::errors::ProcessError;
 
@@ -18,11 +18,11 @@ pub async fn insert_refresh_token(
     now: i64,
 ) -> Result<(), ProcessError> {
     let mut transaction = pool.begin().await?;
-    sqlx::query("DELETE FROM auth_refresh_tokens WHERE expires_at <= $1")
+    turso_sql::query("DELETE FROM auth_refresh_tokens WHERE expires_at <= $1")
         .bind(now)
         .execute(&mut *transaction)
         .await?;
-    sqlx::query(
+    turso_sql::query(
         "INSERT INTO auth_refresh_tokens
          (jti, family_id, user_id, expires_at, created_at)
          VALUES ($1, $2, $3, $4, $5)",
@@ -48,11 +48,11 @@ pub async fn rotate_refresh_token(
     now: i64,
 ) -> Result<RefreshRotation, ProcessError> {
     let mut transaction = pool.begin().await?;
-    sqlx::query("DELETE FROM auth_refresh_tokens WHERE expires_at <= $1")
+    turso_sql::query("DELETE FROM auth_refresh_tokens WHERE expires_at <= $1")
         .bind(now)
         .execute(&mut *transaction)
         .await?;
-    let token = sqlx::query(
+    let token = turso_sql::query(
         "SELECT family_id, expires_at, revoked_at
          FROM auth_refresh_tokens WHERE jti = $1 AND user_id = $2",
     )
@@ -68,7 +68,7 @@ pub async fn rotate_refresh_token(
     let revoked_at: Option<i64> = token.get("revoked_at");
 
     if revoked_at.is_some() {
-        sqlx::query(
+        turso_sql::query(
             "UPDATE auth_refresh_tokens SET revoked_at = $1
              WHERE family_id = $2 AND revoked_at IS NULL",
         )
@@ -83,7 +83,7 @@ pub async fn rotate_refresh_token(
         return Ok(RefreshRotation::Invalid);
     }
 
-    let result = sqlx::query(
+    let result = turso_sql::query(
         "UPDATE auth_refresh_tokens SET revoked_at = $1, replaced_by = $2
          WHERE jti = $3 AND user_id = $4 AND revoked_at IS NULL AND expires_at > $1",
     )
@@ -94,7 +94,7 @@ pub async fn rotate_refresh_token(
     .execute(&mut *transaction)
     .await?;
     if result.rows_affected() != 1 {
-        sqlx::query(
+        turso_sql::query(
             "UPDATE auth_refresh_tokens SET revoked_at = $1
              WHERE family_id = $2 AND revoked_at IS NULL",
         )
@@ -106,7 +106,7 @@ pub async fn rotate_refresh_token(
         return Ok(RefreshRotation::Reused);
     }
 
-    sqlx::query(
+    turso_sql::query(
         "INSERT INTO auth_refresh_tokens
          (jti, family_id, user_id, expires_at, created_at)
          VALUES ($1, $2, $3, $4, $5)",
@@ -129,7 +129,7 @@ pub async fn revoke_refresh_family(
     user_id: i32,
     now: i64,
 ) -> Result<bool, ProcessError> {
-    let result = sqlx::query(
+    let result = turso_sql::query(
         "UPDATE auth_refresh_tokens SET revoked_at = $1
          WHERE family_id = (
              SELECT family_id FROM auth_refresh_tokens WHERE jti = $2 AND user_id = $3
@@ -150,7 +150,7 @@ pub(super) async fn revoke_user_refresh_tokens(
     user_id: i32,
     now: i64,
 ) -> Result<u64, ProcessError> {
-    let result = sqlx::query(
+    let result = turso_sql::query(
         "UPDATE auth_refresh_tokens SET revoked_at = $1
          WHERE user_id = $2 AND revoked_at IS NULL",
     )
@@ -166,7 +166,7 @@ pub(super) async fn revoke_user_refresh_tokens(
 mod tests {
     use std::{sync::Arc, time::Duration};
 
-    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+    use turso_sql::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
     use tokio::sync::Barrier;
 
     use crate::db::handles;
@@ -175,7 +175,7 @@ mod tests {
 
     async fn populate(pool: &SqlitePool) {
         handles::db_migrate(pool).await.unwrap();
-        sqlx::query("INSERT INTO auth_user (id, mail, username, password, role_id) VALUES (1, 'refresh@example.org', 'refresh-user', 'unused', 3)")
+        turso_sql::query("INSERT INTO auth_user (id, mail, username, password, role_id) VALUES (1, 'refresh@example.org', 'refresh-user', 'unused', 3)")
             .execute(pool)
             .await
             .unwrap();
@@ -231,7 +231,7 @@ mod tests {
                 .count(),
             1
         );
-        let live: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_refresh_tokens WHERE family_id = 'family' AND revoked_at IS NULL")
+        let live: i64 = turso_sql::query_scalar("SELECT COUNT(*) FROM auth_refresh_tokens WHERE family_id = 'family' AND revoked_at IS NULL")
             .fetch_one(&pool).await.unwrap();
 
         assert_eq!(live, 0);
@@ -256,7 +256,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        let original: (Option<i64>, Option<String>) = sqlx::query_as(
+        let original: (Option<i64>, Option<String>) = turso_sql::query_as(
             "SELECT revoked_at, replaced_by FROM auth_refresh_tokens WHERE jti = 'original'",
         )
         .fetch_one(&pool)
@@ -300,7 +300,7 @@ mod tests {
             RefreshRotation::Invalid
         );
         let successors: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM auth_refresh_tokens WHERE jti = 'new'")
+            turso_sql::query_scalar("SELECT COUNT(*) FROM auth_refresh_tokens WHERE jti = 'new'")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
