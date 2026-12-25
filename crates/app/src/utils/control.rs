@@ -3,7 +3,7 @@ use std::{fmt, str::FromStr, sync::atomic::Ordering};
 use log::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sqlx::{Pool, Sqlite};
+use sqlx::AnyPool;
 
 use crate::{
     db::{handles, models::TextPreset},
@@ -112,7 +112,7 @@ pub async fn send_message(
 }
 
 pub async fn control_state(
-    conn: &Pool<Sqlite>,
+    conn: &AnyPool,
     manager: &ChannelManager,
     command: &PlayerCtl,
 ) -> Result<Map<String, Value>, ServiceError> {
@@ -268,7 +268,7 @@ mod tests {
     };
 
     async fn manager() -> ChannelManager {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

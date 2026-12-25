@@ -2,7 +2,6 @@ use std::{
     borrow::Cow,
     fs, io,
     path::Path,
-    str::FromStr,
     sync::{LazyLock, OnceLock},
     time::Duration,
 };
@@ -10,22 +9,21 @@ use std::{
 use faccess::PathExt;
 use inquire::Confirm;
 use log::*;
-use sqlx::{
-    Pool, Sqlite,
-    migrate::MigrateDatabase,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
-};
+use sqlx::{AnyPool, Sqlite, any::AnyPoolOptions, migrate::MigrateDatabase};
 
 pub mod handles;
 pub mod models;
+mod values;
 
-use crate::{ARGS, utils::errors::ProcessError};
+use crate::{
+    ARGS,
+    utils::{errors::ProcessError, host_config::DatabaseBackend},
+};
 use models::GlobalSettings;
 
 const SQLITE_MAX_CONNECTIONS: u32 = 3;
 const SQLITE_MIN_CONNECTIONS: u32 = 1;
 const SQLITE_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
-const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SQLITE_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub static DB_PATH: LazyLock<Result<Cow<'static, Path>, io::Error>> = LazyLock::new(|| {
@@ -86,27 +84,77 @@ fn ensure_database_parent(path: &Path) -> io::Result<()> {
 }
 
 pub static GLOBAL_SETTINGS: OnceLock<GlobalSettings> = OnceLock::new();
-pub async fn db_pool() -> Result<Pool<Sqlite>, ProcessError> {
-    let db_path = DB_PATH
-        .as_ref()
-        .map_err(|e| ProcessError::IO(e.to_string()))?;
-    let db_path = db_path.to_string_lossy();
+pub fn pool_options() -> AnyPoolOptions {
+    sqlx::any::install_default_drivers();
 
-    if !Sqlite::database_exists(&db_path).await? {
-        Sqlite::create_database(&db_path).await?;
+    AnyPoolOptions::new()
+}
+
+/// Multi-query reads require one snapshot on either backend.
+async fn begin_read_snapshot(
+    pool: &AnyPool,
+) -> Result<sqlx::Transaction<'static, sqlx::Any>, ProcessError> {
+    let mut transaction = pool.begin().await?;
+
+    if transaction.backend_name() == "PostgreSQL" {
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *transaction)
+            .await?;
     }
 
-    let options = SqliteConnectOptions::from_str(&db_path)?
-        .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal)
-        .busy_timeout(SQLITE_BUSY_TIMEOUT);
+    Ok(transaction)
+}
 
-    let conn = SqlitePoolOptions::new()
+pub async fn db_pool() -> Result<AnyPool, ProcessError> {
+    let options = pool_options()
         .max_connections(SQLITE_MAX_CONNECTIONS)
         .min_connections(SQLITE_MIN_CONNECTIONS)
         .acquire_timeout(SQLITE_ACQUIRE_TIMEOUT)
-        .idle_timeout(SQLITE_IDLE_TIMEOUT)
-        .connect_with(options)
+        .idle_timeout(SQLITE_IDLE_TIMEOUT);
+
+    if ARGS.host.database.backend == DatabaseBackend::Postgres {
+        let url = ARGS
+            .host
+            .database
+            .url
+            .as_deref()
+            .ok_or("Missing database.url")?;
+        let pool = options.connect(url).await.map_err(|error| {
+            // Connection errors must not include the configured URL or password.
+            ProcessError::Custom(match error {
+                sqlx::Error::Database(error) => format!(
+                    "PostgreSQL connection rejected (SQLSTATE {})",
+                    error.code().as_deref().unwrap_or("unknown")
+                ),
+                sqlx::Error::PoolTimedOut => "PostgreSQL connection timed out".into(),
+                _ => "PostgreSQL connection failed. Check the address and TLS settings.".into(),
+            })
+        })?;
+
+        return Ok(pool);
+    }
+
+    let db_path = DB_PATH
+        .as_ref()
+        .map_err(|e| ProcessError::IO(e.to_string()))?;
+    let path = db_path
+        .to_str()
+        .ok_or("SQLite database path must be valid UTF-8")?;
+    // Use an opaque URL so drive letters, spaces and URL delimiters in a
+    // filesystem path cannot be interpreted as URL syntax.
+    let encoded = url::form_urlencoded::byte_serialize(path.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    let url = format!("sqlite:{encoded}?mode=rwc");
+
+    let conn = options
+        .after_connect(|connection, _| Box::pin(async move {
+            sqlx::raw_sql("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+                .execute(connection)
+                .await?;
+            Ok(())
+        }))
+        .connect(&url)
         .await?;
 
     Ok(conn)
@@ -118,7 +166,7 @@ pub async fn db_drop() {
         .prompt()
         .unwrap_or(false);
 
-    if drop {
+    if drop && ARGS.host.database.backend == DatabaseBackend::Sqlite {
         let db_path = DB_PATH.as_ref().unwrap();
         match Sqlite::drop_database(&db_path.to_string_lossy()).await {
             Ok(..) => println!("Successfully dropped DB"),
@@ -127,7 +175,7 @@ pub async fn db_drop() {
     };
 }
 
-pub async fn init_globales(conn: &Pool<Sqlite>) -> Result<(), ProcessError> {
+pub async fn init_globales(conn: &AnyPool) -> Result<(), ProcessError> {
     let config = GlobalSettings::new(conn).await;
     GLOBAL_SETTINGS
         .set(config)

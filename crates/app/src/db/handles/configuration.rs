@@ -1,7 +1,4 @@
-use sqlx::{
-    Executor, Row, Sqlite, SqliteConnection,
-    sqlite::{SqlitePool, SqliteQueryResult},
-};
+use sqlx::{Any, AnyConnection, AnyPool, Executor, Row, Transaction, any::AnyQueryResult};
 
 use crate::{
     db::models::{Configuration, LiveInputRecord},
@@ -11,9 +8,36 @@ use crate::{
     },
 };
 
+/// Check shared listener ports and destination paths within one writer transaction.
+pub async fn begin_channel_update(
+    pool: &AnyPool,
+) -> Result<Transaction<'static, Any>, ProcessError> {
+    let connection = pool.acquire().await?;
+    let postgres = connection.backend_name() == "PostgreSQL";
+    let begin = (!postgres).then(|| sqlx::SqlSafeStr::into_sql_str("BEGIN IMMEDIATE"));
+    let mut transaction = Transaction::begin(connection, begin).await?;
+
+    lock_channel_configuration(&mut transaction).await?;
+
+    Ok(transaction)
+}
+
+/// Serialize changes that allocate a channel-wide port or an output path.
+pub(super) async fn lock_channel_configuration(
+    connection: &mut AnyConnection,
+) -> Result<(), ProcessError> {
+    if connection.backend_name() == "PostgreSQL" {
+        sqlx::query("SELECT 1 FROM pg_advisory_xact_lock(7266581261)")
+            .execute(connection)
+            .await?;
+    }
+
+    Ok(())
+}
+
 pub async fn select_rtmp_ingest_urls<'e, E>(executor: E) -> Result<Vec<String>, ProcessError>
 where
-    E: Executor<'e, Database = Sqlite>,
+    E: Executor<'e, Database = Any>,
 {
     let urls = sqlx::query_scalar(
         "SELECT identifier FROM config_live_input
@@ -26,7 +50,7 @@ where
 }
 
 pub async fn select_live_inputs(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     config_id: i32,
 ) -> Result<Vec<LiveInput>, ProcessError> {
     let records = sqlx::query_as::<_, LiveInputRecord>(
@@ -59,7 +83,7 @@ pub async fn select_live_inputs(
 }
 
 pub async fn select_configuration(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     channel: i32,
 ) -> Result<Configuration, ProcessError> {
     const QUERY: &str = "SELECT
@@ -75,7 +99,7 @@ pub async fn select_configuration(
         logging.detect_silence AS logging_detect_silence,
         logging.ignore_lines AS logging_ignore,
         processing.mode AS processing_mode,
-        processing.stream_copy AS processing_stream_copy,
+        CAST(processing.stream_copy AS BIGINT) AS processing_stream_copy,
         processing.stream_copy_audio_track AS processing_stream_copy_audio_track,
         processing.add_logo AS processing_add_logo,
         processing.logo AS processing_logo,
@@ -142,7 +166,7 @@ pub async fn select_configuration(
 }
 
 pub async fn insert_configuration(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     channel_id: i32,
     ingest_url: &str,
 ) -> Result<i32, ProcessError> {
@@ -183,7 +207,7 @@ pub async fn insert_configuration(
 }
 
 pub async fn ingest_port_in_use(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     channel_id: i32,
     port: u16,
 ) -> Result<bool, ProcessError> {
@@ -191,7 +215,7 @@ pub async fn ingest_port_in_use(
 }
 
 pub async fn live_listener_port_in_use(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     channel_id: i32,
     backend: &str,
     port: u16,
@@ -211,7 +235,7 @@ const LIVE_LISTENER_URLS_QUERY: &str = "SELECT ingest.identifier FROM config
         AND ingest.takeover_mode = 'connection' AND ingest.enabled = 1";
 
 pub async fn live_listener_port_in_use_on(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     channel_id: i32,
     backend: &str,
     port: u16,
@@ -238,11 +262,11 @@ fn live_listener_urls_contain_port(urls: &[String], backend: &str, port: u16) ->
 }
 
 pub async fn update_configuration(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: i32,
     mut config: PlayoutConfig,
-) -> Result<SqliteQueryResult, ProcessError> {
-    let mut transaction = pool.begin().await?;
+) -> Result<AnyQueryResult, ProcessError> {
+    let mut transaction = begin_channel_update(pool).await?;
     super::save_outputs_on(&mut transaction, id, &mut config).await?;
     let result = update_configuration_on(&mut transaction, id, config).await?;
     transaction.commit().await?;
@@ -250,10 +274,10 @@ pub async fn update_configuration(
 }
 
 pub async fn update_configuration_on(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     id: i32,
     config: PlayoutConfig,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<AnyQueryResult, ProcessError> {
     super::source::update_source(connection, id, &config.source).await?;
 
     sqlx::query("UPDATE config_general SET stop_threshold = $2 WHERE config_id = $1")
@@ -276,16 +300,16 @@ pub async fn update_configuration_on(
     .await?;
     sqlx::query("UPDATE config_logging SET ffmpeg_level = $2, ingest_level = $3, detect_silence = $4, ignore_lines = $5 WHERE config_id = $1")
         .bind(id).bind(config.logging.ffmpeg_level).bind(config.logging.ingest_level)
-        .bind(config.logging.detect_silence).bind(config.logging.ignore_lines.join(";"))
+        .bind(i64::from(config.logging.detect_silence)).bind(config.logging.ignore_lines.join(";"))
         .execute(&mut *connection).await?;
     sqlx::query("UPDATE config_processing SET mode = $2, add_logo = $3, logo = $4, logo_scale = $5, logo_opacity = $6, logo_position = $7, vtt_enable = $8, vtt_dummy = $9, vtt_name = $10, vtt_language = $11, vtt_default = $12, logo_high_quality = $13, graphics_cache_mib = $14, stream_copy = $15, stream_copy_audio_track = $16 WHERE config_id = $1")
-        .bind(id).bind(config.processing.mode.to_string()).bind(config.processing.add_logo)
+        .bind(id).bind(config.processing.mode.to_string()).bind(i64::from(config.processing.add_logo))
         .bind(config.processing.logo).bind(config.processing.logo_scale)
         .bind(config.processing.logo_opacity).bind(config.processing.logo_position)
-        .bind(config.processing.vtt_enable).bind(config.processing.vtt_dummy)
+        .bind(i64::from(config.processing.vtt_enable)).bind(config.processing.vtt_dummy)
         .bind(config.processing.vtt_name).bind(config.processing.vtt_language)
-        .bind(config.processing.vtt_default)
-        .bind(config.processing.logo_high_quality).bind(config.processing.graphics_cache_mib).bind(config.processing.stream_copy).bind(config.processing.stream_copy_audio_track).execute(&mut *connection).await?;
+        .bind(i64::from(config.processing.vtt_default))
+        .bind(i64::from(config.processing.logo_high_quality)).bind(i64::from(config.processing.graphics_cache_mib)).bind(i64::from(config.processing.stream_copy)).bind(i64::from(config.processing.stream_copy_audio_track)).execute(&mut *connection).await?;
     update_configuration_audio(&mut *connection, id, &config.audio).await?;
     {
         let listeners = &config.ingest.listeners;
@@ -311,14 +335,14 @@ pub async fn update_configuration_on(
                 .bind(listener.id)
                 .bind(id)
                 .bind(listener.priority)
-                .bind(listener.enabled)
+                .bind(i64::from(listener.enabled))
                 .bind(&listener.name)
                 .bind(&listener.backend)
                 .bind(&listener.identifier)
                 .bind(serde_json::to_string(&listener.options)?)
                 .bind(serde_json::to_string(&listener.demuxer_options)?)
                 .bind(i64::from(listener.idle_timeout_ms))
-                .bind(listener.auto_takeover && !device)
+                .bind(i64::from(listener.auto_takeover && !device))
                 .bind(mode)
                 .execute(&mut *connection)
                 .await?;
@@ -335,14 +359,14 @@ pub async fn update_configuration_on(
                 )
                 .bind(id)
                 .bind(listener.priority)
-                .bind(listener.enabled)
+                .bind(i64::from(listener.enabled))
                 .bind(&listener.name)
                 .bind(&listener.backend)
                 .bind(&listener.identifier)
                 .bind(serde_json::to_string(&listener.options)?)
                 .bind(serde_json::to_string(&listener.demuxer_options)?)
                 .bind(i64::from(listener.idle_timeout_ms))
-                .bind(listener.auto_takeover && !device)
+                .bind(i64::from(listener.auto_takeover && !device))
                 .bind(mode)
                 .fetch_one(&mut *connection)
                 .await?
@@ -367,7 +391,7 @@ pub async fn update_configuration_on(
     .bind(id)
     .bind(config.playlist.day_start)
     .bind(config.playlist.length)
-    .bind(config.playlist.infinit)
+    .bind(i64::from(config.playlist.infinit))
     .execute(&mut *connection)
     .await?;
     sqlx::query(
@@ -376,13 +400,13 @@ pub async fn update_configuration_on(
     .bind(id)
     .bind(config.storage.filler)
     .bind(config.storage.extensions.join(";"))
-    .bind(config.storage.shuffle)
+    .bind(i64::from(config.storage.shuffle))
     .execute(&mut *connection)
     .await?;
     activate_text_preset(connection, id, config.text.preset_id).await?;
     sqlx::query("UPDATE config_task SET enable = $2, path = $3 WHERE config_id = $1")
         .bind(id)
-        .bind(config.task.enable)
+        .bind(i64::from(config.task.enable))
         .bind(config.task.path.to_string_lossy().to_string())
         .execute(&mut *connection)
         .await?;
@@ -391,10 +415,10 @@ pub async fn update_configuration_on(
 }
 
 async fn activate_output(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     config_id: i32,
     output_id: i32,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<AnyQueryResult, ProcessError> {
     // Additional selection is persisted in the same transaction by the caller.
     sqlx::query("UPDATE config_output SET priority = 1 WHERE config_id = $1")
         .bind(config_id)
@@ -418,7 +442,7 @@ async fn activate_output(
 }
 
 async fn activate_text_preset(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     config_id: i32,
     preset_id: Option<i32>,
 ) -> Result<(), ProcessError> {
@@ -449,12 +473,12 @@ pub async fn update_configuration_audio<'e, E>(
     executor: E,
     id: i32,
     audio: &Audio,
-) -> Result<SqliteQueryResult, ProcessError>
+) -> Result<AnyQueryResult, ProcessError>
 where
-    E: Executor<'e, Database = Sqlite>,
+    E: Executor<'e, Database = Any>,
 {
     Ok(sqlx::query("UPDATE config_audio SET volume = $2, loudness_enable = $3, loudness_target_lufs = $4, loudness_dead_band_lu = $5, loudness_max_gain_db = $6, loudness_max_attenuation_db = $7, loudness_gain_up_db_per_second = $8, loudness_gain_down_db_per_second = $9, loudness_silence_gate_lufs = $10, loudness_true_peak_ceiling_dbtp = $11, loudness_scope = $12, compressor_ratio = $13, compressor_threshold_dbfs = $14, pause_threshold_dbfs = $15, compressor_attack_ms = $16, compressor_hold_ms = $17, compressor_release_ms = $18, compressor_strong_release_ms = $19, compressor_knee_db = $20, pause_hold_ms = $21, pause_return_delay_ms = $22, loudness_output_max_correction_db = $23, loudness_output_gain_up_db_per_second = $24, loudness_output_gain_down_db_per_second = $25, program_layout = COALESCE($26, program_layout) WHERE config_id = $1")
-        .bind(id).bind(audio.volume).bind(audio.loudness_scope != "off")
+        .bind(id).bind(audio.volume).bind(i64::from(audio.loudness_scope != "off"))
         .bind(audio.loudness_target_lufs).bind(audio.loudness_dead_band_lu)
         .bind(audio.loudness_max_gain_db).bind(audio.loudness_max_attenuation_db)
         .bind(audio.loudness_gain_up_db_per_second).bind(audio.loudness_gain_down_db_per_second)
@@ -478,10 +502,10 @@ where
 }
 
 pub async fn update_configuration_volume(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: i32,
     volume: f64,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<AnyQueryResult, ProcessError> {
     Ok(
         sqlx::query("UPDATE config_audio SET volume = $2 WHERE config_id = $1")
             .bind(id)
@@ -493,13 +517,12 @@ pub async fn update_configuration_volume(
 
 #[cfg(test)]
 mod tests {
-    use sqlx::sqlite::SqlitePoolOptions;
 
     use super::*;
     use crate::db::handles::{db_migrate, save_outputs_on, select_outputs, select_recording};
 
-    async fn pool() -> SqlitePool {
-        let pool = SqlitePoolOptions::new()
+    async fn pool() -> AnyPool {
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -595,7 +618,7 @@ mod tests {
         transaction.commit().await.unwrap();
 
         let restored = PlayoutConfig::new(&pool, 1, None).await.unwrap();
-        let tracks: Vec<(String, bool, String)> = sqlx::query_as(
+        let tracks: Vec<(String, i64, String)> = sqlx::query_as(
             "SELECT channel_layout, default_track, title FROM config_output_audio
              WHERE output_id = $1 ORDER BY position",
         )
@@ -616,8 +639,8 @@ mod tests {
         assert_eq!(
             tracks,
             [
-                ("stereo".into(), true, "".into()),
-                ("5.1".into(), false, "Surround master".into()),
+                ("stereo".into(), 1, "".into()),
+                ("5.1".into(), 0, "Surround master".into()),
             ]
         );
     }
@@ -687,12 +710,12 @@ mod tests {
 
     #[tokio::test]
     async fn idle_timeout_migration_preserves_listeners_and_defaults_to_two_seconds() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        sqlx::migrate!("../../migrations")
+        sqlx::migrate!("../../migrations/sqlite")
             .run_to(5, &pool)
             .await
             .unwrap();
@@ -731,12 +754,12 @@ mod tests {
 
     #[tokio::test]
     async fn loudness_migration_preserves_existing_scope_and_defaults_new_rows_to_all() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        sqlx::migrate!("../../migrations")
+        sqlx::migrate!("../../migrations/sqlite")
             .run_to(4, &pool)
             .await
             .unwrap();
@@ -784,14 +807,14 @@ mod tests {
 
     #[tokio::test]
     async fn migration_preserves_non_default_configuration_data() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
             .unwrap();
         // Seed the last schema before configuration splitting, then let the
         // regular migrator apply every later migration.
-        sqlx::migrate!("../../migrations")
+        sqlx::migrate!("../../migrations/sqlite")
             .run_to(2, &pool)
             .await
             .unwrap();
@@ -842,7 +865,7 @@ mod tests {
                 .any(|name| name.starts_with("live_loudness_"))
         );
 
-        let migrated_listener: (bool, String, i32) = sqlx::query_as(
+        let migrated_listener: (i64, String, i32) = sqlx::query_as(
             "SELECT enabled, identifier, priority FROM config_live_input
              WHERE config_id = $1 AND backend = 'rtmp' AND takeover_mode = 'connection'",
         )
@@ -850,7 +873,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert!(migrated_listener.0);
+        assert_eq!(migrated_listener.0, 1);
         assert_eq!(migrated_listener.1, "rtmp://127.0.0.1:1940/live/test");
         assert_eq!(migrated_listener.2, 100);
         assert_eq!(config.playlist_length, "12:00:00");

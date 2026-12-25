@@ -1,7 +1,6 @@
 use std::{fs, path::PathBuf};
 
 use jiff::civil::Time;
-use sqlx::sqlite::SqlitePoolOptions;
 
 use ffplayout::{
     db::handles,
@@ -15,7 +14,7 @@ use ffplayout::{
 };
 
 async fn prepare_config() -> (PlayoutConfig, ChannelManager) {
-    let pool = SqlitePoolOptions::new()
+    let pool = ffplayout::db::pool_options()
         .connect("sqlite::memory:")
         .await
         .unwrap();
@@ -40,11 +39,11 @@ async fn prepare_config() -> (PlayoutConfig, ChannelManager) {
         UPDATE config_output SET active = 1 WHERE id = 4;
         "#,
     )
-    .bind(hls.to_string_lossy())
-    .bind(log.to_string_lossy())
-    .bind(playlists.to_string_lossy())
-    .bind(storage.to_string_lossy())
-    .bind(filler.to_string_lossy())
+    .bind(hls.to_string_lossy().as_ref())
+    .bind(log.to_string_lossy().as_ref())
+    .bind(playlists.to_string_lossy().as_ref())
+    .bind(storage.to_string_lossy().as_ref())
+    .bind(filler.to_string_lossy().as_ref())
     .execute(&pool)
     .await
     .unwrap();

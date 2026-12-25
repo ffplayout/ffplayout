@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use sqlx::{Column, Row, SqliteConnection, SqlitePool, TypeInfo, ValueRef};
+use sqlx::{AnyConnection, AnyPool, Column, Row, TypeInfo, ValueRef};
 
 mod restore;
 mod tables;
@@ -11,7 +11,10 @@ mod tests;
 mod validation;
 
 use crate::{
-    db::models::{ConfigDump, SettingsRow},
+    db::{
+        begin_read_snapshot,
+        models::{ConfigDump, SettingsRow},
+    },
     utils::errors::ProcessError,
 };
 
@@ -24,20 +27,49 @@ fn invalid(message: impl Into<String>) -> ProcessError {
     ProcessError::Custom(message.into())
 }
 
-async fn schema_version(connection: &mut SqliteConnection) -> Result<i64, ProcessError> {
+fn quote_column(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+async fn schema_version(connection: &mut AnyConnection) -> Result<i64, ProcessError> {
     Ok(
-        sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations WHERE success = 1")
+        sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations WHERE success")
             .fetch_one(connection)
             .await?,
     )
 }
 
-async fn snapshot(connection: &mut SqliteConnection) -> Result<ConfigDump, ProcessError> {
+async fn snapshot(connection: &mut AnyConnection) -> Result<ConfigDump, ProcessError> {
     let mut tables = BTreeMap::new();
 
     for &table in tables::TABLES {
-        // Identifiers come exclusively from TABLES; data is never interpolated.
-        let query = format!("SELECT * FROM \"{table}\" ORDER BY rowid");
+        // Table names are allowlisted. Quote column names returned by metadata.
+        let columns = validation::columns(connection, table).await?;
+        let projection = columns
+            .iter()
+            .map(|(name, (kind, _))| {
+                let name = quote_column(name);
+                if kind == "BOOLEAN" {
+                    format!("CAST({name} AS BIGINT) AS {name}")
+                } else {
+                    name
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let order = if connection.backend_name() == "PostgreSQL" {
+            // Primary keys come first so exported records have a stable order.
+            match table {
+                "config_graphics" => "channel_id, layer_id",
+                "config_graphics_schedule" => "channel_id, layer_id, position",
+                _ if columns.contains_key("id") => "id",
+                _ if columns.contains_key("config_id") => "config_id",
+                _ => "channel_id",
+            }
+        } else {
+            "rowid"
+        };
+        let query = format!("SELECT {projection} FROM \"{table}\" ORDER BY {order}");
         let records = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .fetch_all(&mut *connection)
             .await?;
@@ -49,17 +81,15 @@ async fn snapshot(connection: &mut SqliteConnection) -> Result<ConfigDump, Proce
             for column in record.columns() {
                 let name = column.name();
 
-                if tables::omitted(table, name) {
-                    continue;
-                }
-
                 let raw = record.try_get_raw(name)?;
                 let value = if raw.is_null() {
                     Value::Null
                 } else {
                     match raw.type_info().name() {
-                        "INTEGER" | "BOOLEAN" => Value::from(record.try_get::<i64, _>(name)?),
-                        "REAL" => Value::from(record.try_get::<f64, _>(name)?),
+                        "SMALLINT" | "INTEGER" | "BIGINT" => {
+                            Value::from(record.try_get::<i64, _>(name)?)
+                        }
+                        "REAL" | "DOUBLE" => Value::from(record.try_get::<f64, _>(name)?),
                         "TEXT" => Value::from(record.try_get::<String, _>(name)?),
                         _ => {
                             return Err(invalid(format!(
@@ -88,8 +118,8 @@ async fn snapshot(connection: &mut SqliteConnection) -> Result<ConfigDump, Proce
 }
 
 /// Read all records within one snapshot, without resolving paths or loading media.
-pub async fn export(pool: &SqlitePool) -> Result<ConfigDump, ProcessError> {
-    let mut transaction = pool.begin().await?;
+pub async fn export(pool: &AnyPool) -> Result<ConfigDump, ProcessError> {
+    let mut transaction = begin_read_snapshot(pool).await?;
     let dump = snapshot(&mut transaction).await?;
 
     transaction.commit().await?;

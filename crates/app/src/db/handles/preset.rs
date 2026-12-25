@@ -1,11 +1,8 @@
-use sqlx::{
-    Executor, Sqlite,
-    sqlite::{SqlitePool, SqliteQueryResult},
-};
+use sqlx::{Any, AnyPool, Executor, any::AnyQueryResult};
 
 use crate::{db::models::TextPreset, utils::errors::ProcessError};
 
-pub async fn select_presets(pool: &SqlitePool, id: i32) -> Result<Vec<TextPreset>, ProcessError> {
+pub async fn select_presets(pool: &AnyPool, id: i32) -> Result<Vec<TextPreset>, ProcessError> {
     const QUERY: &str = "SELECT preset.*, config.channel_id
         FROM config_text_presets preset
         JOIN config ON config.id = preset.config_id
@@ -17,7 +14,7 @@ pub async fn select_presets(pool: &SqlitePool, id: i32) -> Result<Vec<TextPreset
 }
 
 pub async fn select_preset(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     channel_id: i32,
     preset_id: i32,
 ) -> Result<TextPreset, ProcessError> {
@@ -34,7 +31,7 @@ pub async fn select_preset(
 }
 
 pub async fn set_persistent_preset(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     channel_id: i32,
     preset_id: Option<i32>,
 ) -> Result<(), ProcessError> {
@@ -68,11 +65,11 @@ pub async fn set_persistent_preset(
 }
 
 pub async fn update_preset(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     channel_id: i32,
     id: &i32,
     preset: TextPreset,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<AnyQueryResult, ProcessError> {
     const QUERY: &str = "UPDATE config_text_presets SET name = $1, text = $2, use_filename = $3,
         font_family = $4, font_weight = $5, filename_regex = $6, position_x = $7,
         position_y = $8, font_size = $9, line_spacing = $10, text_color = $11,
@@ -85,7 +82,7 @@ pub async fn update_preset(
     let result = sqlx::query(QUERY)
         .bind(preset.name)
         .bind(preset.text)
-        .bind(preset.use_filename)
+        .bind(i64::from(preset.use_filename))
         .bind(preset.font_family)
         .bind(preset.font_weight)
         .bind(preset.filename_regex)
@@ -95,13 +92,13 @@ pub async fn update_preset(
         .bind(preset.line_spacing)
         .bind(preset.text_color)
         .bind(preset.text_opacity)
-        .bind(preset.background_enabled)
+        .bind(i64::from(preset.background_enabled))
         .bind(preset.background_color)
         .bind(preset.background_opacity)
-        .bind(preset.background_padding)
+        .bind(i64::from(preset.background_padding))
         .bind(preset.opacity)
         .bind(preset.scroll_direction)
-        .bind(preset.scroll_speed)
+        .bind(i64::from(preset.scroll_speed))
         .bind(preset.scroll_repeat)
         .bind(preset.fade_in_seconds)
         .bind(preset.fade_out_seconds)
@@ -114,9 +111,9 @@ pub async fn update_preset(
 }
 
 pub async fn insert_preset(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     preset: TextPreset,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<AnyQueryResult, ProcessError> {
     const QUERY: &str = "INSERT INTO config_text_presets (
         config_id, name, text, use_filename, font_family, font_weight, filename_regex,
         position_x, position_y, font_size, line_spacing, text_color, text_opacity,
@@ -131,7 +128,7 @@ pub async fn insert_preset(
         .bind(preset.channel_id)
         .bind(preset.name)
         .bind(preset.text)
-        .bind(preset.use_filename)
+        .bind(i64::from(preset.use_filename))
         .bind(preset.font_family)
         .bind(preset.font_weight)
         .bind(preset.filename_regex)
@@ -141,13 +138,13 @@ pub async fn insert_preset(
         .bind(preset.line_spacing)
         .bind(preset.text_color)
         .bind(preset.text_opacity)
-        .bind(preset.background_enabled)
+        .bind(i64::from(preset.background_enabled))
         .bind(preset.background_color)
         .bind(preset.background_opacity)
-        .bind(preset.background_padding)
+        .bind(i64::from(preset.background_padding))
         .bind(preset.opacity)
         .bind(preset.scroll_direction)
-        .bind(preset.scroll_speed)
+        .bind(i64::from(preset.scroll_speed))
         .bind(preset.scroll_repeat)
         .bind(preset.fade_in_seconds)
         .bind(preset.fade_out_seconds)
@@ -160,9 +157,9 @@ pub async fn insert_preset(
 pub async fn new_channel_presets<'e, E>(
     executor: E,
     config_id: i32,
-) -> Result<SqliteQueryResult, ProcessError>
+) -> Result<AnyQueryResult, ProcessError>
 where
-    E: Executor<'e, Database = Sqlite>,
+    E: Executor<'e, Database = Any>,
 {
     const QUERY: &str = "INSERT INTO config_text_presets (
         name, text, use_filename, position_x, position_y, background_enabled,
@@ -179,10 +176,10 @@ where
 }
 
 pub async fn delete_preset(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     channel_id: i32,
     id: &i32,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<AnyQueryResult, ProcessError> {
     const QUERY: &str = "DELETE FROM config_text_presets WHERE id = $1
         AND config_id = (SELECT id FROM config WHERE channel_id = $2);";
 
@@ -197,14 +194,13 @@ pub async fn delete_preset(
 
 #[cfg(test)]
 mod tests {
-    use sqlx::sqlite::SqlitePoolOptions;
 
     use super::*;
     use crate::db::handles::db_migrate;
 
     #[tokio::test]
     async fn preset_crud_uses_the_owning_config() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

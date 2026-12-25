@@ -4,8 +4,8 @@ use crate::db::handles::{create_channel_records, db_migrate, select_global};
 
 use super::*;
 
-async fn pool() -> SqlitePool {
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+async fn pool() -> AnyPool {
+    let pool = crate::db::pool_options()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
@@ -63,7 +63,7 @@ async fn restores_settings_from_before_stream_copy() {
     assert_eq!(export(&target).await.unwrap(), expected);
 }
 
-async fn populated() -> SqlitePool {
+async fn populated() -> AnyPool {
     let pool = pool().await;
 
     sqlx::raw_sql(

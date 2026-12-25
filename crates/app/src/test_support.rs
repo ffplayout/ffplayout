@@ -1,4 +1,4 @@
-use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
+use sqlx::AnyPool;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -7,8 +7,8 @@ use crate::{
     utils::{config::PlayoutConfig, system::SystemStat},
 };
 
-pub(crate) async fn channel_manager() -> (ChannelManager, SqlitePool) {
-    let pool = SqlitePoolOptions::new()
+pub(crate) async fn channel_manager() -> (ChannelManager, AnyPool) {
+    let pool = crate::db::pool_options()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
@@ -22,17 +22,17 @@ pub(crate) async fn channel_manager() -> (ChannelManager, SqlitePool) {
     // Configuration loading creates playlists and logs too. Keep every path
     // inside the fixture root so tests need no system directory permissions.
     sqlx::query("UPDATE channels SET storage = $1, playlists = $2, public = $3")
-        .bind(storage.to_string_lossy())
-        .bind(playlists.to_string_lossy())
-        .bind(public.to_string_lossy())
+        .bind(storage.to_string_lossy().as_ref())
+        .bind(playlists.to_string_lossy().as_ref())
+        .bind(public.to_string_lossy().as_ref())
         .execute(&pool)
         .await
         .unwrap();
     sqlx::query("UPDATE config_global SET storage = $1, playlists = $2, logs = $3, public = $4")
-        .bind(storage.to_string_lossy())
-        .bind(playlists.to_string_lossy())
-        .bind(logs.to_string_lossy())
-        .bind(public.to_string_lossy())
+        .bind(storage.to_string_lossy().as_ref())
+        .bind(playlists.to_string_lossy().as_ref())
+        .bind(logs.to_string_lossy().as_ref())
+        .bind(public.to_string_lossy().as_ref())
         .execute(&pool)
         .await
         .unwrap();

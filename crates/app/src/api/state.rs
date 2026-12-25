@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use sqlx::sqlite::SqlitePool;
+use sqlx::AnyPool;
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
@@ -18,7 +18,7 @@ pub struct AppState {
     pub controller: Arc<RwLock<ChannelController>>,
     pub file_access: Arc<FileAccessState>,
     pub mail_queues: Arc<Mutex<Vec<Arc<Mutex<MailQueue>>>>>,
-    pub pool: SqlitePool,
+    pub pool: AnyPool,
     pub shutdown: CancellationToken,
     pub system: SystemStat,
 }

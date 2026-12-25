@@ -875,9 +875,7 @@ pub async fn update_playout_config(
         None
     };
 
-    // Reserve the SQLite writer before checking other channels. Concurrent
-    // saves must not both observe the same listener port as available.
-    let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut transaction = handles::begin_channel_update(&state.pool).await?;
     let running_configs = {
         let controller = state.controller.read().await;
 

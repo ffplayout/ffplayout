@@ -138,6 +138,16 @@ jobs:
           cargo build --no-default-features --features embed_frontend,mimalloc,ndi-output,decklink-output
           cargo test -p ff-devices --features decklink-output,ndi-output --lib
 
+      - name: PostgreSQL integration test
+        if: runner.os == 'Linux'
+        env:
+          FFPLAYOUT_DEV_POSTGRES_PASSWORD: ffplayout-ci
+          FFPLAYOUT_TEST_POSTGRES_URL: postgresql://ffplayout:ffplayout-ci@127.0.0.1:5443/ffplayout
+        run: |
+          trap 'docker compose -p ffplayout-ci down --volumes' EXIT
+          docker compose -p ffplayout-ci up -d --wait --wait-timeout 60
+          cargo test --locked -p ffplayout --no-default-features --test postgres -- --ignored
+
       - name: Rust build on macOS
         if: runner.os == 'macOS'
         run: cargo build --no-default-features --features embed_frontend,ndi-output,decklink-output

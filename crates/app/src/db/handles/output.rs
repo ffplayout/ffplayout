@@ -1,9 +1,6 @@
 use std::collections::HashSet;
 
-use sqlx::{
-    Executor, Row, Sqlite, SqliteConnection,
-    sqlite::{SqlitePool, SqliteQueryResult},
-};
+use sqlx::{Any, AnyConnection, AnyPool, Executor, Row, any::AnyQueryResult};
 
 use crate::{
     db::models::Output,
@@ -13,8 +10,8 @@ use crate::{
     },
 };
 
-pub async fn select_outputs(pool: &SqlitePool, channel: i32) -> Result<Vec<Output>, ProcessError> {
-    const QUERY: &str = "SELECT output.*, config.channel_id,
+pub async fn select_outputs(pool: &AnyPool, channel: i32) -> Result<Vec<Output>, ProcessError> {
+    const SQLITE_AUDIO: &str = "
         (SELECT group_concat(channel_layout, ',' ORDER BY position)
          FROM config_output_audio
          WHERE output_id = output.id AND source = 'program' AND source_index = 0) AS audio_layouts,
@@ -25,12 +22,43 @@ pub async fn select_outputs(pool: &SqlitePool, channel: i32) -> Result<Vec<Outpu
             'channel_map', json(channel_map)))
          FROM config_output_audio
          WHERE output_id = output.id AND source = 'program' AND source_index = 0
-           AND channel_layout IN ('stereo', '5.1')) AS audio_tracks
-        FROM config_output output
-        JOIN config ON config.id = output.config_id
-        WHERE config.channel_id = $1 ORDER BY output.priority, output.id";
-
-    let result = sqlx::query_as(QUERY).bind(channel).fetch_all(pool).await?;
+           AND channel_layout IN ('stereo', '5.1')) AS audio_tracks";
+    const POSTGRES_AUDIO: &str = "
+        (SELECT string_agg(channel_layout, ',' ORDER BY position)
+         FROM config_output_audio
+         WHERE output_id = output.id AND source = 'program' AND source_index = 0) AS audio_layouts,
+        COALESCE((SELECT jsonb_object_agg(channel_layout, jsonb_build_object(
+            'title', title, 'language', language, 'codec', codec, 'bitrate', bitrate,
+            'encoder_options', CASE WHEN trim(encoder_options) IN ('', '{}')
+                THEN NULL ELSE encoder_options::jsonb END,
+            'channel_map', channel_map::jsonb))
+         FROM config_output_audio
+         WHERE output_id = output.id AND source = 'program' AND source_index = 0
+           AND channel_layout IN ('stereo', '5.1')), '{}'::jsonb)::text AS audio_tracks";
+    let mut connection = pool.acquire().await?;
+    let audio = if connection.backend_name() == "PostgreSQL" {
+        POSTGRES_AUDIO
+    } else {
+        SQLITE_AUDIO
+    };
+    let query = format!("SELECT output.id, output.config_id, output.active, output.name, output.hls_variants, output.stream_url,
+        output.stream_type, output.stream_format, output.hls_playlist_name, output.hls_segment_duration,
+        output.hls_list_size, output.desktop_fullscreen, output.width, output.height, output.fps,
+        output.video_codec, output.video_options, output.audio_codec, output.audio_bitrate,
+        output.muxer_options, output.audio_options, output.protocol_options, output.device_backend,
+        output.device_identifier, output.device_options, output.metadata_options, output.priority,
+        output.label, output.encoding_source_id, output.encoding_variant, output.forward_listener_id,
+        output.forward_mode,
+        CAST(output.configured AS BIGINT) AS configured,
+        CAST(output.inherit_resolution AS BIGINT) AS inherit_resolution,
+        CAST(output.public_moq AS BIGINT) AS public_moq,
+        CAST(output.share_encoding AS BIGINT) AS share_encoding, config.channel_id, {audio}
+        FROM config_output output JOIN config ON config.id = output.config_id
+        WHERE config.channel_id = $1 ORDER BY output.priority, output.id");
+    let result = sqlx::query_as(sqlx::AssertSqlSafe(query))
+        .bind(channel)
+        .fetch_all(&mut *connection)
+        .await?;
 
     Ok(result)
 }
@@ -42,13 +70,13 @@ pub async fn insert_output<'e, E>(
     active: bool,
 ) -> Result<i32, ProcessError>
 where
-    E: Executor<'e, Database = Sqlite>,
+    E: Executor<'e, Database = Any>,
 {
     const QUERY: &str = "INSERT INTO config_output (config_id, active, name, hls_variants, stream_url, stream_type, stream_format, hls_playlist_name, hls_segment_duration, hls_list_size, desktop_fullscreen, width, height, fps, video_codec, video_options, protocol_options, muxer_options, metadata_options, audio_codec, audio_options, audio_bitrate) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) RETURNING id";
 
     let output_id = sqlx::query(QUERY)
         .bind(config_id)
-        .bind(active)
+        .bind(i64::from(active))
         .bind(&output.name)
         .bind(&output.hls_variants)
         .bind(&output.stream_url)
@@ -57,7 +85,7 @@ where
         .bind(&output.hls_playlist_name)
         .bind(output.hls_segment_duration)
         .bind(output.hls_list_size)
-        .bind(output.desktop_fullscreen)
+        .bind(i64::from(output.desktop_fullscreen))
         .bind(output.width)
         .bind(output.height)
         .bind(output.fps)
@@ -78,7 +106,7 @@ where
 
 #[allow(clippy::too_many_arguments)]
 pub async fn update_output(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: i32,
     channel_id: i32,
     hls_variants: &str,
@@ -100,7 +128,7 @@ pub async fn update_output(
     audio_codec: Option<&str>,
     audio_options: &str,
     audio_bitrate: Option<i64>,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<AnyQueryResult, ProcessError> {
     let mut connection = pool.acquire().await?;
     update_output_on(
         &mut connection,
@@ -131,7 +159,7 @@ pub async fn update_output(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn update_output_on(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     id: i32,
     channel_id: i32,
     hls_variants: &str,
@@ -153,7 +181,7 @@ pub async fn update_output_on(
     audio_codec: Option<&str>,
     audio_options: &str,
     audio_bitrate: Option<i64>,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<AnyQueryResult, ProcessError> {
     const QUERY: &str = "UPDATE config_output SET hls_variants = $3, stream_url = $4, stream_type = $5, stream_format = $6, hls_playlist_name = $7, hls_segment_duration = $8, hls_list_size = $9, desktop_fullscreen = $10, width = $11, height = $12, fps = $13, video_codec = $14, video_options = $15, protocol_options = $16, muxer_options = $17, metadata_options = $18, audio_codec = $19, audio_options = $20, audio_bitrate = $21 WHERE id = $1 AND config_id = (SELECT id FROM config WHERE channel_id = $2)";
 
     let result = sqlx::query(QUERY)
@@ -166,7 +194,7 @@ pub async fn update_output_on(
         .bind(hls_playlist_name)
         .bind(hls_segment_duration)
         .bind(hls_list_size)
-        .bind(desktop_fullscreen)
+        .bind(i64::from(desktop_fullscreen))
         .bind(width)
         .bind(height)
         .bind(fps)
@@ -186,7 +214,7 @@ pub async fn update_output_on(
 
 /// Persist the enabled collection atomically; old disabled presets remain available.
 pub async fn save_outputs_on(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     config_id: i32,
     config: &mut crate::utils::config::PlayoutConfig,
 ) -> Result<(), ProcessError> {
@@ -207,13 +235,7 @@ pub async fn save_outputs_on(
     }
     if !directories.is_empty() {
         let occupied = sqlx::query_scalar::<_, String>(
-            "SELECT directory FROM (
-                SELECT json_extract(
-                    CASE WHEN json_valid(muxer_options) THEN muxer_options ELSE '{}' END,
-                    '$.hls_http_url'
-                ) AS directory
-                FROM config_output WHERE config_id != $1 AND active = 1 AND name = 'hls'
-             ) WHERE typeof(directory) = 'text'",
+            "SELECT muxer_options FROM config_output WHERE config_id != $1 AND active = 1 AND name = 'hls'",
         )
         .bind(config_id)
         .fetch_all(&mut *connection)
@@ -221,7 +243,10 @@ pub async fn save_outputs_on(
 
         if occupied
             .iter()
-            .filter_map(|directory| ff_engine::parse_hls_http_directory(directory).ok())
+            .filter_map(|options| {
+                let options: serde_json::Value = serde_json::from_str(options).ok()?;
+                ff_engine::parse_hls_http_directory(options.get("hls_http_url")?.as_str()?).ok()
+            })
             .any(|directory| directories.contains(&directory))
         {
             return Err(ProcessError::Input(
@@ -358,13 +383,13 @@ pub async fn save_outputs_on(
         .bind(output.id)
         .bind(config_id)
         .bind(&record.name)
-        .bind(output.enabled)
+        .bind(i64::from(output.enabled))
         .bind(&output.label)
-        .bind(output.inherit_resolution)
-        .bind(output.share_encoding)
+        .bind(i64::from(output.inherit_resolution))
+        .bind(i64::from(output.share_encoding))
         .bind(output.encoding_source_id)
         .bind(&output.encoding_variant)
-        .bind(output.public_moq)
+        .bind(i64::from(output.public_moq))
         .bind(output.forward_listener_id)
         .bind(&record.forward_mode)
         .bind(&record.device_backend)
@@ -444,7 +469,7 @@ pub async fn save_outputs_on(
 }
 
 async fn save_output_audio_mode(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     output_id: i32,
     mode: OutputAudioMode,
 ) -> Result<(), ProcessError> {
@@ -530,7 +555,7 @@ async fn save_output_audio_mode(
 }
 
 pub async fn select_program_format(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     config_id: i32,
 ) -> Result<Option<crate::utils::config::ProgramFormat>, ProcessError> {
     let value: Option<String> =
@@ -544,7 +569,6 @@ pub async fn select_program_format(
         .transpose()?)
 }
 
-#[derive(sqlx::FromRow)]
 pub struct MoqPlaybackSettings {
     pub public_moq: bool,
     pub canvas_2d: bool,
@@ -552,27 +576,31 @@ pub struct MoqPlaybackSettings {
 
 /// Playback settings follow the saved output independently of encoder restarts.
 pub async fn moq_playback_settings(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     channel: i32,
 ) -> Result<Option<MoqPlaybackSettings>, ProcessError> {
-    Ok(sqlx::query_as(
-        "SELECT public_moq,
-                COALESCE(CASE WHEN json_valid(muxer_options)
-                    THEN (muxer_options ->> $2) = '1' END, 0) AS canvas_2d
-         FROM config_output
+    let row: Option<(crate::db::values::DbBool, String)> = sqlx::query_as(
+        "SELECT CAST(public_moq AS BIGINT), muxer_options FROM config_output
          WHERE config_id = (SELECT id FROM config WHERE channel_id = $1)
                AND active = 1 AND name = 'moq'
          LIMIT 1",
     )
     .bind(channel)
-    .bind(MOQ_CANVAS_2D)
     .fetch_optional(pool)
-    .await?)
+    .await?;
+
+    Ok(row.map(|(public_moq, options)| MoqPlaybackSettings {
+        public_moq: public_moq.into(),
+        canvas_2d: serde_json::from_str::<serde_json::Value>(&options).is_ok_and(|value| {
+            value
+                .get(MOQ_CANVAS_2D)
+                .is_some_and(|value| value == "1" || value.as_i64() == Some(1))
+        }),
+    }))
 }
 
 #[cfg(test)]
 mod tests {
-    use sqlx::sqlite::SqlitePoolOptions;
 
     use super::*;
     use crate::{
@@ -584,7 +612,7 @@ mod tests {
     async fn ndi_output_round_trips_as_a_device() {
         use crate::utils::config::{Output as ConfigOutput, PlayoutConfig};
 
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -636,7 +664,7 @@ mod tests {
             utils::config::{Output as ConfigOutput, PlayoutConfig},
         };
 
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -715,7 +743,7 @@ mod tests {
             utils::config::{Output as ConfigOutput, PlayoutConfig},
         };
 
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -790,7 +818,7 @@ mod tests {
     async fn forwarding_output_keeps_its_listener_and_mode_when_disabled() {
         use crate::utils::config::{Output as ConfigOutput, PlayoutConfig};
 
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -845,7 +873,7 @@ mod tests {
     async fn new_hls_outputs_store_native_by_default_and_allow_explicit_ffmpeg() {
         use crate::utils::config::{Output as ConfigOutput, PlayoutConfig};
 
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -900,7 +928,7 @@ mod tests {
 
     #[tokio::test]
     async fn all_destinations_can_be_disabled_without_losing_configuration() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -943,7 +971,7 @@ mod tests {
 
     #[tokio::test]
     async fn moq_uses_output_rows_and_the_schema_accepts_future_codec_names() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -966,7 +994,7 @@ mod tests {
 
     #[tokio::test]
     async fn parallel_instances_round_trip_and_invalid_ids_roll_back_the_selection() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -1022,7 +1050,7 @@ mod tests {
 
     #[tokio::test]
     async fn disabled_instances_names_and_program_survive_save_without_changing_enabled_outputs() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -1091,7 +1119,7 @@ mod tests {
 
     #[tokio::test]
     async fn output_insert_select_and_update_are_scoped_to_the_channel() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

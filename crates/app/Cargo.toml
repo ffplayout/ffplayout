@@ -100,6 +100,9 @@ sysinfo = { version = "0.40", default-features = false, features = [
     "linux-tmpfs",
 ] }
 sqlx = { version = "0.9", default-features = false, features = [
+    "any",
+    "postgres",
+    "tls-rustls-ring-native-roots",
     "json",
     "macros",
     "migrate",

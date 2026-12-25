@@ -1,11 +1,11 @@
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{AnyConnection, AnyPool};
 
 use crate::{
     db::models::{Channel, GlobalSettings, InitialSetup, SetupRollback},
     utils::errors::{ProcessError, ServiceError},
 };
 
-pub async fn initialize_setup(pool: &SqlitePool, data: &InitialSetup) -> Result<(), ServiceError> {
+pub async fn initialize_setup(pool: &AnyPool, data: &InitialSetup) -> Result<(), ServiceError> {
     initialize_setup_with_rollback(pool, data).await?;
 
     Ok(())
@@ -14,7 +14,7 @@ pub async fn initialize_setup(pool: &SqlitePool, data: &InitialSetup) -> Result<
 /// Commit complete database records before starting runtime initialization.
 /// A process interruption leaves a configuration that normal startup can load.
 pub(crate) async fn initialize_setup_with_rollback(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     data: &InitialSetup,
 ) -> Result<SetupRollback, ServiceError> {
     let mut transaction = pool.begin().await?;
@@ -41,12 +41,12 @@ pub(crate) async fn initialize_setup_with_rollback(
     .bind(&data.settings.playlists)
     .bind(&data.settings.public)
     .bind(&data.settings.storage)
-    .bind(data.settings.shared)
+    .bind(i64::from(data.settings.shared))
     .bind(&data.settings.smtp_server)
     .bind(&data.settings.smtp_user)
     .bind(&data.settings.smtp_password)
-    .bind(data.settings.smtp_starttls)
-    .bind(data.settings.smtp_port)
+    .bind(i64::from(data.settings.smtp_starttls))
+    .bind(i64::from(data.settings.smtp_port))
     .execute(&mut *transaction)
     .await?;
 
@@ -84,7 +84,7 @@ pub(crate) async fn initialize_setup_with_rollback(
     .bind(data.mail.trim())
     .bind(data.username.trim())
     .bind(&data.password_hash)
-    .bind(data.two_factor)
+    .bind(i64::from(data.two_factor))
     .fetch_one(&mut *transaction)
     .await?;
 
@@ -110,7 +110,7 @@ pub(crate) async fn initialize_setup_with_rollback(
 }
 
 pub(crate) async fn rollback_setup(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     snapshot: SetupRollback,
 ) -> Result<(), ServiceError> {
     let mut transaction = pool.begin().await?;
@@ -121,7 +121,7 @@ pub(crate) async fn rollback_setup(
 }
 
 async fn restore_setup(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     snapshot: SetupRollback,
 ) -> Result<(), ProcessError> {
     sqlx::query("DELETE FROM auth_user WHERE id = $1")
@@ -138,13 +138,13 @@ async fn restore_setup(
     .bind(global.playlists)
     .bind(global.public)
     .bind(global.storage)
-    .bind(global.shared)
+    .bind(i64::from(global.shared))
     .bind(global.smtp_server)
     .bind(global.smtp_user)
     .bind(global.smtp_password)
-    .bind(global.smtp_starttls)
-    .bind(global.smtp_port)
-    .bind(global.setup_completed)
+    .bind(i64::from(global.smtp_starttls))
+    .bind(i64::from(global.smtp_port))
+    .bind(i64::from(global.setup_completed))
     .execute(&mut *connection)
     .await?;
     sqlx::query(
@@ -153,7 +153,7 @@ async fn restore_setup(
     .bind(snapshot.channel.public)
     .bind(snapshot.channel.playlists)
     .bind(snapshot.channel.storage)
-    .bind(snapshot.channel.active)
+    .bind(i64::from(snapshot.channel.active))
     .execute(&mut *connection)
     .await?;
     sqlx::query(
@@ -175,14 +175,15 @@ async fn restore_setup(
 
 #[cfg(test)]
 mod tests {
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use sqlx::ConnectOptions;
+    use sqlx::sqlite::SqliteConnectOptions;
 
     use crate::db::{handles, models::SetupSettings};
 
     use super::*;
 
-    async fn setup_pool() -> SqlitePool {
-        let pool = SqlitePoolOptions::new()
+    async fn setup_pool() -> AnyPool {
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -223,9 +224,9 @@ mod tests {
         let options = SqliteConnectOptions::new()
             .filename(&path)
             .create_if_missing(true);
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
-            .connect_with(options.clone())
+            .connect(options.to_url_lossy().as_str())
             .await
             .unwrap();
         handles::db_migrate(&pool).await.unwrap();
@@ -236,9 +237,9 @@ mod tests {
         // Simulate exiting after the commit, before runtime initialization.
         drop(snapshot);
         pool.close().await;
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
-            .connect_with(options)
+            .connect(options.to_url_lossy().as_str())
             .await
             .unwrap();
         handles::db_migrate(&pool).await.unwrap();

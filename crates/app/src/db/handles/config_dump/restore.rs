@@ -1,5 +1,5 @@
 use serde_json::Value;
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{AnyConnection, AnyPool};
 
 use crate::{
     db::{
@@ -9,27 +9,39 @@ use crate::{
     utils::errors::ProcessError,
 };
 
-use super::{export, invalid, snapshot, tables, validation::validate};
+use super::{export, invalid, quote_column, snapshot, tables, validation::validate};
 
 async fn insert_rows(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     table: &str,
     rows: &[SettingsRow],
 ) -> Result<(), ProcessError> {
     for row in rows {
         // validate() matched every key against the local schema and table
         // names against TABLES. Only those identifiers enter SQL; values bind.
-        let names: Vec<_> = row.keys().map(|name| format!("\"{name}\"")).collect();
+        let names: Vec<_> = row.keys().map(|name| quote_column(name)).collect();
+        let mut parameter = 0;
+        let placeholders = row
+            .values()
+            .map(|value| {
+                if value.is_null() {
+                    "NULL".to_owned()
+                } else {
+                    parameter += 1;
+                    format!("${parameter}")
+                }
+            })
+            .collect::<Vec<_>>();
         let sql = format!(
             "INSERT INTO \"{table}\" ({}) VALUES ({})",
             names.join(","),
-            vec!["?"; row.len()].join(",")
+            placeholders.join(",")
         );
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
 
         for value in row.values() {
             query = match value {
-                Value::Null => query.bind(Option::<String>::None),
+                Value::Null => query,
                 Value::String(text) => query.bind(text),
                 Value::Number(number) if number.is_i64() => query.bind(number.as_i64()),
                 Value::Number(number) => query.bind(number.as_f64()),
@@ -44,8 +56,8 @@ async fn insert_rows(
 }
 
 /// Restore only into an untouched, migrated database. Every write is transactional.
-pub async fn restore(pool: &SqlitePool, mut dump: ConfigDump) -> Result<(), ProcessError> {
-    let baseline = sqlx::sqlite::SqlitePoolOptions::new()
+pub async fn restore(pool: &AnyPool, mut dump: ConfigDump) -> Result<(), ProcessError> {
+    let baseline = crate::db::pool_options()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await?;
@@ -53,11 +65,30 @@ pub async fn restore(pool: &SqlitePool, mut dump: ConfigDump) -> Result<(), Proc
     db_migrate(&baseline).await?;
 
     let pristine = export(&baseline).await?;
-    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut connection = pool.acquire().await?;
+    let postgres = connection.backend_name() == "PostgreSQL";
+    let mut transaction = if postgres {
+        use sqlx::Connection;
+
+        let mut transaction = connection.begin().await?;
+        crate::db::handles::configuration::lock_channel_configuration(&mut transaction).await?;
+        let locks = tables::TABLES.join(", ");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {locks} IN EXCLUSIVE MODE"
+        )))
+        .execute(&mut *transaction)
+        .await?;
+
+        transaction
+    } else {
+        use sqlx::Connection;
+
+        connection.begin_with("BEGIN IMMEDIATE").await?
+    };
 
     if let Some(users) = dump.tables.get_mut("auth_user") {
         for user in users {
-            // Older dumps could include this session value. SQLite initializes it on insert.
+            // Regenerate the login generation when a user is restored.
             user.remove("access_version");
         }
     }
@@ -106,9 +137,11 @@ pub async fn restore(pool: &SqlitePool, mut dump: ConfigDump) -> Result<(), Proc
         return Err(invalid("Unsupported authorization roles in settings dump"));
     }
 
-    sqlx::query("PRAGMA defer_foreign_keys = ON")
-        .execute(&mut *transaction)
-        .await?;
+    if !postgres {
+        sqlx::query("PRAGMA defer_foreign_keys = ON")
+            .execute(&mut *transaction)
+            .await?;
+    }
     sqlx::query("DELETE FROM channels")
         .execute(&mut *transaction)
         .await?;
@@ -129,12 +162,44 @@ pub async fn restore(pool: &SqlitePool, mut dump: ConfigDump) -> Result<(), Proc
         insert_rows(&mut transaction, table, &dump.tables[table]).await?;
     }
 
-    let broken = sqlx::query("PRAGMA foreign_key_check")
-        .fetch_all(&mut *transaction)
-        .await?;
+    if postgres {
+        // Explicit imported IDs do not advance PostgreSQL identity sequences.
+        for table in [
+            "channels",
+            "auth_user",
+            "auth_user_channels",
+            "config",
+            "config_text_presets",
+            "config_live_input",
+            "config_output",
+            "config_output_audio",
+        ] {
+            let (sequence, next): (String, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname),
+                    (SELECT COALESCE(MAX(id), 0) + 1 FROM {table})
+                 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE c.oid = pg_get_serial_sequence($1, 'id')::regclass"
+            )))
+            .bind(table)
+            .fetch_one(&mut *transaction)
+            .await?;
 
-    if !broken.is_empty() {
-        return Err(invalid("Settings dump contains invalid relationships"));
+            // The catalog quotes the sequence identifier, and the restart
+            // value is an integer. RESTART rolls back with the imported rows.
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER SEQUENCE {sequence} RESTART WITH {next}"
+            )))
+            .execute(&mut *transaction)
+            .await?;
+        }
+    } else {
+        let broken = sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(&mut *transaction)
+            .await?;
+
+        if !broken.is_empty() {
+            return Err(invalid("Settings dump contains invalid relationships"));
+        }
     }
 
     transaction.commit().await?;

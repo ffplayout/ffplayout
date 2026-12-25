@@ -34,10 +34,31 @@ pub struct Server {
     pub trusted_proxies: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Database {
+    pub backend: DatabaseBackend,
     pub path: Option<PathBuf>,
+    pub url: Option<String>,
+}
+
+impl std::fmt::Debug for Database {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Database")
+            .field("backend", &self.backend)
+            .field("path", &self.path)
+            .field("url", &self.url.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DatabaseBackend {
+    #[default]
+    Sqlite,
+    Postgres,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -220,6 +241,21 @@ impl HostConfig {
             return Err("database.path and logging.directory must not be empty".into());
         }
 
+        match (&config.database.backend, &config.database.url) {
+            (DatabaseBackend::Sqlite, Some(_)) => {
+                return Err("database.url requires database.backend = \"postgres\"".into());
+            }
+            (DatabaseBackend::Postgres, Some(url))
+                if config.database.path.is_none()
+                    && url::Url::parse(url)
+                        .is_ok_and(|url| matches!(url.scheme(), "postgres" | "postgresql"))
+                    && url.parse::<sqlx::postgres::PgConnectOptions>().is_ok() => {}
+            (DatabaseBackend::Postgres, _) => {
+                return Err("PostgreSQL requires a valid database.url and no database.path".into());
+            }
+            _ => {}
+        }
+
         for path in [
             &config.devices.ndi_library,
             &config.devices.decklink_library,
@@ -331,6 +367,32 @@ impl PlaylistPermissions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selects_database_backends_without_leaking_credentials() {
+        let config = HostConfig::parse(
+            "[database]\nbackend = \"postgres\"\nurl = \"postgres://user:example-secret@db/ffplayout\"",
+        ).unwrap();
+
+        assert_eq!(config.database.backend, super::DatabaseBackend::Postgres);
+        assert!(!format!("{config:?}").contains("example-secret"));
+        assert_eq!(
+            HostConfig::parse("[database]\npath = \"app.db\"")
+                .unwrap()
+                .database
+                .backend,
+            super::DatabaseBackend::Sqlite,
+        );
+
+        for invalid in [
+            "[database]\nbackend = \"postgres\"",
+            "[database]\nurl = \"postgres://db/ffplayout\"",
+            "[database]\nbackend = \"postgres\"\nurl = \"sqlite:app.db\"",
+            "[database]\nbackend = \"postgres\"\nurl = \"postgres://db/ffplayout\"\npath = \"app.db\"",
+        ] {
+            assert!(HostConfig::parse(invalid).is_err());
+        }
+    }
 
     #[test]
     fn packaged_template_uses_only_built_in_defaults() {

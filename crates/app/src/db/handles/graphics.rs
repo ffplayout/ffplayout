@@ -1,19 +1,23 @@
 use std::collections::BTreeMap;
 
-use sqlx::{QueryBuilder, SqliteConnection, SqlitePool, types::Json};
+use sqlx::{AnyConnection, AnyPool, types::Json};
 
 use crate::{
-    db::models::{GraphicAppointment, GraphicLayer},
+    db::{
+        begin_read_snapshot,
+        models::{GraphicAppointment, GraphicLayer},
+        values::DbBool,
+    },
     utils::errors::ProcessError,
 };
 
 pub type GraphicSchedules = BTreeMap<i64, Vec<GraphicAppointment>>;
 
 pub async fn select_graphic_layers(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     channel: i32,
 ) -> Result<(i64, Vec<GraphicLayer>), ProcessError> {
-    let mut transaction = pool.begin().await?;
+    let mut transaction = begin_read_snapshot(pool).await?;
     let snapshot = select_layers(&mut transaction, channel).await?;
 
     transaction.commit().await?;
@@ -22,7 +26,7 @@ pub async fn select_graphic_layers(
 }
 
 async fn select_layers(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     channel: i32,
 ) -> Result<(i64, Vec<GraphicLayer>), ProcessError> {
     let revision =
@@ -31,19 +35,45 @@ async fn select_layers(
             .fetch_optional(&mut *connection)
             .await?
             .unwrap_or(0);
-    let layers = sqlx::query_as("SELECT layer_id, name, settings, running, visible FROM config_graphics WHERE channel_id = $1 ORDER BY layer_id")
-        .bind(channel).fetch_all(connection).await?;
+    #[derive(sqlx::FromRow)]
+    struct LayerRow {
+        layer_id: i64,
+        name: String,
+        settings: String,
+        running: DbBool,
+        visible: DbBool,
+    }
+
+    let rows = sqlx::query_as::<_, LayerRow>(
+        "SELECT layer_id, name, settings, running, visible FROM config_graphics
+         WHERE channel_id = $1 ORDER BY layer_id",
+    )
+    .bind(channel)
+    .fetch_all(connection)
+    .await?;
+    let layers = rows
+        .into_iter()
+        .map(|row| {
+            Ok(GraphicLayer {
+                layer_id: row.layer_id,
+                name: row.name,
+                settings: Json(serde_json::from_str(&row.settings)?),
+                running: row.running.into(),
+                visible: row.visible.into(),
+            })
+        })
+        .collect::<Result<_, ProcessError>>()?;
 
     Ok((revision, layers))
 }
 
 pub async fn select_graphics(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     channel: i32,
 ) -> Result<(i64, Vec<GraphicLayer>, GraphicSchedules), ProcessError> {
-    let mut transaction = pool.begin().await?;
+    let mut transaction = begin_read_snapshot(pool).await?;
     let (revision, layers) = select_layers(&mut transaction, channel).await?;
-    let rows: Vec<(i64, Json<GraphicAppointment>)> = sqlx::query_as(
+    let rows: Vec<(i64, String)> = sqlx::query_as(
         "SELECT layer_id, appointment FROM config_graphics_schedule WHERE channel_id = $1 ORDER BY layer_id, position",
     )
     .bind(channel)
@@ -51,8 +81,11 @@ pub async fn select_graphics(
     .await?;
     let mut schedules = GraphicSchedules::new();
 
-    for (layer, Json(appointment)) in rows {
-        schedules.entry(layer).or_default().push(appointment);
+    for (layer, appointment) in rows {
+        schedules
+            .entry(layer)
+            .or_default()
+            .push(serde_json::from_str(&appointment)?);
     }
 
     transaction.commit().await?;
@@ -61,7 +94,7 @@ pub async fn select_graphics(
 }
 
 async fn bump_revision(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     channel: i32,
     expected: i64,
 ) -> Result<i64, ProcessError> {
@@ -88,7 +121,7 @@ async fn bump_revision(
 }
 
 pub async fn store_graphic_schedule(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     channel: i32,
     expected: i64,
     layer: i64,
@@ -99,7 +132,7 @@ pub async fn store_graphic_schedule(
     let revision = bump_revision(&mut transaction, channel, expected).await?;
 
     if let Some(baseline) = baseline {
-        let saved: Vec<Json<GraphicAppointment>> = sqlx::query_scalar(
+        let saved: Vec<String> = sqlx::query_scalar(
             "SELECT appointment FROM config_graphics_schedule WHERE channel_id = $1 AND layer_id = $2 ORDER BY position",
         )
         .bind(channel)
@@ -107,7 +140,12 @@ pub async fn store_graphic_schedule(
         .fetch_all(&mut *transaction)
         .await?;
 
-        if saved.iter().map(|appointment| &appointment.0).ne(baseline) {
+        let saved = saved
+            .iter()
+            .map(|appointment| serde_json::from_str(appointment))
+            .collect::<Result<Vec<GraphicAppointment>, _>>()?;
+
+        if saved != baseline {
             return Err(ProcessError::Custom(
                 "Graphics schedule changed; reload before retrying".into(),
             ));
@@ -122,7 +160,7 @@ pub async fn store_graphic_schedule(
 
     for (position, appointment) in appointments.iter().enumerate() {
         sqlx::query("INSERT INTO config_graphics_schedule(channel_id, layer_id, position, appointment) VALUES($1,$2,$3,$4)")
-            .bind(channel).bind(layer).bind(position as i64).bind(Json(appointment))
+            .bind(channel).bind(layer).bind(position as i64).bind(serde_json::to_string(appointment)?)
             .execute(&mut *transaction).await?;
     }
 
@@ -133,7 +171,7 @@ pub async fn store_graphic_schedule(
 
 /// Commit a bounded desired-state snapshot and its revision together.
 pub async fn store_graphic_layers(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     channel: i32,
     expected: i64,
     layers: &[GraphicLayer],
@@ -146,27 +184,28 @@ pub async fn store_graphic_layers(
 
     let mut transaction = pool.begin().await?;
     let revision = bump_revision(&mut transaction, channel, expected).await?;
-    let mut delete = QueryBuilder::new("DELETE FROM config_graphics WHERE channel_id = ");
-
-    delete.push_bind(channel);
+    let mut delete = String::from("DELETE FROM config_graphics WHERE channel_id = $1");
 
     if !layers.is_empty() {
-        delete.push(" AND layer_id NOT IN (");
-        let mut ids = delete.separated(", ");
-
-        for layer in layers {
-            ids.push_bind(layer.layer_id);
-        }
-
-        ids.push_unseparated(")");
+        let ids = (2..layers.len() + 2)
+            .map(|id| format!("${id}"))
+            .collect::<Vec<_>>();
+        delete.push_str(" AND layer_id NOT IN (");
+        delete.push_str(&ids.join(","));
+        delete.push(')');
     }
 
-    delete.build().execute(&mut *transaction).await?;
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(delete)).bind(channel);
+    for layer in layers {
+        query = query.bind(layer.layer_id);
+    }
+
+    query.execute(&mut *transaction).await?;
 
     for layer in layers {
         sqlx::query("INSERT INTO config_graphics(channel_id, layer_id, name, settings, running, visible) VALUES($1,$2,$3,$4,$5,$6)
             ON CONFLICT(channel_id, layer_id) DO UPDATE SET name=excluded.name, settings=excluded.settings, running=excluded.running, visible=excluded.visible")
-            .bind(channel).bind(layer.layer_id).bind(&layer.name).bind(&layer.settings).bind(layer.running).bind(layer.visible)
+            .bind(channel).bind(layer.layer_id).bind(&layer.name).bind(serde_json::to_string(&layer.settings.0)?).bind(i64::from(layer.running)).bind(i64::from(layer.visible))
             .execute(&mut *transaction).await?;
     }
 
@@ -178,7 +217,7 @@ pub async fn store_graphic_layers(
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use sqlx::{sqlite::SqlitePoolOptions, types::Json};
+    use sqlx::types::Json;
 
     use crate::db::handles::db_migrate;
 
@@ -186,7 +225,7 @@ mod tests {
 
     #[tokio::test]
     async fn saved_layers_are_channel_scoped_revision_checked_and_transactional() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

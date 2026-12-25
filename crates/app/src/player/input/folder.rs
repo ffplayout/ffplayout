@@ -316,7 +316,11 @@ mod tests {
         config.storage.extensions = vec!["mp4".into()];
 
         let manager = ChannelManager::new(
-            sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap(),
+            crate::db::pool_options()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap(),
             Channel::default(),
             config.clone(),
             CancellationToken::new(),

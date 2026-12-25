@@ -1,7 +1,4 @@
-use sqlx::{
-    SqliteConnection,
-    sqlite::{SqlitePool, SqliteQueryResult},
-};
+use sqlx::{AnyConnection, AnyPool, any::AnyQueryResult};
 
 use crate::{
     db::models::Recording,
@@ -11,10 +8,7 @@ use crate::{
     },
 };
 
-pub async fn select_recording(
-    pool: &SqlitePool,
-    channel_id: i32,
-) -> Result<Recording, ProcessError> {
+pub async fn select_recording(pool: &AnyPool, channel_id: i32) -> Result<Recording, ProcessError> {
     Ok(sqlx::query_as(
         "SELECT recording.config_id AS id, recording.*, config.channel_id
             FROM config_recording recording
@@ -27,10 +21,10 @@ pub async fn select_recording(
 }
 
 pub async fn insert_recording(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     config_id: i32,
     channel_id: i32,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<AnyQueryResult, ProcessError> {
     // Each channel gets its own recording directory by default so that
     // multiple channels never write their segments into the same folder.
     let default_path = format!("/var/lib/ffplayout/recordings/{channel_id}");
@@ -44,19 +38,19 @@ pub async fn insert_recording(
 }
 
 pub async fn update_recording(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     channel_id: i32,
     recording: &RecordingConfig,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<AnyQueryResult, ProcessError> {
     let mut connection = pool.acquire().await?;
     update_recording_on(&mut connection, channel_id, recording).await
 }
 
 pub async fn update_recording_on(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     channel_id: i32,
     recording: &RecordingConfig,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<AnyQueryResult, ProcessError> {
     let source = match recording.source {
         EncodingSource::HlsVariant => "hls_variant",
         EncodingSource::Stream => "stream",
@@ -65,9 +59,9 @@ pub async fn update_recording_on(
     let video_options = serde_json::to_string(&recording.video_options)?;
     let audio_options = serde_json::to_string(&recording.audio_options)?;
     Ok(sqlx::query("UPDATE config_recording SET enabled = $2, source = $3, source_output_id = $4, hls_variant = $5, path = $6, segment_duration = $7, retention_days = $8, minimum_free_space_gb = $9, width = $10, height = $11, video_codec = $12, video_options = $13, audio_codec = $14, audio_options = $15, audio_bitrate = $16, surround_audio = $17 WHERE config_id = (SELECT id FROM config WHERE channel_id = $1)")
-        .bind(channel_id).bind(recording.enable).bind(source).bind(recording.source_output_id).bind(&recording.variant).bind(&recording.path)
+        .bind(channel_id).bind(i64::from(recording.enable)).bind(source).bind(recording.source_output_id).bind(&recording.variant).bind(&recording.path)
         .bind(i64::from(recording.segment_duration)).bind(i64::from(recording.retention_days)).bind(i64::from(recording.minimum_free_space_gb))
-        .bind(i64::from(recording.width)).bind(i64::from(recording.height)).bind(&recording.video_codec).bind(video_options).bind(&recording.audio_codec).bind(audio_options).bind(i64::from(recording.audio_bitrate)).bind(recording.surround_audio)
+        .bind(i64::from(recording.width)).bind(i64::from(recording.height)).bind(&recording.video_codec).bind(video_options).bind(&recording.audio_codec).bind(audio_options).bind(i64::from(recording.audio_bitrate)).bind(i64::from(recording.surround_audio))
         .execute(connection).await?)
 }
 
@@ -75,14 +69,12 @@ pub async fn update_recording_on(
 mod tests {
     use std::collections::BTreeMap;
 
-    use sqlx::sqlite::SqlitePoolOptions;
-
     use super::*;
     use crate::db::handles::db_migrate;
 
     #[tokio::test]
     async fn recording_update_and_select_are_scoped_to_the_channel() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

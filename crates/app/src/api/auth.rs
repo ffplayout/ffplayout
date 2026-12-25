@@ -201,7 +201,7 @@ fn decode_jwt_with_type(token: &str, expected: TokenType) -> Result<Claims, Serv
 }
 
 /// Decode an access token and validate it against the account's persisted version.
-pub async fn decode_jwt(pool: &sqlx::SqlitePool, token: &str) -> Result<Claims, ServiceError> {
+pub async fn decode_jwt(pool: &sqlx::AnyPool, token: &str) -> Result<Claims, ServiceError> {
     let claims = decode_jwt_with_type(token, TokenType::Access)?;
 
     if handles::select_access_version(pool, claims.id).await? != Some(claims.access_version) {
@@ -219,7 +219,7 @@ pub async fn decode_refresh_jwt(token: &str) -> Result<Claims, ServiceError> {
 }
 
 async fn issue_token_pair(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::AnyPool,
     user: User,
     role: Role,
 ) -> Result<TokenPair, ServiceError> {
@@ -243,7 +243,7 @@ async fn issue_token_pair(
 }
 
 async fn rotate_token_pair(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::AnyPool,
     old_claims: &Claims,
     user: User,
     role: Role,

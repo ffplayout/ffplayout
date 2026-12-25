@@ -64,9 +64,35 @@ command reports signal delivery, and the journal reports validation and
 application.
 
 Other settings take effect on restart. These include the HTTP and MoQ bind
-addresses, database path, log destinations and rotation, device runtimes,
+addresses, database settings, log destinations and rotation, device runtimes,
 thread limits and diagnostics. The journal identifies changed settings that
 are pending restart.
+
+## Database
+
+SQLite is the default. Existing configurations with `database.path` and
+the `--db` and `DB` overrides continue to work.
+
+To use PostgreSQL, create a dedicated database and give the ffplayout role
+permission to create and modify tables in its default schema. Set the following
+in the host TOML and restart ffplayout.
+
+```toml
+[database]
+backend = "postgres"
+url = "postgresql://ffplayout@db.example.org/ffplayout?sslmode=verify-full"
+```
+
+Set `PGPASSWORD` in the service environment if password authentication is
+required. Protect the file if you include a password in the URL. Omit
+`database.path` and the SQLite `--db` and `DB` overrides in PostgreSQL mode.
+The PostgreSQL baseline requires PostgreSQL 13 or later.
+
+ffplayout applies migrations on startup. To move settings between backends,
+use `--dump-config` with the old backend and `--import-config` with a fresh
+database on the new backend. Media and playlists stay on disk. Use PostgreSQL
+backups for PostgreSQL databases. The automatic pre-migration file backup
+applies to SQLite.
 
 ## Example
 
@@ -76,6 +102,7 @@ listen = "0.0.0.0:8787"
 trusted_proxies = ["10.0.0.10", "10.0.0.11"]
 
 [database]
+backend = "sqlite"
 path = "/usr/share/ffplayout/db/ffplayout.db"
 
 [logging]
@@ -138,7 +165,8 @@ normal operating-system or mount permissions.
 | Section | Key | Existing environment override |
 | --- | --- | --- |
 | `server` | `listen`, `trusted_proxies` | `LISTEN`, `TRUSTED_PROXY` |
-| `database` | `path` | `DB` |
+| `database` | `path` | `DB` (SQLite only) |
+| `database` | `backend`, `url` | Host TOML |
 | `logging` | `level`, `directory`, `backup_count`, `to_console`, `timestamp` | `LOG_LEVEL`, `LOGS`, `LOG_BACKUP_COUNT`, `LOG_TO_CONSOLE`, `LOG_TIMESTAMP` |
 | `moq` | `bind`, `public_url` | `FFPLAYOUT_MOQ_BIND`, `FFPLAYOUT_MOQ_PUBLIC_URL` |
 | `runtime` | `max_blocking_threads` | `MAX_BLOCKING_THREADS` |

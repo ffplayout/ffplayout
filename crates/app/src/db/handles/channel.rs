@@ -1,9 +1,6 @@
 use std::collections::HashSet;
 
-use sqlx::{
-    Executor, Sqlite,
-    sqlite::{SqlitePool, SqliteQueryResult},
-};
+use sqlx::{Any, AnyPool, Executor, any::AnyQueryResult};
 
 use crate::{
     db::{
@@ -16,7 +13,7 @@ use crate::{
     },
 };
 
-pub async fn select_channel(pool: &SqlitePool, id: &i32) -> Result<Channel, ProcessError> {
+pub async fn select_channel(pool: &AnyPool, id: &i32) -> Result<Channel, ProcessError> {
     const QUERY: &str = "SELECT * FROM channels WHERE id = $1";
 
     let result = sqlx::query_as(QUERY).bind(id).fetch_one(pool).await?;
@@ -25,7 +22,7 @@ pub async fn select_channel(pool: &SqlitePool, id: &i32) -> Result<Channel, Proc
 }
 
 pub async fn select_related_channels(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     user_id: Option<i32>,
 ) -> Result<Vec<Channel>, ProcessError> {
     let result = match user_id {
@@ -50,10 +47,10 @@ pub async fn select_related_channels(
 }
 
 pub async fn update_channel(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: i32,
     channel: Channel,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<AnyQueryResult, ProcessError> {
     const QUERY: &str = "UPDATE channels SET name = $2, preview_url = $3, extra_extensions = $4, public = $5, playlists = $6, storage = $7, timezone = $8 WHERE id = $1";
 
     let timezone = channel
@@ -80,7 +77,7 @@ pub async fn update_channel(
 
 pub async fn insert_channel<'e, E>(executor: E, channel: Channel) -> Result<Channel, ProcessError>
 where
-    E: Executor<'e, Database = Sqlite>,
+    E: Executor<'e, Database = Any>,
 {
     const QUERY: &str = "INSERT INTO channels (name, preview_url, extra_extensions, public, playlists, storage, timezone) VALUES($1, $2, $3, $4, $5, $6, $7) RETURNING *";
     let timezone = channel
@@ -104,10 +101,7 @@ where
     Ok(result)
 }
 
-pub async fn delete_channel(
-    pool: &SqlitePool,
-    id: &i32,
-) -> Result<SqliteQueryResult, ProcessError> {
+pub async fn delete_channel(pool: &AnyPool, id: &i32) -> Result<AnyQueryResult, ProcessError> {
     const QUERY: &str = "DELETE FROM channels WHERE id = $1";
 
     let result = sqlx::query(QUERY).bind(id).execute(pool).await?;
@@ -116,11 +110,11 @@ pub async fn delete_channel(
 }
 
 pub async fn update_stat(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: i32,
     last_date: &Option<String>,
     time_shift: f64,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<AnyQueryResult, ProcessError> {
     let query = match last_date {
         Some(_) => "UPDATE channels SET last_date = $2, time_shift = $3 WHERE id = $1",
         None => "UPDATE channels SET time_shift = $2 WHERE id = $1",
@@ -138,15 +132,15 @@ pub async fn update_stat(
 }
 
 pub async fn update_player(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: i32,
     active: bool,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<AnyQueryResult, ProcessError> {
     const QUERY: &str = "UPDATE channels SET active = $2 WHERE id = $1";
 
     let result = sqlx::query(QUERY)
         .bind(id)
-        .bind(active)
+        .bind(i64::from(active))
         .execute(pool)
         .await?;
 
@@ -154,10 +148,10 @@ pub async fn update_player(
 }
 
 pub async fn create_channel_records(
-    conn: &SqlitePool,
+    conn: &AnyPool,
     target_channel: Channel,
 ) -> Result<Channel, ServiceError> {
-    let mut transaction = conn.begin().await?;
+    let mut transaction = handles::begin_channel_update(conn).await?;
     let configured_ingest_urls = handles::select_rtmp_ingest_urls(&mut *transaction).await?;
     let ingest_url = default_ingest_url(next_available_ingest_port(&configured_ingest_urls)?);
     let channel = handles::insert_channel(&mut *transaction, target_channel).await?;
@@ -202,13 +196,12 @@ fn next_available_ingest_port(configured_urls: &[String]) -> Result<u16, Service
 
 #[cfg(test)]
 mod tests {
-    use sqlx::sqlite::SqlitePoolOptions;
 
     use super::*;
 
     #[tokio::test]
     async fn new_channel_preserves_its_selected_timezone() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -233,7 +226,7 @@ mod tests {
 
     #[tokio::test]
     async fn channel_creation_rolls_back_all_records_on_failure() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -278,7 +271,7 @@ mod tests {
 
     #[tokio::test]
     async fn channel_creation_assigns_the_channel_to_every_global_admin() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -318,7 +311,7 @@ mod tests {
 
     #[tokio::test]
     async fn channel_creation_assigns_the_next_free_ingest_port() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -395,7 +388,7 @@ mod tests {
 
     #[tokio::test]
     async fn deleting_a_channel_cascades_to_every_config_table() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

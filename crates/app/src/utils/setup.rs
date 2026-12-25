@@ -8,7 +8,7 @@ use argon2::{Argon2, PasswordHasher};
 use log::warn;
 use rand::{RngExt, distr::Alphanumeric};
 use serde::Deserialize;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tokio::{
     sync::{Mutex, RwLock},
     task,
@@ -118,7 +118,7 @@ fn validate_setup_paths(settings: &SetupSettings) -> Result<(), ServiceError> {
 }
 
 pub async fn complete_setup(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     controllers: Arc<RwLock<ChannelController>>,
     mail_queues: Arc<Mutex<Vec<Arc<Mutex<MailQueue>>>>>,
     shutdown: CancellationToken,
@@ -269,13 +269,17 @@ mod tests {
     }
 
     async fn setup_state() -> (
-        SqlitePool,
+        AnyPool,
         Arc<RwLock<ChannelController>>,
         Arc<Mutex<Vec<Arc<Mutex<MailQueue>>>>>,
     ) {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        let url = format!(
+            "sqlite:file:ffplayout-setup-{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let pool = crate::db::pool_options()
             .max_connections(2)
-            .connect("sqlite::memory:")
+            .connect(&url)
             .await
             .unwrap();
         handles::db_migrate(&pool).await.unwrap();

@@ -1,0 +1,19 @@
+services:
+  database_postgres:
+    image: postgres:17
+    ports:
+      - "127.0.0.1:5443:5432"
+    environment:
+      POSTGRES_DB: ffplayout
+      POSTGRES_USER: ffplayout
+      POSTGRES_PASSWORD: "${FFPLAYOUT_DEV_POSTGRES_PASSWORD:-ffplayout-dev}"
+    volumes:
+      - dev_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "ffplayout", "-d", "ffplayout"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  dev_postgres_data:

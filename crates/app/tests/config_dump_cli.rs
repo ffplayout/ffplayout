@@ -1,3 +1,4 @@
+use sqlx::ConnectOptions;
 use std::{
     fs,
     path::Path,
@@ -8,7 +9,7 @@ use ffplayout::db::{
     handles::{self, config_dump},
     models::ConfigDump,
 };
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::sqlite::SqliteConnectOptions;
 
 fn run(directory: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ffplayout"))
@@ -26,12 +27,14 @@ async fn json_cli_export_import_preserves_settings_and_protects_existing_databas
 
     let source = root.join("source.db");
     let target = root.join("restored.db");
-    let source_pool = SqlitePoolOptions::new()
+    let source_pool = ffplayout::db::pool_options()
         .max_connections(1)
-        .connect_with(
+        .connect(
             SqliteConnectOptions::new()
                 .filename(&source)
-                .create_if_missing(true),
+                .create_if_missing(true)
+                .to_url_lossy()
+                .as_str(),
         )
         .await
         .unwrap();
@@ -85,9 +88,14 @@ async fn json_cli_export_import_preserves_settings_and_protects_existing_databas
 
     assert!(imported.status.success(), "{imported:?}");
 
-    let pool = SqlitePoolOptions::new()
+    let pool = ffplayout::db::pool_options()
         .max_connections(1)
-        .connect_with(SqliteConnectOptions::new().filename(&target))
+        .connect(
+            SqliteConnectOptions::new()
+                .filename(&target)
+                .to_url_lossy()
+                .as_str(),
+        )
         .await
         .unwrap();
 

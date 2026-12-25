@@ -1,0 +1,12 @@
+.gitattributes text eol=lf
+
+# SQLx migration checksums and rollback fixtures depend on the exact bytes.
+*.sql text eol=lf
+
+# Keep Unix scripts and build inputs usable from Windows checkouts.
+*.sh text eol=lf
+scripts/**/*.py text eol=lf
+debian/postinst text eol=lf
+debian/postrm text eol=lf
+Dockerfile text eol=lf
+*.Dockerfile text eol=lf

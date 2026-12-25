@@ -9,7 +9,7 @@ use ff_engine::{HlsHttpAuth, SourceInputOptions};
 use flexi_logger::Level;
 use jiff::{civil::Time, tz::TimeZone};
 use serde::{Deserialize, Serialize};
-use sqlx::{Pool, Sqlite};
+use sqlx::AnyPool;
 use tokio::{fs, io::AsyncReadExt};
 use ts_rs::TS;
 
@@ -2598,7 +2598,7 @@ impl PlayoutConfig {
     }
 
     pub async fn new(
-        pool: &Pool<Sqlite>,
+        pool: &AnyPool,
         channel_id: i32,
         output_id: Option<i32>,
     ) -> Result<Self, ServiceError> {
@@ -2699,15 +2699,12 @@ impl PlayoutConfig {
 }
 
 /// Read command line arguments, and override the config with them.
-pub async fn get_config(
-    pool: &Pool<Sqlite>,
-    channel_id: i32,
-) -> Result<PlayoutConfig, ServiceError> {
+pub async fn get_config(pool: &AnyPool, channel_id: i32) -> Result<PlayoutConfig, ServiceError> {
     get_config_with_args(pool, channel_id, ARGS.clone()).await
 }
 
 async fn get_config_with_args(
-    pool: &Pool<Sqlite>,
+    pool: &AnyPool,
     channel_id: i32,
     args: super::args_parse::Args,
 ) -> Result<PlayoutConfig, ServiceError> {
@@ -3175,8 +3172,8 @@ mod output_tests {
         }
     }
 
-    async fn cli_pool() -> sqlx::SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+    async fn cli_pool() -> sqlx::AnyPool {
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -3185,12 +3182,12 @@ mod output_tests {
         let dir =
             std::env::temp_dir().join(format!("ffplayout-cli-config-{}", uuid::Uuid::new_v4()));
         sqlx::query("UPDATE config_global SET public=$1, logs=$1, playlists=$1, storage=$1; UPDATE channels SET public=$1, playlists=$1, storage=$1; UPDATE config_storage SET filler='';")
-            .bind(dir.to_string_lossy()).execute(&pool).await.unwrap();
+            .bind(dir.to_string_lossy().as_ref()).execute(&pool).await.unwrap();
 
         pool
     }
 
-    async fn cli_config(pool: &sqlx::SqlitePool, selection: CliOutput) -> PlayoutConfig {
+    async fn cli_config(pool: &sqlx::AnyPool, selection: CliOutput) -> PlayoutConfig {
         super::get_config_with_args(
             pool,
             1,
@@ -3340,7 +3337,7 @@ mod output_tests {
     #[tokio::test]
     async fn null_override_does_not_persist_or_replace_the_stored_output() {
         use crate::db::handles;
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -3353,7 +3350,7 @@ mod output_tests {
             .canonicalize()
             .unwrap();
         sqlx::query("UPDATE config_global SET public=$1, logs=$1, playlists=$1, storage=$2; UPDATE channels SET public=$1, playlists=$1, storage=$2; UPDATE config_output SET active=(name IN ('hls', 'stream'));")
-            .bind(dir.to_string_lossy()).bind(storage.to_string_lossy()).execute(&pool).await.unwrap();
+            .bind(dir.to_string_lossy().as_ref()).bind(storage.to_string_lossy().as_ref()).execute(&pool).await.unwrap();
         let before = super::get_config_with_args(&pool, 1, Args::default())
             .await
             .unwrap();

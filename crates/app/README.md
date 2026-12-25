@@ -1,7 +1,7 @@
 # ffplayout
 
 Application crate and `ffplayout` executable. It owns channel configuration,
-SQLite persistence and migrations, playlist scheduling, authentication, the
+SQLite and PostgreSQL persistence and migrations, playlist scheduling, authentication, the
 HTTP API, SSE updates, frontend serving and MoQ integration. Media processing
 is delegated to [ff-engine](../engine/README.md).
 

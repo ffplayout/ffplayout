@@ -7,7 +7,7 @@ use std::{
 
 use moq_auth::{Grant, Prefixes, lease};
 use moq_relay::auth::{Admissions, Error};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -64,7 +64,7 @@ impl Tickets {
     }
 }
 
-pub(super) async fn allowed(pool: &SqlitePool, channel: i32, bearer: Option<&str>) -> bool {
+pub(super) async fn allowed(pool: &AnyPool, channel: i32, bearer: Option<&str>) -> bool {
     let Ok(Some(settings)) = handles::moq_playback_settings(pool, channel).await else {
         return false;
     };
@@ -99,7 +99,7 @@ fn grant(channel: i32) -> Grant {
 
 pub(super) fn run(
     mut admissions: Admissions,
-    pool: SqlitePool,
+    pool: AnyPool,
     tickets: Arc<Tickets>,
     stopped: CancellationToken,
     controller: Arc<RwLock<ChannelController>>,

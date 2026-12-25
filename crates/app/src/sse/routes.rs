@@ -8,7 +8,7 @@ use log::warn;
 use protect_axum::authorities::AuthDetails;
 use real::RealIp;
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::{
     api::{
@@ -136,7 +136,7 @@ pub async fn event_stream(
 }
 
 async fn ensure_event_access(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     user_id: i32,
     channel_id: i32,
 ) -> Result<(), ServiceError> {
@@ -168,7 +168,6 @@ async fn ensure_event_access(
 mod tests {
     use std::{net::Ipv4Addr, sync::Arc};
 
-    use sqlx::sqlite::SqlitePoolOptions;
     use tokio::sync::{Mutex, RwLock};
     use tokio_util::sync::CancellationToken;
 
@@ -181,8 +180,8 @@ mod tests {
 
     use super::*;
 
-    async fn pool_with_user(role_id: i32) -> SqlitePool {
-        let pool = SqlitePoolOptions::new()
+    async fn pool_with_user(role_id: i32) -> AnyPool {
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

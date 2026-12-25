@@ -9,7 +9,7 @@ use axum::{
 use protect_axum::GrantsLayer;
 use serde_json::json;
 use serial_test::serial;
-use sqlx::{Pool, Sqlite, sqlite::SqlitePoolOptions};
+use sqlx::AnyPool;
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use tower::util::ServiceExt;
@@ -46,8 +46,9 @@ use ffplayout::{
     utils::{config::PlayoutConfig, system::SystemStat},
 };
 
-async fn prepare_config() -> (PlayoutConfig, ChannelManager, Pool<Sqlite>) {
-    let pool = SqlitePoolOptions::new()
+async fn prepare_config() -> (PlayoutConfig, ChannelManager, AnyPool) {
+    let pool = ffplayout::db::pool_options()
+        .max_connections(1)
         .connect("sqlite::memory:")
         .await
         .unwrap();
@@ -58,10 +59,10 @@ async fn prepare_config() -> (PlayoutConfig, ChannelManager, Pool<Sqlite>) {
         .canonicalize()
         .unwrap();
     sqlx::query("UPDATE config_global SET public = $1, logs = $2, playlists = $3, storage = $4; UPDATE channels SET public = $1, playlists = $3, storage = $4;")
-        .bind(assets.join("hls").to_string_lossy())
-        .bind(assets.join("log").to_string_lossy())
-        .bind(assets.join("playlists").to_string_lossy())
-        .bind(assets.join("storage").to_string_lossy())
+        .bind(assets.join("hls").to_string_lossy().as_ref())
+        .bind(assets.join("log").to_string_lossy().as_ref())
+        .bind(assets.join("playlists").to_string_lossy().as_ref())
+        .bind(assets.join("storage").to_string_lossy().as_ref())
         .execute(&pool).await.unwrap();
 
     let user = User {
@@ -114,7 +115,7 @@ async fn security_fixture_with_permissions(
     permissions: ffplayout::utils::host_config::Permissions,
 ) -> SecurityFixture {
     let root = std::env::temp_dir().join(format!("ffplayout-security-{}", uuid_for_test()));
-    let pool = SqlitePoolOptions::new()
+    let pool = ffplayout::db::pool_options()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await

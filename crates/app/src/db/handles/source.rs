@@ -1,18 +1,15 @@
 use std::collections::BTreeMap;
 
 use ff_engine::SourceInputOptions;
-use sqlx::{
-    SqliteConnection,
-    sqlite::{SqlitePool, SqliteQueryResult},
-};
+use sqlx::{AnyConnection, AnyPool, any::AnyQueryResult};
 
 use crate::utils::errors::ProcessError;
 
 /// Creates the per-channel source-options row.
 pub async fn insert_source(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     config_id: i32,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<AnyQueryResult, ProcessError> {
     Ok(
         sqlx::query("INSERT INTO config_source (config_id) VALUES ($1)")
             .bind(config_id)
@@ -22,7 +19,7 @@ pub async fn insert_source(
 }
 
 pub async fn select_source(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     config_id: i32,
 ) -> Result<SourceInputOptions, ProcessError> {
     let (protocol, demuxer): (String, String) = sqlx::query_as(
@@ -47,7 +44,7 @@ pub(super) fn parse_source_options(value: &str) -> serde_json::Result<BTreeMap<S
 }
 
 pub async fn update_source(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     config_id: i32,
     options: &SourceInputOptions,
 ) -> Result<(), ProcessError> {
@@ -67,7 +64,6 @@ pub async fn update_source(
 
 #[cfg(test)]
 mod tests {
-    use sqlx::sqlite::SqlitePoolOptions;
 
     use super::*;
     use crate::db::{
@@ -77,7 +73,7 @@ mod tests {
 
     #[tokio::test]
     async fn inserts_empty_source_options() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{AnyConnection, Row};
 
 use crate::{
     db::models::{ConfigDump, GraphicAppointment},
@@ -11,10 +11,36 @@ use crate::{
 
 use super::{FORMAT, VERSION, invalid, tables};
 
-async fn columns(
-    connection: &mut SqliteConnection,
+pub(super) async fn columns(
+    connection: &mut AnyConnection,
     table: &str,
 ) -> Result<BTreeMap<String, (String, bool)>, ProcessError> {
+    if connection.backend_name() == "PostgreSQL" {
+        let records: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT column_name::text, data_type::text, is_nullable::text
+             FROM information_schema.columns
+             WHERE table_schema = current_schema() AND table_name = $1",
+        )
+        .bind(table)
+        .fetch_all(connection)
+        .await?;
+
+        return Ok(records
+            .into_iter()
+            .filter_map(|(name, kind, nullable)| {
+                let kind = match kind.as_str() {
+                    "bigint" | "integer" | "smallint" => "INTEGER",
+                    "double precision" | "real" => "REAL",
+                    "text" => "TEXT",
+                    other => other,
+                }
+                .to_owned();
+
+                (!tables::omitted(table, &name)).then_some((name, (kind, nullable == "NO")))
+            })
+            .collect());
+    }
+
     let records = sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA table_info(\"{table}\")"
     )))
@@ -36,7 +62,7 @@ async fn columns(
 }
 
 pub(super) async fn validate(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     dump: &ConfigDump,
 ) -> Result<(), ProcessError> {
     if dump.format != FORMAT || dump.version != VERSION {

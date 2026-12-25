@@ -8,7 +8,7 @@ use std::os::unix::fs::MetadataExt;
 
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum, parser::ValueSource};
 use inquire::{Confirm, CustomType, Password, PasswordDisplayMode, Text};
-use sqlx::{Pool, Sqlite};
+use sqlx::AnyPool;
 
 #[cfg(target_family = "unix")]
 use tokio::fs;
@@ -20,7 +20,12 @@ use crate::{
         models::{Channel, User},
     },
     middleware::client_ip::TrustedProxy,
-    utils::{config::OutputMode, config_dump, errors::ProcessError, host_config::HostConfig},
+    utils::{
+        config::OutputMode,
+        config_dump,
+        errors::ProcessError,
+        host_config::{DatabaseBackend, HostConfig},
+    },
 };
 
 const DEFAULT_LISTEN_ADDRESS: &str = "127.0.0.1:8787";
@@ -341,6 +346,13 @@ where
             .map_err(|error| clap::Error::raw(clap::error::ErrorKind::InvalidValue, error))?;
     }
 
+    if host.database.backend == DatabaseBackend::Postgres && (parsed.db.is_some() || parsed.drop_db)
+    {
+        return Err(clap::Error::raw(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--db and --drop-db apply only to SQLite",
+        ));
+    }
     parsed.db = parsed.db.or_else(|| host.database.path.clone());
     parsed.logs = parsed.logs.or_else(|| host.logging.directory.clone());
     parsed.log_level = parsed.log_level.or_else(|| host.logging.level.clone());
@@ -428,7 +440,7 @@ fn clean_input(input: &str) -> String {
         .to_string()
 }
 
-pub async fn init_args(pool: &Pool<Sqlite>) -> Result<bool, ProcessError> {
+pub async fn init_args(pool: &AnyPool) -> Result<bool, ProcessError> {
     let mut args = ARGS.clone();
     let mut init = false;
 
@@ -590,7 +602,9 @@ pub async fn init_args(pool: &Pool<Sqlite>) -> Result<bool, ProcessError> {
 
         #[cfg(target_family = "unix")]
         {
-            update_permissions().await;
+            if args.host.database.backend == DatabaseBackend::Sqlite {
+                update_permissions().await;
+            }
         }
 
         println!("\nSet global settings done...");

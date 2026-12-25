@@ -104,6 +104,8 @@ fn embed_windows_resources() {
 fn embed_windows_resources() {}
 
 fn main() {
+    println!("cargo:rerun-if-changed=../../migrations");
+
     embed_windows_resources();
 
     #[cfg(all(not(debug_assertions), feature = "embed_frontend"))]

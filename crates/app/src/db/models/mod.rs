@@ -7,12 +7,13 @@ use jiff::{
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{FromRow, Pool, Row, Sqlite, sqlite::SqliteRow, types::Json};
+use sqlx::{AnyPool, FromRow, Row, any::AnyRow, types::Json};
 
 mod config_dump;
 
 use crate::{
     db::handles,
+    db::values::{DbBool, DbFloat},
     utils::{
         config::{OutputMode, PlayoutConfig, new_hls_muxer_options},
         time_machine::{
@@ -76,19 +77,23 @@ pub struct GlobalSettings {
     pub playlists: String,
     pub public: String,
     pub storage: String,
+    #[sqlx(try_from = "DbBool")]
     pub shared: bool,
     pub smtp_server: String,
     pub smtp_user: String,
     pub smtp_password: String,
+    #[sqlx(try_from = "DbBool")]
     pub smtp_starttls: bool,
+    #[sqlx(try_from = "i64")]
     pub smtp_port: u16,
     pub notification_server: String,
     pub notification_token: String,
+    #[sqlx(try_from = "DbBool")]
     pub setup_completed: bool,
 }
 
 impl GlobalSettings {
-    pub async fn new(conn: &Pool<Sqlite>) -> Self {
+    pub async fn new(conn: &AnyPool) -> Self {
         let global_settings = handles::select_global(conn);
 
         match global_settings.await {
@@ -135,8 +140,8 @@ pub struct Channel {
     pub timezone: Option<TimeZone>,
 }
 
-impl FromRow<'_, SqliteRow> for Channel {
-    fn from_row(row: &SqliteRow) -> sqlx::Result<Self> {
+impl FromRow<'_, AnyRow> for Channel {
+    fn from_row(row: &AnyRow) -> sqlx::Result<Self> {
         let timezone = row
             .try_get::<String, _>("timezone")
             .ok()
@@ -148,7 +153,7 @@ impl FromRow<'_, SqliteRow> for Channel {
             name: row.try_get("name").unwrap_or_default(),
             preview_url: row.try_get("preview_url").unwrap_or_default(),
             extra_extensions: row.try_get("extra_extensions").unwrap_or_default(),
-            active: row.try_get("active").unwrap_or_default(),
+            active: row.try_get::<DbBool, _>("active").is_ok_and(bool::from),
             public: row.try_get("public").unwrap_or_default(),
             playlists: row.try_get("playlists").unwrap_or_default(),
             storage: row.try_get("storage").unwrap_or_default(),
@@ -186,8 +191,8 @@ pub struct User {
     pub token: Option<String>,
 }
 
-impl FromRow<'_, SqliteRow> for User {
-    fn from_row(row: &SqliteRow) -> sqlx::Result<Self> {
+impl FromRow<'_, AnyRow> for User {
+    fn from_row(row: &AnyRow) -> sqlx::Result<Self> {
         Ok(Self {
             id: row.try_get("id").unwrap_or_default(),
             access_version: row.try_get("access_version").unwrap_or_default(),
@@ -202,7 +207,9 @@ impl FromRow<'_, SqliteRow> for User {
                     .map(|i| i.parse::<i32>().unwrap_or_default())
                     .collect(),
             ),
-            two_factor: row.try_get("two_factor").unwrap_or(true),
+            two_factor: row
+                .try_get::<DbBool, _>("two_factor")
+                .map_or(true, bool::from),
             token: None,
         })
     }
@@ -254,21 +261,21 @@ impl fmt::Display for Role {
     }
 }
 
-impl<'r> sqlx::decode::Decode<'r, ::sqlx::Sqlite> for Role
+impl<'r> sqlx::decode::Decode<'r, ::sqlx::Any> for Role
 where
-    &'r str: sqlx::decode::Decode<'r, sqlx::Sqlite>,
+    &'r str: sqlx::decode::Decode<'r, sqlx::Any>,
 {
     fn decode(
-        value: sqlx::sqlite::SqliteValueRef<'r>,
+        value: sqlx::any::AnyValueRef<'r>,
     ) -> Result<Self, Box<dyn Error + 'static + Send + Sync>> {
-        let value = <&str as sqlx::decode::Decode<sqlx::Sqlite>>::decode(value)?;
+        let value = <&str as sqlx::decode::Decode<sqlx::Any>>::decode(value)?;
 
         Ok(value.parse()?)
     }
 }
 
-impl FromRow<'_, SqliteRow> for Role {
-    fn from_row(row: &SqliteRow) -> sqlx::Result<Self> {
+impl FromRow<'_, AnyRow> for Role {
+    fn from_row(row: &AnyRow) -> sqlx::Result<Self> {
         match row.get("name") {
             "global_admin" => Ok(Self::GlobalAdmin),
             "channel_admin" => Ok(Self::ChannelAdmin),
@@ -287,25 +294,32 @@ pub struct TextPreset {
     pub channel_id: i32,
     #[sqlx(default)]
     #[serde(default)]
+    #[sqlx(try_from = "DbBool")]
     pub persistent: bool,
     pub name: String,
     pub text: String,
+    #[sqlx(try_from = "DbBool")]
     pub use_filename: bool,
     pub font_family: String,
     pub font_weight: String,
     pub filename_regex: String,
     pub position_x: String,
     pub position_y: String,
+    #[sqlx(try_from = "DbFloat")]
     pub font_size: f32,
+    #[sqlx(try_from = "DbFloat")]
     pub line_spacing: f32,
     pub text_color: String,
     pub text_opacity: f64,
+    #[sqlx(try_from = "DbBool")]
     pub background_enabled: bool,
     pub background_color: String,
     pub background_opacity: f64,
+    #[sqlx(try_from = "i64")]
     pub background_padding: u32,
     pub opacity: f64,
     pub scroll_direction: String,
+    #[sqlx(try_from = "i64")]
     pub scroll_speed: u32,
     pub scroll_repeat: i32,
     pub fade_in_seconds: f64,
@@ -431,19 +445,25 @@ pub struct Configuration {
 
     pub logging_ffmpeg_level: String,
     pub logging_ingest_level: String,
+    #[sqlx(try_from = "DbBool")]
     pub logging_detect_silence: bool,
     #[serde(default)]
     pub logging_ignore: String,
 
     pub processing_mode: String,
+    #[sqlx(try_from = "DbBool")]
     pub processing_stream_copy: bool,
+    #[sqlx(try_from = "i64")]
     pub processing_stream_copy_audio_track: u32,
+    #[sqlx(try_from = "DbBool")]
     pub processing_add_logo: bool,
     pub processing_logo: String,
     pub processing_logo_scale: String,
     pub processing_logo_opacity: f64,
     pub processing_logo_position: String,
+    #[sqlx(try_from = "DbBool")]
     pub processing_logo_high_quality: bool,
+    #[sqlx(try_from = "i64")]
     pub processing_graphics_cache_mib: u32,
     pub processing_volume: f64,
     pub processing_program_audio_layout: String,
@@ -462,6 +482,7 @@ pub struct Configuration {
 
     pub processing_compressor_threshold_dbfs: f64,
     pub processing_pause_threshold_dbfs: f64,
+    #[sqlx(try_from = "DbBool")]
     pub processing_loudness_enable: bool,
     pub processing_loudness_target_lufs: f64,
     pub processing_loudness_dead_band_lu: f64,
@@ -472,6 +493,7 @@ pub struct Configuration {
     pub processing_loudness_silence_gate_lufs: f64,
     pub processing_loudness_true_peak_ceiling_dbtp: f64,
     #[serde(default)]
+    #[sqlx(try_from = "DbBool")]
     pub processing_vtt_enable: bool,
     #[serde(default)]
     pub processing_vtt_dummy: Option<String>,
@@ -480,18 +502,22 @@ pub struct Configuration {
     #[serde(default = "default_vtt_language")]
     pub processing_vtt_language: String,
     #[serde(default)]
+    #[sqlx(try_from = "DbBool")]
     pub processing_vtt_default: bool,
 
     pub playlist_day_start: String,
     pub playlist_length: String,
+    #[sqlx(try_from = "DbBool")]
     pub playlist_infinit: bool,
 
     pub storage_filler: String,
     pub storage_extensions: String,
+    #[sqlx(try_from = "DbBool")]
     pub storage_shuffle: bool,
 
     pub text_preset_id: Option<i32>,
 
+    #[sqlx(try_from = "DbBool")]
     pub task_enable: bool,
     pub task_path: String,
 
@@ -588,11 +614,13 @@ impl Configuration {
 pub struct Recording {
     pub id: i32,
     pub channel_id: i32,
+    #[sqlx(try_from = "DbBool")]
     pub enabled: bool,
     pub source: String,
     pub source_output_id: Option<i32>,
     pub hls_variant: String,
     #[serde(default)]
+    #[sqlx(try_from = "DbBool")]
     pub surround_audio: bool,
     pub path: String,
     pub segment_duration: i64,
@@ -621,12 +649,15 @@ pub struct Output {
     pub label: String,
     #[sqlx(default)]
     #[serde(default)]
+    #[sqlx(try_from = "DbBool")]
     pub configured: bool,
     #[sqlx(default)]
     #[serde(default)]
+    #[sqlx(try_from = "DbBool")]
     pub inherit_resolution: bool,
     #[sqlx(default)]
     #[serde(default)]
+    #[sqlx(try_from = "DbBool")]
     pub share_encoding: bool,
     #[sqlx(default)]
     #[serde(default)]
@@ -642,9 +673,11 @@ pub struct Output {
     pub encoding_variant: String,
     #[sqlx(default)]
     #[serde(default)]
+    #[sqlx(try_from = "DbBool")]
     pub public_moq: bool,
     #[sqlx(default)]
     #[serde(default)]
+    #[sqlx(try_from = "DbBool")]
     pub active: bool,
     #[sqlx(skip)]
     #[serde(default)]
@@ -681,6 +714,7 @@ pub struct Output {
     pub hls_list_size: Option<i64>,
     #[sqlx(default)]
     #[serde(default)]
+    #[sqlx(try_from = "DbBool")]
     pub desktop_fullscreen: bool,
     pub width: i64,
     pub height: i64,
@@ -772,10 +806,13 @@ fn default_vtt_language() -> String {
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct LiveInputRecord {
+    #[sqlx(try_from = "DbBool")]
     pub auto_takeover: bool,
+    #[sqlx(try_from = "i64")]
     pub idle_timeout_ms: u32,
     pub id: i32,
     pub priority: i32,
+    #[sqlx(try_from = "DbBool")]
     pub enabled: bool,
     pub name: String,
     pub backend: String,
@@ -838,7 +875,6 @@ pub(crate) struct SetupRollback {
 #[cfg(test)]
 mod channel_timezone_tests {
     use serde_json::{Value, json};
-    use sqlx::SqlitePool;
 
     use crate::utils::time_machine::time_now;
 
@@ -879,7 +915,11 @@ mod channel_timezone_tests {
         } else {
             TimeZone::UTC
         };
-        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let pool = crate::db::pool_options()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
 
         for stored in [None, Some("+02:00"), Some("Etc/Unknown")] {
             let channel = sqlx::query_as::<_, Channel>("SELECT ? AS timezone")

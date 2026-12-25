@@ -454,7 +454,38 @@ Python 3 with SQLite 3.35 or newer. Before committing changes, it creates a
 using the same filename pattern as the application. A failed rollback or
 reapplication restores the transaction; its backup remains available.
 
+## Local PostgreSQL for development
+
+Start PostgreSQL 17 from the repository root.
+
+```sh
+docker compose up -d
+```
+
+In the local `ffplayout.toml`, select PostgreSQL and leave `database.path`
+unset.
+
+```toml
+[database]
+backend = "postgres"
+url = "postgresql://ffplayout:ffplayout-dev@127.0.0.1:5443/ffplayout"
+```
+
+Start ffplayout as usual. It applies the migrations on startup. PostgreSQL
+listens on loopback and stores its data in a named volume. `docker compose down`
+stops the database and keeps the data.
+
+To choose a different development password, set
+`FFPLAYOUT_DEV_POSTGRES_PASSWORD` before the first start and use that password
+in the connection URL or through `PGPASSWORD`. An existing volume keeps the
+password it was initialized with.
+
 ## Database migrations on `main`
+
+SQLite migrations live in `migrations/sqlite/`, and PostgreSQL migrations
+live in `migrations/postgres/`. The initial PostgreSQL migration starts at
+revision 11 because it creates the schema corresponding to SQLite revision 11.
+Each database tracks its own applied migrations.
 
 Database migrations added on the `main` branch are considered unstable until
 the next ffplayout version containing them is released. Before that release,

@@ -5,7 +5,7 @@ use std::{
 };
 
 use jiff::{ZonedDateTime, civil::Date};
-use sqlx::{SqlitePool, migrate::Migrator};
+use sqlx::{AnyPool, migrate::Migrator};
 use uuid::Uuid;
 
 use crate::utils::errors::ProcessError;
@@ -14,7 +14,7 @@ const MAX_BACKUPS: usize = 5;
 
 /// Back up existing file databases only when this binary has pending migrations.
 pub(super) async fn before_migrations(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     migrator: &Migrator,
 ) -> Result<(), ProcessError> {
     let tables: Vec<String> =
@@ -25,7 +25,7 @@ pub(super) async fn before_migrations(
         return Ok(());
     }
     let applied: HashMap<i64, Vec<u8>> = if tables.iter().any(|name| name == "_sqlx_migrations") {
-        sqlx::query_as("SELECT version, checksum FROM _sqlx_migrations WHERE success = 1")
+        sqlx::query_as("SELECT version, checksum FROM _sqlx_migrations WHERE success")
             .fetch_all(pool)
             .await?
             .into_iter()
@@ -85,7 +85,7 @@ impl Drop for TemporaryBackup {
     }
 }
 
-async fn create_backup(pool: &SqlitePool, backup: &Path) -> Result<(), ProcessError> {
+async fn create_backup(pool: &AnyPool, backup: &Path) -> Result<(), ProcessError> {
     // An incomplete snapshot must never replace an earlier usable backup.
     let temporary = TemporaryBackup(backup.with_extension(format!("{}.tmp", Uuid::new_v4())));
     let mut options = OpenOptions::new();
@@ -156,7 +156,10 @@ fn prune_backups(database: &Path, newest: &Path) -> Result<(), ProcessError> {
 
 #[cfg(test)]
 mod tests {
-    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+    use sqlx::{
+        ConnectOptions,
+        sqlite::{SqliteConnectOptions, SqliteJournalMode},
+    };
 
     use super::*;
     use crate::db::handles::db_migrate;
@@ -171,14 +174,24 @@ mod tests {
             Self(path)
         }
 
-        async fn pool(&self) -> SqlitePool {
-            SqlitePoolOptions::new()
+        async fn pool(&self) -> AnyPool {
+            crate::db::pool_options()
                 .max_connections(1)
-                .connect_with(
+                .after_connect(|connection, _| {
+                    Box::pin(async move {
+                        sqlx::query("PRAGMA journal_mode = WAL")
+                            .execute(connection)
+                            .await?;
+                        Ok(())
+                    })
+                })
+                .connect(
                     SqliteConnectOptions::new()
                         .filename(self.0.join("ffplayout.db"))
                         .create_if_missing(true)
-                        .journal_mode(SqliteJournalMode::Wal),
+                        .journal_mode(SqliteJournalMode::Wal)
+                        .to_url_lossy()
+                        .as_str(),
                 )
                 .await
                 .unwrap()
@@ -199,7 +212,7 @@ mod tests {
     async fn pending_migration_backs_up_pre_migration_schema_and_wal_data() {
         let directory = TestDirectory::new();
         let pool = directory.pool().await;
-        sqlx::migrate!("../../migrations")
+        sqlx::migrate!("../../migrations/sqlite")
             .run_to(6, &pool)
             .await
             .unwrap();
@@ -220,12 +233,14 @@ mod tests {
         db_migrate(&pool).await.unwrap();
         let backup = directory.backup();
         let saved = fs::read(&backup).unwrap();
-        let snapshot = SqlitePoolOptions::new()
+        let snapshot = crate::db::pool_options()
             .max_connections(1)
-            .connect_with(
+            .connect(
                 SqliteConnectOptions::new()
                     .filename(&backup)
-                    .read_only(true),
+                    .read_only(true)
+                    .to_url_lossy()
+                    .as_str(),
             )
             .await
             .unwrap();
@@ -267,7 +282,7 @@ mod tests {
     async fn failed_backup_prevents_schema_changes_and_cleans_temporary_file() {
         let directory = TestDirectory::new();
         let pool = directory.pool().await;
-        sqlx::migrate!("../../migrations")
+        sqlx::migrate!("../../migrations/sqlite")
             .run_to(6, &pool)
             .await
             .unwrap();

@@ -460,6 +460,14 @@ fn restart_required(args: &ffplayout::utils::args_parse::Args) -> Vec<&'static s
     [
         (args.listen != ARGS.listen, "server.listen"),
         (args.db != ARGS.db, "database.path"),
+        (
+            args.host.database.backend != ARGS.host.database.backend,
+            "database.backend",
+        ),
+        (
+            args.host.database.url != ARGS.host.database.url,
+            "database.url",
+        ),
         (args.logs != ARGS.logs, "logging.directory"),
         (
             args.log_to_console != ARGS.log_to_console,

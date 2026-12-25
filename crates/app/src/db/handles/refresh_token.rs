@@ -1,4 +1,4 @@
-use sqlx::{Row, SqliteConnection, sqlite::SqlitePool};
+use sqlx::{Any, AnyConnection, AnyPool, Row, Transaction};
 
 use crate::utils::errors::ProcessError;
 
@@ -9,19 +9,53 @@ pub enum RefreshRotation {
     Reused,
 }
 
+/// Serialize PostgreSQL session changes with logout and updates to the user.
+async fn begin_session_update(
+    pool: &AnyPool,
+    user_id: i32,
+    prune_before: Option<i64>,
+) -> Result<Transaction<'static, Any>, ProcessError> {
+    let mut connection = pool.acquire().await?;
+    let postgres = connection.backend_name() == "PostgreSQL";
+
+    if postgres && let Some(now) = prune_before {
+        // Pruning can touch many users. Release those row locks before
+        // acquiring the lock for the current user's session update.
+        prune_expired(&mut connection, now).await?;
+    }
+
+    let mut transaction = Transaction::begin(connection, None).await?;
+
+    if postgres {
+        sqlx::query("SELECT id FROM auth_user WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(user_id)
+            .execute(&mut *transaction)
+            .await?;
+    } else if let Some(now) = prune_before {
+        prune_expired(&mut transaction, now).await?;
+    }
+
+    Ok(transaction)
+}
+
+async fn prune_expired(connection: &mut AnyConnection, now: i64) -> Result<(), ProcessError> {
+    sqlx::query("DELETE FROM auth_refresh_tokens WHERE expires_at <= $1")
+        .bind(now)
+        .execute(connection)
+        .await?;
+
+    Ok(())
+}
+
 pub async fn insert_refresh_token(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     jti: &str,
     family_id: &str,
     user_id: i32,
     expires_at: i64,
     now: i64,
 ) -> Result<(), ProcessError> {
-    let mut transaction = pool.begin().await?;
-    sqlx::query("DELETE FROM auth_refresh_tokens WHERE expires_at <= $1")
-        .bind(now)
-        .execute(&mut *transaction)
-        .await?;
+    let mut transaction = begin_session_update(pool, user_id, Some(now)).await?;
     sqlx::query(
         "INSERT INTO auth_refresh_tokens
          (jti, family_id, user_id, expires_at, created_at)
@@ -40,21 +74,17 @@ pub async fn insert_refresh_token(
 }
 
 pub async fn rotate_refresh_token(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     old_jti: &str,
     new_jti: &str,
     user_id: i32,
     expires_at: i64,
     now: i64,
 ) -> Result<RefreshRotation, ProcessError> {
-    let mut transaction = pool.begin().await?;
-    sqlx::query("DELETE FROM auth_refresh_tokens WHERE expires_at <= $1")
-        .bind(now)
-        .execute(&mut *transaction)
-        .await?;
+    let mut transaction = begin_session_update(pool, user_id, Some(now)).await?;
     let token = sqlx::query(
-        "SELECT family_id, expires_at, revoked_at
-         FROM auth_refresh_tokens WHERE jti = $1 AND user_id = $2",
+        "SELECT family_id, expires_at, revoked_at FROM auth_refresh_tokens
+         WHERE jti = $1 AND user_id = $2",
     )
     .bind(old_jti)
     .bind(user_id)
@@ -124,11 +154,12 @@ pub async fn rotate_refresh_token(
 }
 
 pub async fn revoke_refresh_family(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     jti: &str,
     user_id: i32,
     now: i64,
 ) -> Result<bool, ProcessError> {
+    let mut transaction = begin_session_update(pool, user_id, None).await?;
     let result = sqlx::query(
         "UPDATE auth_refresh_tokens SET revoked_at = $1
          WHERE family_id = (
@@ -138,15 +169,17 @@ pub async fn revoke_refresh_family(
     .bind(now)
     .bind(jti)
     .bind(user_id)
-    .execute(pool)
+    .execute(&mut *transaction)
     .await?;
+
+    transaction.commit().await?;
 
     Ok(result.rows_affected() > 0)
 }
 
 /// Revoke every refresh token of a user, for example after a password change.
 pub(super) async fn revoke_user_refresh_tokens(
-    connection: &mut SqliteConnection,
+    connection: &mut AnyConnection,
     user_id: i32,
     now: i64,
 ) -> Result<u64, ProcessError> {
@@ -164,16 +197,17 @@ pub(super) async fn revoke_user_refresh_tokens(
 
 #[cfg(test)]
 mod tests {
+    use sqlx::ConnectOptions;
     use std::{sync::Arc, time::Duration};
 
-    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
     use tokio::sync::Barrier;
 
     use crate::db::handles;
 
     use super::*;
 
-    async fn populate(pool: &SqlitePool) {
+    async fn populate(pool: &AnyPool) {
         handles::db_migrate(pool).await.unwrap();
         sqlx::query("INSERT INTO auth_user (id, mail, username, password, role_id) VALUES (1, 'refresh@example.org', 'refresh-user', 'unused', 3)")
             .execute(pool)
@@ -188,14 +222,16 @@ mod tests {
     async fn concurrent_rotation_has_one_winner_and_revokes_its_successor_on_reuse() {
         let path =
             std::env::temp_dir().join(format!("ffplayout-refresh-{}.db", uuid::Uuid::new_v4()));
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(2)
-            .connect_with(
+            .connect(
                 SqliteConnectOptions::new()
                     .filename(&path)
                     .create_if_missing(true)
                     .journal_mode(SqliteJournalMode::Wal)
-                    .busy_timeout(Duration::from_secs(5)),
+                    .busy_timeout(Duration::from_secs(5))
+                    .to_url_lossy()
+                    .as_str(),
             )
             .await
             .unwrap();
@@ -241,7 +277,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_successor_insert_rolls_back_rotation_and_allows_retry() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -274,7 +310,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_expired_and_wrong_user_tokens_cannot_rotate() {
-        let pool = SqlitePoolOptions::new()
+        let pool = crate::db::pool_options()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
