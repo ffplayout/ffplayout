@@ -1,13 +1,14 @@
 use std::collections::BTreeSet;
 
 use crate::db::handles::{create_channel_records, db_migrate, select_global};
+use crate::db::storage;
 
 use super::*;
 
-async fn pool() -> SqlitePool {
-    let pool = turso_sql::sqlite::SqlitePoolOptions::new()
+async fn pool() -> Pool {
+    let pool = storage::PoolOptions::new()
         .max_connections(1)
-        .connect("sqlite::memory:")
+        .connect(":memory:")
         .await
         .unwrap();
 
@@ -32,6 +33,8 @@ async fn restores_exports_from_before_recording_audio_selection() {
     let target = pool().await;
     let expected = export(&source).await.unwrap();
     let mut legacy = expected.clone();
+    legacy.version = SQLITE_DUMP_VERSION;
+    legacy.schema_version = 9;
 
     for recording in legacy.tables.get_mut("config_recording").unwrap() {
         assert_eq!(recording.remove("surround_audio"), Some(Value::from(0)));
@@ -48,7 +51,7 @@ async fn restores_settings_from_before_stream_copy() {
     let target = pool().await;
     let expected = export(&source).await.unwrap();
     let mut legacy = expected.clone();
-
+    legacy.version = SQLITE_DUMP_VERSION;
     legacy.schema_version = 10;
     for processing in legacy.tables.get_mut("config_processing").unwrap() {
         assert_eq!(processing.remove("stream_copy"), Some(Value::from(0)));
@@ -58,15 +61,118 @@ async fn restores_settings_from_before_stream_copy() {
         );
     }
 
+    for table in tables::MEDIA_CATALOG_TABLES {
+        assert!(legacy.tables.remove(table).unwrap().is_empty());
+    }
+
     restore(&target, legacy).await.unwrap();
 
     assert_eq!(export(&target).await.unwrap(), expected);
 }
 
-async fn populated() -> SqlitePool {
+#[tokio::test]
+async fn rejects_current_dumps_missing_stream_copy_settings() {
+    let source = pool().await;
+    let target = pool().await;
+    let mut dump = export(&source).await.unwrap();
+    dump.tables.get_mut("config_processing").unwrap()[0].remove("stream_copy");
+
+    let error = restore(&target, dump).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Invalid fields in settings table config_processing"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn restores_media_catalog_with_metadata_and_custom_attributes() {
+    let source = pool().await;
+    storage::raw_sql(
+        r#"INSERT INTO media_sources (id, channel_id, path, name)
+            VALUES (17, 1, '/media/programs', 'Programs');
+           INSERT INTO media_files (id, source_id, filename, name, duration_ms, width, height, size_bytes, file_hash, metadata, description)
+            VALUES (24, 17, 'interviews/episode.mp4', 'Episode 1', 42500, 1280, 720, 950272, 'sample-hash',
+                    '{"codec":"h264"}', 'Interview');
+           INSERT INTO media_attributes (file_id, key, value)
+            VALUES (24, 'tags', '["interview","new"]');"#,
+    )
+    .execute(&source)
+    .await
+    .unwrap();
+
+    let dump = export(&source).await.unwrap();
+    let file = &dump.tables["media_files"][0];
+    assert_eq!(file["duration_ms"], 42500);
+    assert_eq!(file["width"], 1280);
+    assert_eq!(file["height"], 720);
+
+    let target = pool().await;
+    restore(&target, dump.clone()).await.unwrap();
+    assert_eq!(export(&target).await.unwrap(), dump);
+
+    let fractional_duration =
+        storage::query("UPDATE media_files SET duration_ms = 42.5 WHERE id = 24")
+            .execute(&target)
+            .await;
+    assert!(fractional_duration.is_err());
+
+    let absolute_path =
+        storage::query("UPDATE media_files SET filename = '/episode.mp4' WHERE id = 24")
+            .execute(&target)
+            .await;
+    assert!(absolute_path.is_err());
+
+    let missing_hash = storage::query(
+        "INSERT INTO media_files (source_id, filename, name) VALUES (17, 'second.mp4', 'Episode 2')",
+    )
+    .execute(&target)
+    .await;
+    assert!(missing_hash.is_err());
+
+    let empty_hash = storage::query("UPDATE media_files SET file_hash = ' ' WHERE id = 24")
+        .execute(&target)
+        .await;
+    assert!(empty_hash.is_err());
+
+    let duplicate = storage::query(
+        "INSERT INTO media_attributes (file_id, key, value) VALUES (24, 'tags', '[]')",
+    )
+    .execute(&target)
+    .await;
+    assert!(duplicate.is_err());
+
+    storage::query("DELETE FROM media_sources WHERE id = 17")
+        .execute(&target)
+        .await
+        .unwrap();
+    let after = export(&target).await.unwrap();
+    for table in tables::MEDIA_CATALOG_TABLES {
+        assert!(after.tables[table].is_empty());
+    }
+}
+
+#[tokio::test]
+async fn rejects_turso_dumps_missing_the_media_catalog() {
+    let source = pool().await;
+    let mut previous = export(&source).await.unwrap();
+    for table in tables::MEDIA_CATALOG_TABLES {
+        previous.tables.remove(table);
+    }
+
+    let target = pool().await;
+    let error = restore(&target, previous).await.unwrap_err();
+    assert!(
+        error.to_string().contains("missing or unknown tables"),
+        "{error}"
+    );
+}
+
+async fn populated() -> Pool {
     let pool = pool().await;
 
-    turso_sql::raw_sql(
+    storage::raw_sql(
         "UPDATE config_global SET smtp_server='smtp.private.test', smtp_password='private-password', notification_token='private-token', setup_completed=1;
          UPDATE channels SET name='Original channel', timezone='Europe/Berlin', active=1;
          UPDATE config_processing SET logo='missing-but-configured.png', add_logo=1, graphics_cache_mib=512;
@@ -106,7 +212,7 @@ async fn restores_every_persistent_table_with_sparse_ids_and_relationships() {
     // that are not represented by a database foreign key.
     let mut transaction = source.begin().await.unwrap();
 
-    turso_sql::raw_sql(
+    storage::raw_sql(
         "PRAGMA defer_foreign_keys = ON;
          UPDATE channels SET id=id+1000;
          UPDATE config_graphics SET channel_id=channel_id+1000;
@@ -125,7 +231,7 @@ async fn restores_every_persistent_table_with_sparse_ids_and_relationships() {
     transaction.commit().await.unwrap();
 
     let target = pool().await;
-    let target_secret: String = turso_sql::query_scalar("SELECT secret FROM config_global")
+    let target_secret: String = storage::query_scalar("SELECT secret FROM config_global")
         .fetch_one(&target)
         .await
         .unwrap();
@@ -136,6 +242,8 @@ async fn restores_every_persistent_table_with_sparse_ids_and_relationships() {
 
     assert!(!dump.tables["auth_user"][0].contains_key("access_version"));
 
+    imported.version = SQLITE_DUMP_VERSION;
+    imported.schema_version = 11;
     let user = &mut imported.tables.get_mut("auth_user").unwrap()[0];
 
     user.insert("access_version".into(), Value::from(0));
@@ -144,7 +252,7 @@ async fn restores_every_persistent_table_with_sparse_ids_and_relationships() {
 
     assert_eq!(export(&target).await.unwrap(), dump);
     assert_ne!(
-        turso_sql::query_scalar::<_, i64>("SELECT access_version FROM auth_user")
+        storage::query_scalar::<i64>("SELECT access_version FROM auth_user")
             .fetch_one(&target)
             .await
             .unwrap(),
@@ -152,21 +260,21 @@ async fn restores_every_persistent_table_with_sparse_ids_and_relationships() {
     );
     assert!(select_global(&target).await.unwrap().setup_completed);
     assert_eq!(
-        turso_sql::query_scalar::<_, String>("SELECT secret FROM config_global")
+        storage::query_scalar::<String>("SELECT secret FROM config_global")
             .fetch_one(&target)
             .await
             .unwrap(),
         target_secret
     );
     assert_eq!(
-        turso_sql::query_scalar::<_, i64>("SELECT COUNT(*) FROM auth_refresh_tokens")
+        storage::query_scalar::<i64>("SELECT COUNT(*) FROM auth_refresh_tokens")
             .fetch_one(&target)
             .await
             .unwrap(),
         0
     );
     assert_eq!(
-        turso_sql::query_scalar::<_, String>("SELECT password FROM auth_user")
+        storage::query_scalar::<String>("SELECT password FROM auth_user")
             .fetch_one(&target)
             .await
             .unwrap(),
@@ -258,7 +366,7 @@ async fn refuses_existing_installations_even_without_users() {
     let dump = export(&source).await.unwrap();
     let target = pool().await;
 
-    turso_sql::query("UPDATE config_audio SET volume=0.4")
+    storage::query("UPDATE config_audio SET volume=0.4")
         .execute(&target)
         .await
         .unwrap();
@@ -278,10 +386,10 @@ async fn refuses_existing_installations_even_without_users() {
 #[tokio::test]
 async fn table_allowlist_covers_schema_except_sessions_and_migration_state() {
     let pool = pool().await;
-    let tables: Vec<String> = turso_sql::query_scalar("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").fetch_all(&pool).await.unwrap();
+    let tables: Vec<String> = storage::query_scalar("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").fetch_all(&pool).await.unwrap();
     let actual: BTreeSet<_> = tables
         .iter()
-        .filter(|table| !matches!(table.as_str(), "_sqlx_migrations" | "auth_refresh_tokens"))
+        .filter(|table| !matches!(table.as_str(), "_ff_migrations" | "auth_refresh_tokens"))
         .map(String::as_str)
         .collect();
 
@@ -301,7 +409,7 @@ async fn concurrent_imports_cannot_replace_an_already_restored_installation() {
         "exactly one import must commit"
     );
     assert_eq!(
-        turso_sql::query_scalar::<_, String>("SELECT username FROM auth_user")
+        storage::query_scalar::<String>("SELECT username FROM auth_user")
             .fetch_one(&target)
             .await
             .unwrap(),
@@ -407,6 +515,8 @@ async fn restores_settings_exported_before_ingest_forwarding_and_graphics_schedu
         .clear();
 
     let mut old_dump = expected.clone();
+    old_dump.version = SQLITE_DUMP_VERSION;
+    old_dump.schema_version = 8;
 
     old_dump.tables.remove("config_graphics_schedule");
 
@@ -430,11 +540,6 @@ async fn import_compatibility_is_independent_of_migration_numbering() {
     dump.schema_version = 8;
     dump.ffplayout_version = "3.0.0".into();
 
-    // Simulate squashing the target migrations to revision 1 without schema changes.
-    turso_sql::query("DELETE FROM _sqlx_migrations WHERE version != 1")
-        .execute(&target)
-        .await
-        .unwrap();
     restore(&target, dump.clone()).await.unwrap();
 
     let restored = export(&target).await.unwrap();

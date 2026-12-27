@@ -1,20 +1,17 @@
 use std::collections::BTreeMap;
 
 use ff_engine::SourceInputOptions;
-use turso_sql::{
-    SqliteConnection,
-    sqlite::{SqlitePool, SqliteQueryResult},
-};
 
+use crate::db::storage::{self, Connection, Pool, QueryResult};
 use crate::utils::errors::ProcessError;
 
 /// Creates the per-channel source-options row.
 pub async fn insert_source(
-    connection: &mut SqliteConnection,
+    connection: &mut Connection,
     config_id: i32,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<QueryResult, ProcessError> {
     Ok(
-        turso_sql::query("INSERT INTO config_source (config_id) VALUES ($1)")
+        storage::query("INSERT INTO config_source (config_id) VALUES (?1)")
             .bind(config_id)
             .execute(connection)
             .await?,
@@ -22,11 +19,11 @@ pub async fn insert_source(
 }
 
 pub async fn select_source(
-    pool: &SqlitePool,
+    pool: &Pool,
     config_id: i32,
 ) -> Result<SourceInputOptions, ProcessError> {
-    let (protocol, demuxer): (String, String) = turso_sql::query_as(
-        "SELECT protocol_options, demuxer_options FROM config_source WHERE config_id = $1",
+    let (protocol, demuxer): (String, String) = storage::query_as(
+        "SELECT protocol_options, demuxer_options FROM config_source WHERE config_id = ?1",
     )
     .bind(config_id)
     .fetch_one(pool)
@@ -47,14 +44,14 @@ pub(super) fn parse_source_options(value: &str) -> serde_json::Result<BTreeMap<S
 }
 
 pub async fn update_source(
-    connection: &mut SqliteConnection,
+    connection: &mut Connection,
     config_id: i32,
     options: &SourceInputOptions,
 ) -> Result<(), ProcessError> {
     options.validate_defaults().map_err(ProcessError::Custom)?;
 
-    turso_sql::query(
-        "UPDATE config_source SET protocol_options = $2, demuxer_options = $3 WHERE config_id = $1",
+    storage::query(
+        "UPDATE config_source SET protocol_options = ?2, demuxer_options = ?3 WHERE config_id = ?1",
     )
     .bind(config_id)
     .bind(serde_json::to_string(&options.protocol_options)?)
@@ -67,7 +64,7 @@ pub async fn update_source(
 
 #[cfg(test)]
 mod tests {
-    use turso_sql::sqlite::SqlitePoolOptions;
+    use storage::PoolOptions;
 
     use super::*;
     use crate::db::{
@@ -77,9 +74,9 @@ mod tests {
 
     #[tokio::test]
     async fn inserts_empty_source_options() {
-        let pool = SqlitePoolOptions::new()
+        let pool = PoolOptions::new()
             .max_connections(1)
-            .connect("sqlite::memory:")
+            .connect(":memory:")
             .await
             .unwrap();
         db_migrate(&pool).await.unwrap();
@@ -94,7 +91,7 @@ mod tests {
         .await
         .unwrap();
         let config_id: i32 =
-            turso_sql::query_scalar("INSERT INTO config (channel_id) VALUES ($1) RETURNING id")
+            storage::query_scalar("INSERT INTO config (channel_id) VALUES (?1) RETURNING id")
                 .bind(channel.id)
                 .fetch_one(&pool)
                 .await
@@ -103,8 +100,8 @@ mod tests {
 
         insert_source(&mut connection, config_id).await.unwrap();
 
-        let options: (String, String) = turso_sql::query_as(
-            "SELECT demuxer_options, protocol_options FROM config_source WHERE config_id = $1",
+        let options: (String, String) = storage::query_as(
+            "SELECT demuxer_options, protocol_options FROM config_source WHERE config_id = ?1",
         )
         .bind(config_id)
         .fetch_one(&mut *connection)
@@ -112,7 +109,7 @@ mod tests {
         .unwrap();
         assert_eq!(options, ("{}".to_string(), "{}".to_string()));
 
-        turso_sql::query("UPDATE config_source SET protocol_options = '', demuxer_options = '' WHERE config_id = $1")
+        storage::query("UPDATE config_source SET protocol_options = '', demuxer_options = '' WHERE config_id = ?1")
             .bind(config_id)
             .execute(&mut *connection)
             .await

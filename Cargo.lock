@@ -520,7 +520,7 @@ dependencies = [
  "hmac",
  "http",
  "percent-encoding",
- "sha2 0.11.3",
+ "sha2",
  "time",
  "tracing",
 ]
@@ -2000,7 +2000,7 @@ checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
  "curve25519-dalek",
  "ed25519",
- "sha2 0.11.3",
+ "sha2",
  "subtle",
  "zeroize",
 ]
@@ -2401,6 +2401,7 @@ dependencies = [
  "regex",
  "relative-path",
  "reqwest",
+ "ring",
  "rustfs-mimalloc",
  "rustls",
  "sanitize-filename",
@@ -2419,7 +2420,7 @@ dependencies = [
  "tower",
  "tracing-subscriber",
  "ts-rs",
- "turso_sql",
+ "turso",
  "url",
  "uuid",
  "winresource",
@@ -3861,7 +3862,7 @@ dependencies = [
  "rsa",
  "serde",
  "serde_json",
- "sha2 0.11.3",
+ "sha2",
  "signature",
  "simple_asn1",
  "zeroize",
@@ -5646,7 +5647,7 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
- "sha2 0.11.3",
+ "sha2",
 ]
 
 [[package]]
@@ -5660,7 +5661,7 @@ dependencies = [
  "fiat-crypto",
  "primefield",
  "primeorder",
- "sha2 0.11.3",
+ "sha2",
 ]
 
 [[package]]
@@ -6737,7 +6738,7 @@ dependencies = [
  "pkcs1",
  "pkcs8",
  "rand_core 0.10.1",
- "sha2 0.11.3",
+ "sha2",
  "signature",
  "spki",
  "zeroize",
@@ -7297,17 +7298,6 @@ name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
-
-[[package]]
-name = "sha2"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
-]
 
 [[package]]
 name = "sha2"
@@ -8652,27 +8642,6 @@ name = "turso_sdk_kit_macros"
 version = "0.9.0-pre.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "259c06f5b55e4a83710de58443b0adfb64063b39d01c14201b5afb61a02e2ae0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "turso_sql"
-version = "2.12.1"
-dependencies = [
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "turso",
- "turso_sql_macros",
-]
-
-[[package]]
-name = "turso_sql_macros"
-version = "2.12.1"
 dependencies = [
  "proc-macro2",
  "quote",

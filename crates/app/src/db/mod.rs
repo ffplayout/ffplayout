@@ -1,8 +1,7 @@
 use std::{
     borrow::Cow,
     fs, io,
-    path::Path,
-    str::FromStr,
+    path::{Path, PathBuf},
     sync::{LazyLock, OnceLock},
     time::Duration,
 };
@@ -10,23 +9,18 @@ use std::{
 use faccess::PathExt;
 use inquire::Confirm;
 use log::*;
-use turso_sql::{
-    Pool, Sqlite,
-    migrate::MigrateDatabase,
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
-};
-
 pub mod handles;
 pub mod models;
+pub mod storage;
+
+use storage::{OpenOptions, Pool, PoolOptions};
 
 use crate::{ARGS, utils::errors::ProcessError};
 use models::GlobalSettings;
 
-const SQLITE_MAX_CONNECTIONS: u32 = 3;
-const SQLITE_MIN_CONNECTIONS: u32 = 1;
-const SQLITE_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
-const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const SQLITE_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const DB_MAX_CONNECTIONS: u32 = 3;
+const DB_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+const DB_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub static DB_PATH: LazyLock<Result<Cow<'static, Path>, io::Error>> = LazyLock::new(|| {
     const DEFAULT_DIR: &str = "/usr/share/ffplayout/db/";
@@ -86,46 +80,81 @@ fn ensure_database_parent(path: &Path) -> io::Result<()> {
 }
 
 pub static GLOBAL_SETTINGS: OnceLock<GlobalSettings> = OnceLock::new();
-pub async fn db_pool() -> Result<Pool<Sqlite>, ProcessError> {
+pub async fn db_pool() -> Result<Pool, ProcessError> {
     let db_path = DB_PATH
         .as_ref()
         .map_err(|e| ProcessError::IO(e.to_string()))?;
-    let db_path = db_path.to_string_lossy();
+    let options = OpenOptions::new()
+        .filename(db_path.as_ref())
+        .busy_timeout(DB_BUSY_TIMEOUT);
+    let pool_options = || {
+        PoolOptions::new()
+            .max_connections(DB_MAX_CONNECTIONS)
+            .acquire_timeout(DB_ACQUIRE_TIMEOUT)
+    };
 
-    if !Sqlite::database_exists(&db_path).await? {
-        Sqlite::create_database(&db_path).await?;
+    if ARGS.dump_config {
+        return Ok(pool_options().connect_with(options.read_only(true)).await?);
     }
 
-    let options = SqliteConnectOptions::from_str(&db_path)?
-        .busy_timeout(SQLITE_BUSY_TIMEOUT);
+    match fs::metadata(db_path.as_ref()) {
+        Ok(metadata) if metadata.len() > 0 => {
+            let probe = pool_options()
+                .connect_with(options.clone().read_only(true))
+                .await?;
+            handles::init::check_existing_schema(&probe).await?;
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
 
-    let conn = SqlitePoolOptions::new()
-        .max_connections(SQLITE_MAX_CONNECTIONS)
-        .min_connections(SQLITE_MIN_CONNECTIONS)
-        .acquire_timeout(SQLITE_ACQUIRE_TIMEOUT)
-        .idle_timeout(SQLITE_IDLE_TIMEOUT)
-        .connect_with(options)
-        .await?;
-
-    Ok(conn)
+    Ok(pool_options()
+        .connect_with(options.create_if_missing(true))
+        .await?)
 }
 
-pub async fn db_drop() {
-    let drop = Confirm::new("Drop Database: ")
+pub(crate) fn database_files(path: &Path) -> impl Iterator<Item = PathBuf> {
+    ["", "-wal", "-shm", "-tshm"]
+        .into_iter()
+        .map(move |suffix| {
+            let mut file = path.as_os_str().to_os_string();
+            file.push(suffix);
+            PathBuf::from(file)
+        })
+}
+
+async fn remove_database_files(path: &Path) -> io::Result<()> {
+    for file in database_files(path) {
+        match tokio::fs::remove_file(file).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+
+    Ok(())
+}
+
+pub async fn db_drop() -> Result<(), ProcessError> {
+    let confirmed = Confirm::new("Drop Database: ")
         .with_default(false)
         .prompt()
         .unwrap_or(false);
 
-    if drop {
-        let db_path = DB_PATH.as_ref().unwrap();
-        match Sqlite::drop_database(&db_path.to_string_lossy()).await {
-            Ok(..) => println!("Successfully dropped DB"),
-            Err(e) => eprintln!("{e}"),
-        };
-    };
+    if confirmed {
+        let path = DB_PATH
+            .as_ref()
+            .map_err(|error| ProcessError::IO(error.to_string()))?;
+        remove_database_files(path.as_ref()).await?;
+
+        println!("Successfully dropped DB");
+    }
+
+    Ok(())
 }
 
-pub async fn init_globales(conn: &Pool<Sqlite>) -> Result<(), ProcessError> {
+pub async fn init_globales(conn: &Pool) -> Result<(), ProcessError> {
     let config = GlobalSettings::new(conn).await;
     GLOBAL_SETTINGS
         .set(config)
@@ -139,6 +168,18 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::ensure_database_parent;
+
+    #[tokio::test]
+    async fn database_removal_cleans_turso_sidecars() {
+        let directory = tempfile::tempdir().unwrap();
+        let db_path = directory.path().join("test.custom");
+        for name in ["test.custom", "test.custom-wal", "test.custom-tshm"] {
+            std::fs::write(directory.path().join(name), []).unwrap();
+        }
+
+        super::remove_database_files(&db_path).await.unwrap();
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn creates_a_missing_database_parent_directory() {

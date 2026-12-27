@@ -1,8 +1,8 @@
 use std::{path::PathBuf, sync::atomic::Ordering};
 
 use serial_test::serial;
-use turso_sql::sqlite::SqlitePoolOptions;
 
+use ffplayout::db::storage::{self, PoolOptions};
 use ffplayout::{
     db::handles,
     player::{
@@ -18,10 +18,7 @@ use ffplayout::{
 };
 
 async fn prepare_config() -> (PlayoutConfig, ChannelManager) {
-    let pool = SqlitePoolOptions::new()
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
+    let pool = PoolOptions::new().connect(":memory:").await.unwrap();
     handles::db_migrate(&pool).await.unwrap();
 
     let current_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -34,11 +31,11 @@ async fn prepare_config() -> (PlayoutConfig, ChannelManager) {
     let storage = current_path.join("storage");
     let filler = current_path.join("storage/media_filler/filler_0.mp4");
 
-    turso_sql::query(
+    storage::query(
         r#"
-        UPDATE config_global SET public = $1, logs = $2, playlists = $3, storage = $4;
-        UPDATE channels SET public = $1, playlists = $3, storage = $4;
-        UPDATE config_storage SET filler = $5;
+        UPDATE config_global SET public = ?1, logs = ?2, playlists = ?3, storage = ?4;
+        UPDATE channels SET public = ?1, playlists = ?3, storage = ?4;
+        UPDATE config_storage SET filler = ?5;
         UPDATE config_output SET width = 1024, height = 576, active = 0;
         UPDATE config_output SET active = 1 WHERE id = 4;
         "#,

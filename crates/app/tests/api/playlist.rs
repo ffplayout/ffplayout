@@ -1,4 +1,5 @@
 use super::*;
+use ffplayout::db::storage;
 
 #[cfg(unix)]
 #[tokio::test]
@@ -708,7 +709,7 @@ async fn host_permission_denials_apply_to_media_and_playlist_mutations_for_every
         },
     })
     .await;
-    turso_sql::query("INSERT INTO auth_user (id, mail, username, password, role_id) VALUES (3, 'channel@example.org', 'channel', 'unchanged', 2); INSERT INTO auth_user_channels (channel_id, user_id) VALUES (1, 3)")
+    storage::raw_sql("INSERT INTO auth_user (id, mail, username, password, role_id) VALUES (3, 'channel@example.org', 'channel', 'unchanged', 2); INSERT INTO auth_user_channels (channel_id, user_id) VALUES (1, 3)")
         .execute(&fixture.state.pool).await.unwrap();
     let admin = access_token(&fixture.state, 2).await;
     let date = "2026-12-06";
@@ -807,7 +808,7 @@ async fn host_permission_protects_playlist_paths_from_media_moves_and_deletes() 
     std::fs::create_dir_all(&overridden).unwrap();
     std::fs::write(overridden.join("keep.json"), b"{}").unwrap();
     std::fs::write(fixture.root.join("storage/discard.mp4"), b"media").unwrap();
-    turso_sql::query("UPDATE channels SET playlists = $1 WHERE id = 2")
+    storage::query("UPDATE channels SET playlists = ?1 WHERE id = 2")
         .bind(nested.to_str().unwrap())
         .execute(&fixture.state.pool)
         .await
@@ -974,7 +975,7 @@ async fn global_admin_cannot_remove_playlist_protection_through_channel_settings
     let original = fixture.root.join("storage/schedules");
 
     std::fs::create_dir_all(&original).unwrap();
-    turso_sql::query("UPDATE channels SET playlists = $1 WHERE id = 2")
+    storage::query("UPDATE channels SET playlists = ?1 WHERE id = 2")
         .bind(original.to_str().unwrap())
         .execute(&fixture.state.pool)
         .await

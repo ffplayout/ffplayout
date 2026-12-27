@@ -3,8 +3,10 @@ use std::{fmt, str::FromStr, sync::atomic::Ordering};
 use log::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use turso_sql::{Pool, Sqlite};
 
+#[cfg(test)]
+use crate::db::storage;
+use crate::db::storage::Pool;
 use crate::{
     db::{handles, models::TextPreset},
     player::{
@@ -112,7 +114,7 @@ pub async fn send_message(
 }
 
 pub async fn control_state(
-    conn: &Pool<Sqlite>,
+    conn: &Pool,
     manager: &ChannelManager,
     command: &PlayerCtl,
 ) -> Result<Map<String, Value>, ServiceError> {
@@ -268,23 +270,23 @@ mod tests {
     };
 
     async fn manager() -> ChannelManager {
-        let pool = turso_sql::sqlite::SqlitePoolOptions::new()
+        let pool = storage::PoolOptions::new()
             .max_connections(1)
-            .connect("sqlite::memory:")
+            .connect(":memory:")
             .await
             .unwrap();
-        turso_sql::query(
+        storage::query(
             "CREATE TABLE channels (id INTEGER PRIMARY KEY, last_date TEXT, time_shift REAL)",
         )
         .execute(&pool)
         .await
         .unwrap();
-        turso_sql::query("INSERT INTO channels VALUES (1, '2026-09-08', 42.0)")
+        storage::query("INSERT INTO channels VALUES (1, '2026-09-08', 42.0)")
             .execute(&pool)
             .await
             .unwrap();
         // Any attempted write is a failure, even if values happen to match.
-        turso_sql::query("CREATE TRIGGER reject_stat_update BEFORE UPDATE ON channels BEGIN SELECT RAISE(ABORT, 'unexpected status write'); END")
+        storage::query("CREATE TRIGGER reject_stat_update BEFORE UPDATE ON channels BEGIN SELECT RAISE(ABORT, 'unexpected status write'); END")
             .execute(&pool).await.unwrap();
         let mut config = PlayoutConfig::default();
         config.general.channel_id = 1;
@@ -332,7 +334,7 @@ mod tests {
             assert_eq!(config.processing.graphics_cache_mib, 123);
             assert_eq!(manager.stream_copy_active().await, active_copy);
 
-            turso_sql::query("DROP TRIGGER reject_stat_update")
+            storage::query("DROP TRIGGER reject_stat_update")
                 .execute(&manager.db_pool)
                 .await
                 .unwrap();
@@ -358,7 +360,7 @@ mod tests {
             task::Poll,
         };
         let manager = manager().await;
-        turso_sql::query("DROP TRIGGER reject_stat_update")
+        storage::query("DROP TRIGGER reject_stat_update")
             .execute(&manager.db_pool)
             .await
             .unwrap();
@@ -538,7 +540,7 @@ mod tests {
     #[tokio::test]
     async fn navigation_without_live_still_persists_and_requests_a_clip_change() {
         let manager = manager().await;
-        turso_sql::query("DROP TRIGGER reject_stat_update")
+        storage::query("DROP TRIGGER reject_stat_update")
             .execute(&manager.db_pool)
             .await
             .unwrap();
@@ -548,7 +550,7 @@ mod tests {
         assert_eq!(response["operation"], "reset_playout_state");
         assert!(manager.list_init.load(Ordering::SeqCst));
         assert_eq!(manager.channel.lock().await.time_shift, 0.0);
-        let shift: f64 = turso_sql::query_scalar("SELECT time_shift FROM channels WHERE id = 1")
+        let shift: f64 = storage::query_scalar("SELECT time_shift FROM channels WHERE id = 1")
             .fetch_one(&manager.db_pool)
             .await
             .unwrap();

@@ -1,52 +1,19 @@
 use std::{future::Future, marker::PhantomData, ops::Deref, pin::Pin};
 
-use crate::{Error, Phantom, Result, Sqlite, Value, pool::{Connection, Pool, PoolConnection}, value::{Decode, Encode, FromRow, SqliteRow}};
+use super::{
+    Connection, DbRow, Decode, Error, FromRow, Pool, Result, Value, pool::PoolConnection,
+    value::Encode,
+};
 
 /// Result of a statement that does not return rows.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct QueryResult {
     pub(crate) rows_affected: u64,
-    pub(crate) last_insert_rowid: i64,
 }
 
 impl QueryResult {
     pub fn rows_affected(&self) -> u64 {
         self.rows_affected
-    }
-
-    pub fn last_insert_rowid(&self) -> i64 {
-        self.last_insert_rowid
-    }
-}
-
-/// Marks a dynamically built statement as safe to execute.
-pub struct AssertSqlSafe<T>(pub T);
-
-pub trait IntoSql {
-    fn into_sql(self) -> String;
-}
-
-impl IntoSql for &str {
-    fn into_sql(self) -> String {
-        self.to_string()
-    }
-}
-
-impl IntoSql for String {
-    fn into_sql(self) -> String {
-        self
-    }
-}
-
-impl IntoSql for &String {
-    fn into_sql(self) -> String {
-        self.clone()
-    }
-}
-
-impl<T: Into<String>> IntoSql for AssertSqlSafe<T> {
-    fn into_sql(self) -> String {
-        self.0.into()
     }
 }
 
@@ -71,50 +38,40 @@ pub type AcquireFuture<'e> = Pin<Box<dyn Future<Output = Result<ExecConn<'e>>> +
 
 /// Something statements can run on: a pool, or a single connection.
 pub trait Executor<'e>: Sized + Send {
-    type Database;
-
     fn acquire(self) -> AcquireFuture<'e>;
 }
 
 impl<'e> Executor<'e> for &'e mut Connection {
-    type Database = Sqlite;
-
     fn acquire(self) -> AcquireFuture<'e> {
         Box::pin(async move { Ok(ExecConn::Borrowed(&*self)) })
     }
 }
 
 impl<'e> Executor<'e> for &'e mut PoolConnection {
-    type Database = Sqlite;
-
     fn acquire(self) -> AcquireFuture<'e> {
-        Box::pin(async move { Ok(ExecConn::Borrowed(&**self)) })
+        Box::pin(async move { Ok(ExecConn::Borrowed(self)) })
     }
 }
 
-impl<'e> Executor<'e> for &'e Pool<Sqlite> {
-    type Database = Sqlite;
-
+impl<'e> Executor<'e> for &'e Pool {
     fn acquire(self) -> AcquireFuture<'e> {
         Box::pin(async move { Ok(ExecConn::Owned(Pool::acquire(self).await?)) })
     }
 }
 
-pub struct Query<DB = Sqlite> {
+pub struct Query {
     sql: String,
     params: Vec<Value>,
-    _db: Phantom<DB>,
 }
 
-pub fn query<DB>(sql: impl IntoSql) -> Query<DB> {
+pub fn query(sql: impl Into<String>) -> Query {
     Query {
-        sql: numbered_params(&sql.into_sql()),
+        sql: sql.into(),
         params: Vec::new(),
-        _db: Phantom::default(),
     }
 }
 
-impl<DB> Query<DB> {
+impl Query {
     #[must_use]
     pub fn bind<T: Encode>(mut self, value: T) -> Self {
         self.params.push(value.encode());
@@ -123,41 +80,47 @@ impl<DB> Query<DB> {
 
     pub async fn execute<'e, E>(self, executor: E) -> Result<QueryResult>
     where
-        E: Executor<'e, Database = DB>,
+        E: Executor<'e>,
     {
         executor.acquire().await?.exec(&self.sql, self.params).await
     }
 
-    pub async fn fetch_all<'e, E>(self, executor: E) -> Result<Vec<SqliteRow>>
+    pub async fn fetch_all<'e, E>(self, executor: E) -> Result<Vec<DbRow>>
     where
-        E: Executor<'e, Database = DB>,
+        E: Executor<'e>,
     {
-        executor.acquire().await?.fetch(&self.sql, self.params).await
+        executor
+            .acquire()
+            .await?
+            .fetch(&self.sql, self.params)
+            .await
     }
 
-    pub async fn fetch_optional<'e, E>(self, executor: E) -> Result<Option<SqliteRow>>
+    pub async fn fetch_optional<'e, E>(self, executor: E) -> Result<Option<DbRow>>
     where
-        E: Executor<'e, Database = DB>,
+        E: Executor<'e>,
     {
         Ok(self.fetch_all(executor).await?.into_iter().next())
     }
 
-    pub async fn fetch_one<'e, E>(self, executor: E) -> Result<SqliteRow>
+    pub async fn fetch_one<'e, E>(self, executor: E) -> Result<DbRow>
     where
-        E: Executor<'e, Database = DB>,
+        E: Executor<'e>,
     {
-        self.fetch_optional(executor).await?.ok_or(Error::RowNotFound)
+        self.fetch_optional(executor)
+            .await?
+            .ok_or(Error::RowNotFound)
     }
 }
 
-pub struct QueryAs<DB, O> {
-    inner: Query<DB>,
+pub struct QueryAs<O> {
+    inner: Query,
     _out: PhantomData<fn() -> O>,
 }
 
-pub fn query_as<DB, O>(sql: impl IntoSql) -> QueryAs<DB, O>
+pub fn query_as<O>(sql: impl Into<String>) -> QueryAs<O>
 where
-    O: for<'r> FromRow<'r, SqliteRow>,
+    O: FromRow,
 {
     QueryAs {
         inner: query(sql),
@@ -165,9 +128,9 @@ where
     }
 }
 
-impl<DB, O> QueryAs<DB, O>
+impl<O> QueryAs<O>
 where
-    O: for<'r> FromRow<'r, SqliteRow>,
+    O: FromRow,
 {
     #[must_use]
     pub fn bind<T: Encode>(mut self, value: T) -> Self {
@@ -177,7 +140,7 @@ where
 
     pub async fn fetch_all<'e, E>(self, executor: E) -> Result<Vec<O>>
     where
-        E: Executor<'e, Database = DB>,
+        E: Executor<'e>,
     {
         self.inner
             .fetch_all(executor)
@@ -189,7 +152,7 @@ where
 
     pub async fn fetch_optional<'e, E>(self, executor: E) -> Result<Option<O>>
     where
-        E: Executor<'e, Database = DB>,
+        E: Executor<'e>,
     {
         self.inner
             .fetch_optional(executor)
@@ -201,25 +164,27 @@ where
 
     pub async fn fetch_one<'e, E>(self, executor: E) -> Result<O>
     where
-        E: Executor<'e, Database = DB>,
+        E: Executor<'e>,
     {
-        self.fetch_optional(executor).await?.ok_or(Error::RowNotFound)
+        self.fetch_optional(executor)
+            .await?
+            .ok_or(Error::RowNotFound)
     }
 }
 
-pub struct QueryScalar<DB, O> {
-    inner: Query<DB>,
+pub struct QueryScalar<O> {
+    inner: Query,
     _out: PhantomData<fn() -> O>,
 }
 
-pub fn query_scalar<DB, O: Decode>(sql: impl IntoSql) -> QueryScalar<DB, O> {
+pub fn query_scalar<O: Decode>(sql: impl Into<String>) -> QueryScalar<O> {
     QueryScalar {
         inner: query(sql),
         _out: PhantomData,
     }
 }
 
-impl<DB, O: Decode> QueryScalar<DB, O> {
+impl<O: Decode> QueryScalar<O> {
     #[must_use]
     pub fn bind<T: Encode>(mut self, value: T) -> Self {
         self.inner = self.inner.bind(value);
@@ -228,7 +193,7 @@ impl<DB, O: Decode> QueryScalar<DB, O> {
 
     pub async fn fetch_all<'e, E>(self, executor: E) -> Result<Vec<O>>
     where
-        E: Executor<'e, Database = DB>,
+        E: Executor<'e>,
     {
         self.inner
             .fetch_all(executor)
@@ -246,41 +211,43 @@ impl<DB, O: Decode> QueryScalar<DB, O> {
 
     pub async fn fetch_optional<'e, E>(self, executor: E) -> Result<Option<O>>
     where
-        E: Executor<'e, Database = DB>,
+        E: Executor<'e>,
     {
         Ok(self.fetch_all(executor).await?.into_iter().next())
     }
 
     pub async fn fetch_one<'e, E>(self, executor: E) -> Result<O>
     where
-        E: Executor<'e, Database = DB>,
+        E: Executor<'e>,
     {
-        self.fetch_optional(executor).await?.ok_or(Error::RowNotFound)
+        self.fetch_optional(executor)
+            .await?
+            .ok_or(Error::RowNotFound)
     }
 }
 
 /// One or more statements without parameters.
 pub struct RawSql(String);
 
-pub fn raw_sql(sql: impl IntoSql) -> RawSql {
-    RawSql(sql.into_sql())
+pub fn raw_sql(sql: impl Into<String>) -> RawSql {
+    RawSql(sql.into())
 }
 
 impl RawSql {
     pub async fn execute<'e, E>(self, executor: E) -> Result<QueryResult>
     where
-        E: Executor<'e, Database = Sqlite>,
+        E: Executor<'e>,
     {
         executor.acquire().await?.exec_batch(&self.0).await
     }
 }
 
-pub struct QueryBuilder<DB = Sqlite> {
-    query: Query<DB>,
+pub struct QueryBuilder {
+    query: Query,
 }
 
-impl<DB> QueryBuilder<DB> {
-    pub fn new(sql: impl IntoSql) -> Self {
+impl QueryBuilder {
+    pub fn new(sql: impl Into<String>) -> Self {
         Self { query: query(sql) }
     }
 
@@ -295,57 +262,7 @@ impl<DB> QueryBuilder<DB> {
         self
     }
 
-    pub fn build(&mut self) -> Query<DB> {
-        Query {
-            sql: self.query.sql.clone(),
-            params: self.query.params.clone(),
-            _db: Phantom::default(),
-        }
-    }
-}
-
-/// Rewrite `$N` placeholders to `?N`, so each binds by its explicit index
-/// (sqlx semantics) instead of by order of first appearance.
-fn numbered_params(sql: &str) -> String {
-    if !sql.contains('$') {
-        return sql.to_string();
-    }
-
-    let mut out = String::with_capacity(sql.len());
-    let mut quote: Option<char> = None;
-    let mut chars = sql.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        match quote {
-            Some(q) => {
-                if c == q {
-                    quote = None;
-                }
-                out.push(c);
-            }
-            None => match c {
-                '\'' | '"' | '`' => {
-                    quote = Some(c);
-                    out.push(c);
-                }
-                '$' if chars.peek().is_some_and(char::is_ascii_digit) => out.push('?'),
-                _ => out.push(c),
-            },
-        }
-    }
-
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::numbered_params;
-
-    #[test]
-    fn rewrites_placeholders_outside_literals() {
-        assert_eq!(
-            numbered_params("SELECT '$1', $2, x ->> $1 FROM t WHERE a = \"$3\""),
-            "SELECT '$1', ?2, x ->> ?1 FROM t WHERE a = \"$3\""
-        );
+    pub fn build(self) -> Query {
+        self.query
     }
 }

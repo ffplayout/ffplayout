@@ -7,6 +7,8 @@ use log::*;
 use rand::{SeedableRng, rngs::SmallRng, seq::SliceRandom};
 use tokio_stream::StreamExt;
 
+#[cfg(test)]
+use crate::db::storage;
 use crate::{
     player::{
         controller::ChannelManager,
@@ -316,7 +318,7 @@ mod tests {
         config.storage.extensions = vec!["mp4".into()];
 
         let manager = ChannelManager::new(
-            turso_sql::SqlitePool::connect("sqlite::memory:").await.unwrap(),
+            storage::Pool::connect(":memory:").await.unwrap(),
             Channel::default(),
             config.clone(),
             CancellationToken::new(),

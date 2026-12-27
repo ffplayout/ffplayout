@@ -160,6 +160,10 @@ async fn async_main() -> Result<(), ProcessError> {
         ARGS.processing_bench_report_interval(),
     ));
 
+    if ARGS.drop_db {
+        return db_drop().await;
+    }
+
     let pool = db_pool().await?;
 
     let init = init_args(&pool).await?;
@@ -287,8 +291,6 @@ async fn async_main() -> Result<(), ProcessError> {
         if let Some(server) = moq_server {
             server.stop().await;
         }
-    } else if ARGS.drop_db {
-        db_drop().await;
     } else if let Some(channel_ids) = &ARGS.channel {
         for (index, channel_id) in channel_ids.iter().enumerate() {
             let config = get_config(&pool, *channel_id).await?;

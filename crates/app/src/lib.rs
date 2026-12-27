@@ -25,6 +25,8 @@ pub(crate) mod test_support;
 #[cfg(all(not(debug_assertions), feature = "embed_frontend"))]
 pub mod serve;
 
+use crate::db::storage;
+
 use api::auth;
 use db::models::{Role, UserMeta};
 use utils::{args_parse::Args, errors::ServiceError};
@@ -67,7 +69,7 @@ pub async fn extract(req: &mut Request) -> Result<HashSet<Role>, Response> {
         return Err(ServiceError::Unauthorized("Unauthorized".to_string()).into_response());
     }
 
-    let Some(pool) = req.extensions().get::<turso_sql::SqlitePool>() else {
+    let Some(pool) = req.extensions().get::<storage::Pool>() else {
         return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response());
     };
 

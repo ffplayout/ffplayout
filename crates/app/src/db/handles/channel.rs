@@ -1,10 +1,6 @@
 use std::collections::HashSet;
 
-use turso_sql::{
-    Executor, Sqlite,
-    sqlite::{SqlitePool, SqliteQueryResult},
-};
-
+use crate::db::storage::{self, Executor, Pool, QueryResult};
 use crate::{
     db::{
         handles,
@@ -16,16 +12,16 @@ use crate::{
     },
 };
 
-pub async fn select_channel(pool: &SqlitePool, id: &i32) -> Result<Channel, ProcessError> {
-    const QUERY: &str = "SELECT * FROM channels WHERE id = $1";
+pub async fn select_channel(pool: &Pool, id: &i32) -> Result<Channel, ProcessError> {
+    const QUERY: &str = "SELECT * FROM channels WHERE id = ?1";
 
-    let result = turso_sql::query_as(QUERY).bind(id).fetch_one(pool).await?;
+    let result = storage::query_as(QUERY).bind(id).fetch_one(pool).await?;
 
     Ok(result)
 }
 
 pub async fn select_related_channels(
-    pool: &SqlitePool,
+    pool: &Pool,
     user_id: Option<i32>,
 ) -> Result<Vec<Channel>, ProcessError> {
     let result = match user_id {
@@ -35,14 +31,14 @@ pub async fn select_related_channels(
             c.storage, c.last_date, c.time_shift, c.timezone FROM channels c
                 left join auth_user_channels uc on uc.channel_id = c.id
                 left join auth_user u on u.id = uc.user_id
-             WHERE u.id = $1 ORDER BY c.id ASC;";
+             WHERE u.id = ?1 ORDER BY c.id ASC;";
 
-            turso_sql::query_as(QUERY).bind(id).fetch_all(pool).await?
+            storage::query_as(QUERY).bind(id).fetch_all(pool).await?
         }
         None => {
             const QUERY: &str = "SELECT * FROM channels ORDER BY id ASC;";
 
-            turso_sql::query_as(QUERY).fetch_all(pool).await?
+            storage::query_as(QUERY).fetch_all(pool).await?
         }
     };
 
@@ -50,11 +46,11 @@ pub async fn select_related_channels(
 }
 
 pub async fn update_channel(
-    pool: &SqlitePool,
+    pool: &Pool,
     id: i32,
     channel: Channel,
-) -> Result<SqliteQueryResult, ProcessError> {
-    const QUERY: &str = "UPDATE channels SET name = $2, preview_url = $3, extra_extensions = $4, public = $5, playlists = $6, storage = $7, timezone = $8 WHERE id = $1";
+) -> Result<QueryResult, ProcessError> {
+    const QUERY: &str = "UPDATE channels SET name = ?2, preview_url = ?3, extra_extensions = ?4, public = ?5, playlists = ?6, storage = ?7, timezone = ?8 WHERE id = ?1";
 
     let timezone = channel
         .timezone
@@ -63,7 +59,7 @@ pub async fn update_channel(
         .transpose()
         .map_err(|err| ProcessError::Input(err.into()))?;
 
-    let result = turso_sql::query(QUERY)
+    let result = storage::query(QUERY)
         .bind(id)
         .bind(channel.name)
         .bind(channel.preview_url)
@@ -80,9 +76,9 @@ pub async fn update_channel(
 
 pub async fn insert_channel<'e, E>(executor: E, channel: Channel) -> Result<Channel, ProcessError>
 where
-    E: Executor<'e, Database = Sqlite>,
+    E: Executor<'e>,
 {
-    const QUERY: &str = "INSERT INTO channels (name, preview_url, extra_extensions, public, playlists, storage, timezone) VALUES($1, $2, $3, $4, $5, $6, $7) RETURNING *";
+    const QUERY: &str = "INSERT INTO channels (name, preview_url, extra_extensions, public, playlists, storage, timezone) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING *";
     let timezone = channel
         .timezone
         .as_ref()
@@ -90,7 +86,7 @@ where
         .transpose()
         .map_err(|err| ProcessError::Input(err.into()))?;
 
-    let result = turso_sql::query_as::<_, Channel>(QUERY)
+    let result = storage::query_as::<Channel>(QUERY)
         .bind(channel.name)
         .bind(channel.preview_url)
         .bind(channel.extra_extensions)
@@ -104,29 +100,26 @@ where
     Ok(result)
 }
 
-pub async fn delete_channel(
-    pool: &SqlitePool,
-    id: &i32,
-) -> Result<SqliteQueryResult, ProcessError> {
-    const QUERY: &str = "DELETE FROM channels WHERE id = $1";
+pub async fn delete_channel(pool: &Pool, id: &i32) -> Result<QueryResult, ProcessError> {
+    const QUERY: &str = "DELETE FROM channels WHERE id = ?1";
 
-    let result = turso_sql::query(QUERY).bind(id).execute(pool).await?;
+    let result = storage::query(QUERY).bind(id).execute(pool).await?;
 
     Ok(result)
 }
 
 pub async fn update_stat(
-    pool: &SqlitePool,
+    pool: &Pool,
     id: i32,
     last_date: &Option<String>,
     time_shift: f64,
-) -> Result<SqliteQueryResult, ProcessError> {
+) -> Result<QueryResult, ProcessError> {
     let query = match last_date {
-        Some(_) => "UPDATE channels SET last_date = $2, time_shift = $3 WHERE id = $1",
-        None => "UPDATE channels SET time_shift = $2 WHERE id = $1",
+        Some(_) => "UPDATE channels SET last_date = ?2, time_shift = ?3 WHERE id = ?1",
+        None => "UPDATE channels SET time_shift = ?2 WHERE id = ?1",
     };
 
-    let mut q = turso_sql::query(query).bind(id);
+    let mut q = storage::query(query).bind(id);
 
     if last_date.is_some() {
         q = q.bind(last_date);
@@ -138,13 +131,13 @@ pub async fn update_stat(
 }
 
 pub async fn update_player(
-    pool: &SqlitePool,
+    pool: &Pool,
     id: i32,
     active: bool,
-) -> Result<SqliteQueryResult, ProcessError> {
-    const QUERY: &str = "UPDATE channels SET active = $2 WHERE id = $1";
+) -> Result<QueryResult, ProcessError> {
+    const QUERY: &str = "UPDATE channels SET active = ?2 WHERE id = ?1";
 
-    let result = turso_sql::query(QUERY)
+    let result = storage::query(QUERY)
         .bind(id)
         .bind(active)
         .execute(pool)
@@ -154,7 +147,7 @@ pub async fn update_player(
 }
 
 pub async fn create_channel_records(
-    conn: &SqlitePool,
+    conn: &Pool,
     target_channel: Channel,
 ) -> Result<Channel, ServiceError> {
     let mut transaction = conn.begin().await?;
@@ -202,15 +195,15 @@ fn next_available_ingest_port(configured_urls: &[String]) -> Result<u16, Service
 
 #[cfg(test)]
 mod tests {
-    use turso_sql::sqlite::SqlitePoolOptions;
+    use storage::PoolOptions;
 
     use super::*;
 
     #[tokio::test]
     async fn new_channel_preserves_its_selected_timezone() {
-        let pool = SqlitePoolOptions::new()
+        let pool = PoolOptions::new()
             .max_connections(1)
-            .connect("sqlite::memory:")
+            .connect(":memory:")
             .await
             .unwrap();
 
@@ -233,13 +226,13 @@ mod tests {
 
     #[tokio::test]
     async fn channel_creation_rolls_back_all_records_on_failure() {
-        let pool = SqlitePoolOptions::new()
+        let pool = PoolOptions::new()
             .max_connections(1)
-            .connect("sqlite::memory:")
+            .connect(":memory:")
             .await
             .unwrap();
         handles::db_migrate(&pool).await.unwrap();
-        turso_sql::query(
+        storage::query(
             "CREATE TRIGGER reject_test_configuration
              BEFORE INSERT ON config WHEN NEW.channel_id > 1
              BEGIN SELECT RAISE(FAIL, 'forced failure'); END",
@@ -247,7 +240,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let before: i64 = turso_sql::query_scalar("SELECT COUNT(*) FROM channels")
+        let before: i64 = storage::query_scalar("SELECT COUNT(*) FROM channels")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -262,12 +255,12 @@ mod tests {
         .await;
 
         assert!(result.is_err());
-        let after: i64 = turso_sql::query_scalar("SELECT COUNT(*) FROM channels")
+        let after: i64 = storage::query_scalar("SELECT COUNT(*) FROM channels")
             .fetch_one(&pool)
             .await
             .unwrap();
         assert_eq!(after, before);
-        let orphan_outputs: i64 = turso_sql::query_scalar(
+        let orphan_outputs: i64 = storage::query_scalar(
             "SELECT COUNT(*) FROM config_output WHERE config_id NOT IN (SELECT id FROM config)",
         )
         .fetch_one(&pool)
@@ -278,13 +271,13 @@ mod tests {
 
     #[tokio::test]
     async fn channel_creation_assigns_the_channel_to_every_global_admin() {
-        let pool = SqlitePoolOptions::new()
+        let pool = PoolOptions::new()
             .max_connections(1)
-            .connect("sqlite::memory:")
+            .connect(":memory:")
             .await
             .unwrap();
         handles::db_migrate(&pool).await.unwrap();
-        turso_sql::query(
+        storage::query(
             "INSERT INTO auth_user (mail, username, password, role_id, two_factor) VALUES
              ('one@example.org', 'admin-one', 'hash', 1, 0),
              ('two@example.org', 'admin-two', 'hash', 1, 0),
@@ -303,10 +296,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let assigned_roles: Vec<i32> = turso_sql::query_scalar(
+        let assigned_roles: Vec<i32> = storage::query_scalar(
             "SELECT auth_user.role_id FROM auth_user_channels
              JOIN auth_user ON auth_user.id = auth_user_channels.user_id
-             WHERE auth_user_channels.channel_id = $1 ORDER BY auth_user.role_id",
+             WHERE auth_user_channels.channel_id = ?1 ORDER BY auth_user.role_id",
         )
         .bind(channel.id)
         .fetch_all(&pool)
@@ -318,9 +311,9 @@ mod tests {
 
     #[tokio::test]
     async fn channel_creation_assigns_the_next_free_ingest_port() {
-        let pool = SqlitePoolOptions::new()
+        let pool = PoolOptions::new()
             .max_connections(1)
-            .connect("sqlite::memory:")
+            .connect(":memory:")
             .await
             .unwrap();
         handles::db_migrate(&pool).await.unwrap();
@@ -344,21 +337,21 @@ mod tests {
         .await
         .unwrap();
 
-        let second_url: String = turso_sql::query_scalar(
+        let second_url: String = storage::query_scalar(
             "SELECT ingest.identifier FROM config
                 JOIN config_live_input ingest ON ingest.config_id = config.id
                 WHERE ingest.backend = 'rtmp' AND ingest.takeover_mode = 'connection'
-                  AND config.channel_id = $1",
+                  AND config.channel_id = ?1",
         )
         .bind(second.id)
         .fetch_one(&pool)
         .await
         .unwrap();
-        let third_url: String = turso_sql::query_scalar(
+        let third_url: String = storage::query_scalar(
             "SELECT ingest.identifier FROM config
                 JOIN config_live_input ingest ON ingest.config_id = config.id
                 WHERE ingest.backend = 'rtmp' AND ingest.takeover_mode = 'connection'
-                  AND config.channel_id = $1",
+                  AND config.channel_id = ?1",
         )
         .bind(third.id)
         .fetch_one(&pool)
@@ -367,10 +360,10 @@ mod tests {
 
         assert_eq!(second_url, "rtmp://127.0.0.1:1937/live/stream");
         assert_eq!(third_url, "rtmp://127.0.0.1:1938/live/stream");
-        turso_sql::query(
+        storage::query(
             "UPDATE config_live_input SET enabled = 1 WHERE backend = 'rtmp'
              AND takeover_mode = 'connection'
-             AND config_id IN (SELECT id FROM config WHERE channel_id IN (1, $1))",
+             AND config_id IN (SELECT id FROM config WHERE channel_id IN (1, ?1))",
         )
         .bind(second.id)
         .execute(&pool)
@@ -395,9 +388,9 @@ mod tests {
 
     #[tokio::test]
     async fn deleting_a_channel_cascades_to_every_config_table() {
-        let pool = SqlitePoolOptions::new()
+        let pool = PoolOptions::new()
             .max_connections(1)
-            .connect("sqlite::memory:")
+            .connect(":memory:")
             .await
             .unwrap();
         handles::db_migrate(&pool).await.unwrap();
@@ -410,14 +403,14 @@ mod tests {
         )
         .await
         .unwrap();
-        let config_id: i32 = turso_sql::query_scalar("SELECT id FROM config WHERE channel_id = $1")
+        let config_id: i32 = storage::query_scalar("SELECT id FROM config WHERE channel_id = ?1")
             .bind(channel.id)
             .fetch_one(&pool)
             .await
             .unwrap();
 
-        turso_sql::query(
-            "INSERT INTO config_live_input (config_id, priority, backend) VALUES ($1, 50, 'ndi')",
+        storage::query(
+            "INSERT INTO config_live_input (config_id, priority, backend) VALUES (?1, 50, 'ndi')",
         )
         .bind(config_id)
         .execute(&pool)
@@ -444,10 +437,10 @@ mod tests {
             "config_text_presets",
         ] {
             let query = format!(
-                "SELECT COUNT(*) FROM {table} WHERE {} = $1",
+                "SELECT COUNT(*) FROM {table} WHERE {} = ?1",
                 if table == "config" { "id" } else { "config_id" }
             );
-            let count: i64 = turso_sql::query_scalar(turso_sql::AssertSqlSafe(query))
+            let count: i64 = storage::query_scalar(query)
                 .bind(config_id)
                 .fetch_one(&pool)
                 .await

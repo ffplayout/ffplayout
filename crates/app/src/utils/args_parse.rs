@@ -8,11 +8,11 @@ use std::os::unix::fs::MetadataExt;
 
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum, parser::ValueSource};
 use inquire::{Confirm, CustomType, Password, PasswordDisplayMode, Text};
-use turso_sql::{Pool, Sqlite};
 
 #[cfg(target_family = "unix")]
 use tokio::fs;
 
+use crate::db::storage::Pool;
 use crate::{
     ARGS,
     db::{
@@ -130,6 +130,7 @@ pub struct Args {
     #[clap(
         long,
         help_heading = Some("General"),
+        conflicts_with_all = ["init", "user_set", "list_channels", "channel", "YYYY-MM-DD", "validate", "foreground", "test_mail"],
         help = "Drop database. WARNING: this will delete all configurations!"
     )]
     pub drop_db: bool,
@@ -298,6 +299,12 @@ where
     let bare = args.len() == 1;
     let matches = Args::command().try_get_matches_from(args)?;
     let mut parsed = Args::from_arg_matches(&matches)?;
+    if parsed.drop_db && matches.value_source("listen") == Some(ValueSource::CommandLine) {
+        return Err(Args::command().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "the argument '--drop-db' cannot be used with '--listen'",
+        ));
+    }
     let host = HostConfig::load(pinned.or(parsed.config.as_deref()))
         .map_err(|error| clap::Error::raw(clap::error::ErrorKind::InvalidValue, error))?;
     let explicit = |id| {
@@ -428,11 +435,11 @@ fn clean_input(input: &str) -> String {
         .to_string()
 }
 
-pub async fn init_args(pool: &Pool<Sqlite>) -> Result<bool, ProcessError> {
+pub async fn init_args(pool: &Pool) -> Result<bool, ProcessError> {
     let mut args = ARGS.clone();
     let mut init = false;
 
-    if !args.dump_config && !args.drop_db {
+    if !args.dump_config {
         init = handles::db_migrate(pool).await?;
     }
 
@@ -590,7 +597,7 @@ pub async fn init_args(pool: &Pool<Sqlite>) -> Result<bool, ProcessError> {
 
         #[cfg(target_family = "unix")]
         {
-            update_permissions().await;
+            update_permissions().await?;
         }
 
         println!("\nSet global settings done...");
@@ -637,37 +644,42 @@ pub async fn init_args(pool: &Pool<Sqlite>) -> Result<bool, ProcessError> {
 }
 
 #[cfg(target_family = "unix")]
-async fn update_permissions() {
-    use crate::db::DB_PATH;
+async fn update_permissions() -> Result<(), ProcessError> {
+    use crate::db::{DB_PATH, database_files};
 
-    let db_path = DB_PATH.as_ref().unwrap();
-    let uid = nix::unistd::Uid::current();
-    let parent_owner = db_path.parent().unwrap().metadata().unwrap().uid();
-    let user = nix::unistd::User::from_uid(parent_owner.into())
-        .unwrap_or_default()
-        .unwrap();
+    if !nix::unistd::Uid::current().is_root() {
+        return Ok(());
+    }
 
-    if uid.is_root() && uid.to_string() != parent_owner.to_string() {
-        println!("Adjust DB permission...");
+    let db_path = DB_PATH
+        .as_ref()
+        .map_err(|error| ProcessError::IO(error.to_string()))?;
+    let parent = db_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let metadata = fs::metadata(parent).await?;
+    let uid = nix::unistd::Uid::from_raw(metadata.uid());
+    if uid.is_root() {
+        return Ok(());
+    }
 
-        let db = fs::canonicalize(db_path).await.unwrap();
-        let shm = fs::canonicalize(db_path.with_extension("db-shm"))
-            .await
-            .unwrap();
-        let wal = fs::canonicalize(db_path.with_extension("db-wal"))
-            .await
-            .unwrap();
+    let user = nix::unistd::User::from_uid(uid)
+        .map_err(std::io::Error::from)?
+        .ok_or_else(|| {
+            ProcessError::Custom(format!("No user for database directory owner {uid}"))
+        })?;
 
-        nix::unistd::chown(&db, Some(user.uid), Some(user.gid)).expect("Change DB owner");
-
-        if shm.is_file() {
-            nix::unistd::chown(&shm, Some(user.uid), Some(user.gid)).expect("Change DB-SHM owner");
-        }
-
-        if wal.is_file() {
-            nix::unistd::chown(&wal, Some(user.uid), Some(user.gid)).expect("Change DB-WAL owner");
+    println!("Adjust DB permission...");
+    for path in database_files(db_path.as_ref()) {
+        match nix::unistd::chown(&path, Some(user.uid), Some(user.gid)) {
+            Ok(()) => {}
+            Err(nix::errno::Errno::ENOENT) if path != db_path.as_ref() => {}
+            Err(error) => return Err(std::io::Error::from(error).into()),
         }
     }
+
+    Ok(())
 }
 
 #[cfg(test)]

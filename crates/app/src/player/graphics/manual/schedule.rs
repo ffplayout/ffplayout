@@ -10,6 +10,8 @@ use log::warn;
 use serde_json::{Value, json};
 use tokio::{task::JoinHandle, time::Instant};
 
+#[cfg(test)]
+use crate::db::storage;
 use crate::{
     db::{
         handles,
@@ -527,7 +529,7 @@ mod tests {
 
     #[test]
     fn short_exit_fade_uses_its_deadline_between_regular_wakeups() {
-        use turso_sql::types::Json;
+        use storage::Json;
 
         let end = "2026-11-23T12:00:01Z".parse::<Timestamp>().unwrap();
         let before_fade = "2026-11-23T12:00:00.91Z".parse().unwrap();

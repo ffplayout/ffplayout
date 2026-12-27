@@ -1,4 +1,5 @@
 //! Channel-scoped relay admissions. Private credentials never enter browser URLs.
+
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -7,11 +8,13 @@ use std::{
 
 use moq_auth::{Grant, Prefixes, lease};
 use moq_relay::auth::{Admissions, Error};
-use turso_sql::SqlitePool;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+#[cfg(test)]
+use crate::db::storage;
+use crate::db::storage::Pool;
 use crate::{
     api::{auth::decode_jwt, routes::AuthUser},
     db::handles,
@@ -64,7 +67,7 @@ impl Tickets {
     }
 }
 
-pub(super) async fn allowed(pool: &SqlitePool, channel: i32, bearer: Option<&str>) -> bool {
+pub(super) async fn allowed(pool: &Pool, channel: i32, bearer: Option<&str>) -> bool {
     let Ok(Some(settings)) = handles::moq_playback_settings(pool, channel).await else {
         return false;
     };
@@ -99,7 +102,7 @@ fn grant(channel: i32) -> Grant {
 
 pub(super) fn run(
     mut admissions: Admissions,
-    pool: SqlitePool,
+    pool: Pool,
     tickets: Arc<Tickets>,
     stopped: CancellationToken,
     controller: Arc<RwLock<ChannelController>>,
@@ -197,7 +200,7 @@ mod tests {
     #[tokio::test]
     async fn relay_admissions_enforce_channel_scope_and_revoke_public_access() {
         let (manager, pool) = crate::test_support::channel_manager().await;
-        turso_sql::query("UPDATE config_output SET name = 'moq', public_moq = 1 WHERE config_id = 1 AND active = 1").execute(&pool).await.unwrap();
+        storage::query("UPDATE config_output SET name = 'moq', public_moq = 1 WHERE config_id = 1 AND active = 1").execute(&pool).await.unwrap();
         let stopped = CancellationToken::new();
         let tickets = Arc::new(Tickets::default());
         let (auth, admissions) = moq_relay::auth::Auth::embedded("ffplayout-test");
@@ -226,12 +229,12 @@ mod tests {
             serde_json::to_value(&lease.granted().subscribe).unwrap(),
             serde_json::json!(["channel-1.hang"])
         );
-        turso_sql::query("UPDATE config_output SET public_moq = 0 WHERE config_id = 1")
+        storage::query("UPDATE config_output SET public_moq = 0 WHERE config_id = 1")
             .execute(&pool)
             .await
             .unwrap();
         assert!(auth.admit(request(1)).await.is_err());
-        turso_sql::query("INSERT INTO auth_user (id, username, mail, password, role_id) VALUES (1, 'viewer', 'viewer@example.org', '', 3)")
+        storage::query("INSERT INTO auth_user (id, username, mail, password, role_id) VALUES (1, 'viewer', 'viewer@example.org', '', 3)")
             .execute(&pool)
             .await
             .unwrap();

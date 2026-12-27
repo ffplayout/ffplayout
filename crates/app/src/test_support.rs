@@ -1,16 +1,16 @@
-use turso_sql::{SqlitePool, sqlite::SqlitePoolOptions};
 use tokio_util::sync::CancellationToken;
 
+use crate::db::storage::{self, Pool, PoolOptions};
 use crate::{
     db::handles,
     player::controller::ChannelManager,
     utils::{config::PlayoutConfig, system::SystemStat},
 };
 
-pub(crate) async fn channel_manager() -> (ChannelManager, SqlitePool) {
-    let pool = SqlitePoolOptions::new()
+pub(crate) async fn channel_manager() -> (ChannelManager, Pool) {
+    let pool = PoolOptions::new()
         .max_connections(1)
-        .connect("sqlite::memory:")
+        .connect(":memory:")
         .await
         .unwrap();
     handles::db_migrate(&pool).await.unwrap();
@@ -21,14 +21,14 @@ pub(crate) async fn channel_manager() -> (ChannelManager, SqlitePool) {
 
     // Configuration loading creates playlists and logs too. Keep every path
     // inside the fixture root so tests need no system directory permissions.
-    turso_sql::query("UPDATE channels SET storage = $1, playlists = $2, public = $3")
+    storage::query("UPDATE channels SET storage = ?1, playlists = ?2, public = ?3")
         .bind(storage.to_string_lossy())
         .bind(playlists.to_string_lossy())
         .bind(public.to_string_lossy())
         .execute(&pool)
         .await
         .unwrap();
-    turso_sql::query("UPDATE config_global SET storage = $1, playlists = $2, logs = $3, public = $4")
+    storage::query("UPDATE config_global SET storage = ?1, playlists = ?2, logs = ?3, public = ?4")
         .bind(storage.to_string_lossy())
         .bind(playlists.to_string_lossy())
         .bind(logs.to_string_lossy())

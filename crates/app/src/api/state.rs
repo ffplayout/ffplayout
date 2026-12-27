@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use turso_sql::sqlite::SqlitePool;
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
+use crate::db::storage::Pool;
 use crate::{
     api::file_access::FileAccessState,
     player::controller::ChannelController,
@@ -18,7 +18,7 @@ pub struct AppState {
     pub controller: Arc<RwLock<ChannelController>>,
     pub file_access: Arc<FileAccessState>,
     pub mail_queues: Arc<Mutex<Vec<Arc<Mutex<MailQueue>>>>>,
-    pub pool: SqlitePool,
+    pub pool: Pool,
     pub shutdown: CancellationToken,
     pub system: SystemStat,
 }

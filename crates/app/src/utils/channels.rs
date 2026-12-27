@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use log::*;
-use turso_sql::{Pool, Sqlite};
 use tokio::sync::{Mutex, RwLock};
 
+use crate::db::storage::Pool;
 use crate::{
     db::{handles, models::Channel},
     player::controller::{ChannelController, ChannelManager},
@@ -14,7 +14,7 @@ use crate::{
 };
 
 pub async fn initialize_channels(
-    conn: &Pool<Sqlite>,
+    conn: &Pool,
     controllers: Arc<RwLock<ChannelController>>,
     queue: Arc<Mutex<Vec<Arc<Mutex<MailQueue>>>>>,
     shutdown: tokio_util::sync::CancellationToken,
@@ -60,7 +60,7 @@ pub async fn initialize_channels(
 }
 
 pub async fn create_channel(
-    conn: &Pool<Sqlite>,
+    conn: &Pool,
     controllers: Arc<RwLock<ChannelController>>,
     queue: Arc<Mutex<Vec<Arc<Mutex<MailQueue>>>>>,
     shutdown: tokio_util::sync::CancellationToken,
@@ -104,14 +104,14 @@ pub async fn create_channel(
     Ok(channel)
 }
 
-async fn rollback_channel_creation(conn: &Pool<Sqlite>, channel_id: i32) {
+async fn rollback_channel_creation(conn: &Pool, channel_id: i32) {
     if let Err(error) = handles::delete_channel(conn, &channel_id).await {
         error!("Could not roll back channel {channel_id} after initialization failed: {error}");
     }
 }
 
 pub async fn delete_channel(
-    conn: &Pool<Sqlite>,
+    conn: &Pool,
     id: i32,
     controllers: Arc<RwLock<ChannelController>>,
     queue: Arc<Mutex<Vec<Arc<Mutex<MailQueue>>>>>,

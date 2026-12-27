@@ -2,24 +2,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use turso_sql::{Row, SqliteConnection};
 
+use crate::db::storage::{self, Connection, Row};
 use crate::{
     db::models::{ConfigDump, GraphicAppointment},
     utils::{config::ProgramFormat, errors::ProcessError},
 };
 
-use super::{FORMAT, VERSION, invalid, tables};
+use super::{FORMAT, SQLITE_DUMP_VERSION, VERSION, invalid, tables};
 
 async fn columns(
-    connection: &mut SqliteConnection,
+    connection: &mut Connection,
     table: &str,
 ) -> Result<BTreeMap<String, (String, bool)>, ProcessError> {
-    let records = turso_sql::query(turso_sql::AssertSqlSafe(format!(
-        "PRAGMA table_info(\"{table}\")"
-    )))
-    .fetch_all(connection)
-    .await?;
+    let records = storage::query(format!("PRAGMA table_info(\"{table}\")"))
+        .fetch_all(connection)
+        .await?;
 
     Ok(records
         .into_iter()
@@ -36,10 +34,10 @@ async fn columns(
 }
 
 pub(super) async fn validate(
-    connection: &mut SqliteConnection,
+    connection: &mut Connection,
     dump: &ConfigDump,
 ) -> Result<(), ProcessError> {
-    if dump.format != FORMAT || dump.version != VERSION {
+    if dump.format != FORMAT || !matches!(dump.version, SQLITE_DUMP_VERSION | VERSION) {
         return Err(invalid("Unsupported settings dump format or version"));
     }
 

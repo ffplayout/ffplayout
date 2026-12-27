@@ -8,8 +8,10 @@ use log::warn;
 use protect_axum::authorities::AuthDetails;
 use real::RealIp;
 use serde::{Deserialize, Serialize};
-use turso_sql::SqlitePool;
 
+#[cfg(test)]
+use crate::db::storage;
+use crate::db::storage::Pool;
 use crate::{
     api::{
         routes::{AuthUser, ensure_any_authority},
@@ -136,7 +138,7 @@ pub async fn event_stream(
 }
 
 async fn ensure_event_access(
-    pool: &SqlitePool,
+    pool: &Pool,
     user_id: i32,
     channel_id: i32,
 ) -> Result<(), ServiceError> {
@@ -168,7 +170,7 @@ async fn ensure_event_access(
 mod tests {
     use std::{net::Ipv4Addr, sync::Arc};
 
-    use turso_sql::sqlite::SqlitePoolOptions;
+    use storage::PoolOptions;
     use tokio::sync::{Mutex, RwLock};
     use tokio_util::sync::CancellationToken;
 
@@ -181,14 +183,14 @@ mod tests {
 
     use super::*;
 
-    async fn pool_with_user(role_id: i32) -> SqlitePool {
-        let pool = SqlitePoolOptions::new()
+    async fn pool_with_user(role_id: i32) -> Pool {
+        let pool = PoolOptions::new()
             .max_connections(1)
-            .connect("sqlite::memory:")
+            .connect(":memory:")
             .await
             .unwrap();
         handles::db_migrate(&pool).await.unwrap();
-        turso_sql::query("INSERT INTO auth_user (id, mail, username, password, role_id) VALUES (1, 'sse@example.org', 'sse-user', 'unused', $1)")
+        storage::query("INSERT INTO auth_user (id, mail, username, password, role_id) VALUES (1, 'sse@example.org', 'sse-user', 'unused', ?1)")
             .bind(role_id)
             .execute(&pool)
             .await
@@ -221,7 +223,7 @@ mod tests {
         let pool = pool_with_user(1).await;
 
         assert!(ensure_event_access(&pool, 1, 2).await.is_ok());
-        turso_sql::query("UPDATE auth_user SET role_id = 2 WHERE id = 1")
+        storage::query("UPDATE auth_user SET role_id = 2 WHERE id = 1")
             .execute(&pool)
             .await
             .unwrap();
@@ -230,7 +232,7 @@ mod tests {
             ensure_event_access(&pool, 1, 2).await,
             Err(ServiceError::Forbidden(_))
         ));
-        turso_sql::query("UPDATE auth_user SET role_id = 4 WHERE id = 1")
+        storage::query("UPDATE auth_user SET role_id = 4 WHERE id = 1")
             .execute(&pool)
             .await
             .unwrap();

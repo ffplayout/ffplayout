@@ -8,13 +8,15 @@ use argon2::{Argon2, PasswordHasher};
 use log::warn;
 use rand::{RngExt, distr::Alphanumeric};
 use serde::Deserialize;
-use turso_sql::SqlitePool;
 use tokio::{
     sync::{Mutex, RwLock},
     task,
 };
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
+use crate::db::storage;
+use crate::db::storage::Pool;
 use crate::{
     db::{
         handles,
@@ -118,7 +120,7 @@ fn validate_setup_paths(settings: &SetupSettings) -> Result<(), ServiceError> {
 }
 
 pub async fn complete_setup(
-    pool: &SqlitePool,
+    pool: &Pool,
     controllers: Arc<RwLock<ChannelController>>,
     mail_queues: Arc<Mutex<Vec<Arc<Mutex<MailQueue>>>>>,
     shutdown: CancellationToken,
@@ -269,13 +271,13 @@ mod tests {
     }
 
     async fn setup_state() -> (
-        SqlitePool,
+        Pool,
         Arc<RwLock<ChannelController>>,
         Arc<Mutex<Vec<Arc<Mutex<MailQueue>>>>>,
     ) {
-        let pool = turso_sql::sqlite::SqlitePoolOptions::new()
+        let pool = storage::PoolOptions::new()
             .max_connections(2)
-            .connect("sqlite::memory:")
+            .connect(":memory:")
             .await
             .unwrap();
         handles::db_migrate(&pool).await.unwrap();
@@ -330,10 +332,12 @@ mod tests {
         let root = root();
         let global_before = handles::select_global(&pool).await.unwrap();
         let channel_before = handles::select_channel(&pool, &1).await.unwrap();
-        turso_sql::query("UPDATE config_live_input SET options = 'invalid-json' WHERE backend = 'rtmp'")
-            .execute(&pool)
-            .await
-            .unwrap();
+        storage::query(
+            "UPDATE config_live_input SET options = 'invalid-json' WHERE backend = 'rtmp'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let result = complete_setup(
             &pool,
             controllers.clone(),
@@ -354,7 +358,7 @@ mod tests {
         assert_eq!(channel.storage, channel_before.storage);
         assert!(controllers.read().await.managers.is_empty());
         assert!(queues.lock().await.is_empty());
-        turso_sql::query("UPDATE config_live_input SET options = '{}' WHERE backend = 'rtmp'")
+        storage::query("UPDATE config_live_input SET options = '{}' WHERE backend = 'rtmp'")
             .execute(&pool)
             .await
             .unwrap();

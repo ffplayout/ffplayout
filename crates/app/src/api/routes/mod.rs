@@ -55,6 +55,7 @@ pub use setup::*;
 pub use system::*;
 pub use user::*;
 
+use crate::db::storage;
 use crate::{
     db::models::Role,
     utils::{
@@ -260,7 +261,7 @@ where
             ));
         };
 
-        let pool = parts.extensions.get::<turso_sql::SqlitePool>().ok_or_else(|| {
+        let pool = parts.extensions.get::<storage::Pool>().ok_or_else(|| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "detail": "Missing authentication database" })),

@@ -1,5 +1,6 @@
 use std::{env, fs, sync::atomic::Ordering};
 
+use ffplayout::db::storage;
 use ffplayout::utils::config::EncodingSource;
 
 use super::*;
@@ -429,7 +430,7 @@ async fn configuration_output_and_preset_routes_cover_crud_and_permissions() {
         .unwrap();
     assert_eq!(add_response.status(), StatusCode::OK);
     let preset_id: i32 =
-        turso_sql::query_scalar("SELECT id FROM config_text_presets WHERE name = 'HTTP preset'")
+        storage::query_scalar("SELECT id FROM config_text_presets WHERE name = 'HTTP preset'")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -669,7 +670,7 @@ async fn configuration_output_and_preset_routes_cover_crud_and_permissions() {
         .unwrap();
     assert_eq!(missing_response.status(), StatusCode::NOT_FOUND);
 
-    turso_sql::query("UPDATE auth_user SET role_id = 3 WHERE username = 'admin'")
+    storage::query("UPDATE auth_user SET role_id = 3 WHERE username = 'admin'")
         .execute(&pool)
         .await
         .unwrap();
@@ -903,7 +904,7 @@ async fn unwritable_channel_and_recording_paths_are_rejected_before_database_cha
 
     fs::write(&blocker, b"keep").unwrap();
     // Keep this test's destinations inside a supported application data root.
-    turso_sql::query("UPDATE config_global SET logs = $1")
+    storage::query("UPDATE config_global SET logs = ?1")
         .bind(root.to_string_lossy().as_ref())
         .execute(&fixture.state.pool)
         .await

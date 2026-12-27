@@ -90,11 +90,12 @@ ffplayout --db ./restored.db
 The first command initializes the schema, validates the JSON format/version and
 relationships, then imports all settings in one transaction. It exits without
 starting playout or the web server. The dump format version controls compatibility
-independently of database migration numbering.
+independently of database migration numbering. Turso exports use format
+version 2. Imports also accept format version 1 from SQLite releases.
 `ffplayout_version` records the application version that created the export; it
-does not restrict imports. `schema_version` only records the source migration
-revision; renumbering migrations does not invalidate a structurally compatible
-dump. Changes to settings structures still require explicit support in the importer.
+does not restrict imports. `schema_version` records the source migration
+revision and is used to restore fields introduced after older SQLite exports.
+Changes to settings structures still require explicit support in the importer.
 Already configured databases are rejected,
 even if they contain no users. No settings are merged with an existing installation.
 Record IDs and their references are preserved, including channel IDs used in API
@@ -110,10 +111,29 @@ fonts and external scripts separately, and check paths and permissions on the
 target machine. Runtime playlist position and time shift are not restored.
 
 The JSON format replaces the former TOML channel dumps. `--import-config` accepts
-only the versioned JSON format, with a maximum file size of 32 MiB. Old TOML
-dumps are no longer supported; keep a database backup when upgrading from a
-version that uses them. This format is independent of SQL statements, but
-PostgreSQL and MariaDB backends are not implemented yet.
+only the versioned JSON format. Keep a database backup when upgrading from a
+release that used TOML dumps. The versioned JSON is independent of the
+database engine.
+
+### SQLite to Turso
+
+Stop the service and keep a backup of the existing database. Use the previous
+SQLite-based ffplayout release to export its settings. If the database is
+older, bring it to the last SQLite release's schema before exporting.
+
+```sh
+/path/to/old/ffplayout --db /path/to/ffplayout.db --dump-config
+/path/to/new/ffplayout --db /path/to/ffplayout-turso.db --import-config ffplayout.json
+```
+
+Run both commands as the ffplayout service user (normally `ffpu` on Debian)
+from a directory it can write to. The target must be a fresh database. After
+a successful import, set `database.path` in the host TOML to the new file
+and restart the service.
+The export preserves users, channels and settings. Users sign in again
+because sessions are excluded. Playlists and media remain at their
+configured paths. Keep the old binary and database for rollback, and
+protect the JSON export because it contains credentials.
 
 ### macOS
 

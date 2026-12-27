@@ -7,10 +7,10 @@ use jiff::{
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use turso_sql::{FromRow, Pool, Row, Sqlite, sqlite::SqliteRow, types::Json};
 
 mod config_dump;
 
+use crate::db::storage::{self, DbRow, FromRow, Json, Pool, Row};
 use crate::{
     db::handles,
     utils::{
@@ -24,13 +24,25 @@ use crate::{
 pub use config_dump::{ConfigDump, SettingsRow};
 
 /// Desired manual graphics state; playback clocks and prepared pixels stay in the engine.
-#[derive(Clone, Debug, Serialize, Deserialize, FromRow)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GraphicLayer {
     pub layer_id: i64,
     pub name: String,
     pub settings: Json<Value>,
     pub running: bool,
     pub visible: bool,
+}
+
+impl storage::FromRow for GraphicLayer {
+    fn from_row(row: &storage::DbRow) -> storage::Result<Self> {
+        Ok(Self {
+            layer_id: row.try_get("layer_id")?,
+            name: row.try_get("name")?,
+            settings: row.try_get("settings")?,
+            running: row.try_get("running")?,
+            visible: row.try_get("visible")?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,7 +80,7 @@ impl GraphicAppointment {
     }
 }
 
-#[derive(Clone, Default, Debug, Deserialize, Serialize, turso_sql::FromRow)]
+#[derive(Clone, Default, Debug, Deserialize, Serialize)]
 pub struct GlobalSettings {
     pub id: i32,
     pub secret: Option<String>,
@@ -87,8 +99,30 @@ pub struct GlobalSettings {
     pub setup_completed: bool,
 }
 
+impl storage::FromRow for GlobalSettings {
+    fn from_row(row: &storage::DbRow) -> storage::Result<Self> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            secret: row.try_get("secret")?,
+            logs: row.try_get("logs")?,
+            playlists: row.try_get("playlists")?,
+            public: row.try_get("public")?,
+            storage: row.try_get("storage")?,
+            shared: row.try_get("shared")?,
+            smtp_server: row.try_get("smtp_server")?,
+            smtp_user: row.try_get("smtp_user")?,
+            smtp_password: row.try_get("smtp_password")?,
+            smtp_starttls: row.try_get("smtp_starttls")?,
+            smtp_port: row.try_get("smtp_port")?,
+            notification_server: row.try_get("notification_server")?,
+            notification_token: row.try_get("notification_token")?,
+            setup_completed: row.try_get("setup_completed")?,
+        })
+    }
+}
+
 impl GlobalSettings {
-    pub async fn new(conn: &Pool<Sqlite>) -> Self {
+    pub async fn new(conn: &Pool) -> Self {
         let global_settings = handles::select_global(conn);
 
         match global_settings.await {
@@ -135,8 +169,8 @@ pub struct Channel {
     pub timezone: Option<TimeZone>,
 }
 
-impl FromRow<'_, SqliteRow> for Channel {
-    fn from_row(row: &SqliteRow) -> turso_sql::Result<Self> {
+impl FromRow for Channel {
+    fn from_row(row: &DbRow) -> storage::Result<Self> {
         let timezone = row
             .try_get::<String, _>("timezone")
             .ok()
@@ -186,8 +220,8 @@ pub struct User {
     pub token: Option<String>,
 }
 
-impl FromRow<'_, SqliteRow> for User {
-    fn from_row(row: &SqliteRow) -> turso_sql::Result<Self> {
+impl FromRow for User {
+    fn from_row(row: &DbRow) -> storage::Result<Self> {
         Ok(Self {
             id: row.try_get("id").unwrap_or_default(),
             access_version: row.try_get("access_version").unwrap_or_default(),
@@ -254,16 +288,16 @@ impl fmt::Display for Role {
     }
 }
 
-impl turso_sql::Decode for Role {
-    fn decode(value: turso_sql::Value) -> turso_sql::Result<Self> {
+impl storage::Decode for Role {
+    fn decode(value: storage::Value) -> storage::Result<Self> {
         String::decode(value)?
             .parse()
-            .map_err(turso_sql::Error::Decode)
+            .map_err(storage::Error::Decode)
     }
 }
 
-impl FromRow<'_, SqliteRow> for Role {
-    fn from_row(row: &SqliteRow) -> turso_sql::Result<Self> {
+impl FromRow for Role {
+    fn from_row(row: &DbRow) -> storage::Result<Self> {
         match row.get::<String, _>("name").as_str() {
             "global_admin" => Ok(Self::GlobalAdmin),
             "channel_admin" => Ok(Self::ChannelAdmin),
@@ -273,14 +307,12 @@ impl FromRow<'_, SqliteRow> for Role {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone, turso_sql::FromRow)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(default)]
 pub struct TextPreset {
-    #[turso_sql(default)]
     #[serde(default)]
     pub id: i32,
     pub channel_id: i32,
-    #[turso_sql(default)]
     #[serde(default)]
     pub persistent: bool,
     pub name: String,
@@ -305,6 +337,38 @@ pub struct TextPreset {
     pub scroll_repeat: i32,
     pub fade_in_seconds: f64,
     pub fade_out_seconds: f64,
+}
+
+impl storage::FromRow for TextPreset {
+    fn from_row(row: &storage::DbRow) -> storage::Result<Self> {
+        Ok(Self {
+            id: row.try_get("id").unwrap_or_default(),
+            channel_id: row.try_get("channel_id")?,
+            persistent: row.try_get("persistent").unwrap_or_default(),
+            name: row.try_get("name")?,
+            text: row.try_get("text")?,
+            use_filename: row.try_get("use_filename")?,
+            font_family: row.try_get("font_family")?,
+            font_weight: row.try_get("font_weight")?,
+            filename_regex: row.try_get("filename_regex")?,
+            position_x: row.try_get("position_x")?,
+            position_y: row.try_get("position_y")?,
+            font_size: row.try_get("font_size")?,
+            line_spacing: row.try_get("line_spacing")?,
+            text_color: row.try_get("text_color")?,
+            text_opacity: row.try_get("text_opacity")?,
+            background_enabled: row.try_get("background_enabled")?,
+            background_color: row.try_get("background_color")?,
+            background_opacity: row.try_get("background_opacity")?,
+            background_padding: row.try_get("background_padding")?,
+            opacity: row.try_get("opacity")?,
+            scroll_direction: row.try_get("scroll_direction")?,
+            scroll_speed: row.try_get("scroll_speed")?,
+            scroll_repeat: row.try_get("scroll_repeat")?,
+            fade_in_seconds: row.try_get("fade_in_seconds")?,
+            fade_out_seconds: row.try_get("fade_out_seconds")?,
+        })
+    }
 }
 
 impl Default for TextPreset {
@@ -405,7 +469,7 @@ impl TextPreset {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, turso_sql::FromRow)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 /// Flattened read model assembled from the thematic `config_*` tables.
 ///
 /// Keeping this projection separate from persistence lets the runtime build a
@@ -491,6 +555,88 @@ pub struct Configuration {
     pub task_path: String,
 
     pub output_id: i32,
+}
+
+impl storage::FromRow for Configuration {
+    fn from_row(row: &storage::DbRow) -> storage::Result<Self> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            channel_id: row.try_get("channel_id")?,
+            general_stop_threshold: row.try_get("general_stop_threshold")?,
+            mail_subject: row.try_get("mail_subject")?,
+            mail_recipient: row.try_get("mail_recipient")?,
+            mail_level: row.try_get("mail_level")?,
+            mail_interval: row.try_get("mail_interval")?,
+            notification_topic: row.try_get("notification_topic")?,
+            notification_level: row.try_get("notification_level")?,
+            notification_tags: row.try_get("notification_tags")?,
+            logging_ffmpeg_level: row.try_get("logging_ffmpeg_level")?,
+            logging_ingest_level: row.try_get("logging_ingest_level")?,
+            logging_detect_silence: row.try_get("logging_detect_silence")?,
+            logging_ignore: row.try_get("logging_ignore")?,
+            processing_mode: row.try_get("processing_mode")?,
+            processing_stream_copy: row.try_get("processing_stream_copy")?,
+            processing_stream_copy_audio_track: row
+                .try_get("processing_stream_copy_audio_track")?,
+            processing_add_logo: row.try_get("processing_add_logo")?,
+            processing_logo: row.try_get("processing_logo")?,
+            processing_logo_scale: row.try_get("processing_logo_scale")?,
+            processing_logo_opacity: row.try_get("processing_logo_opacity")?,
+            processing_logo_position: row.try_get("processing_logo_position")?,
+            processing_logo_high_quality: row.try_get("processing_logo_high_quality")?,
+            processing_graphics_cache_mib: row.try_get("processing_graphics_cache_mib")?,
+            processing_volume: row.try_get("processing_volume")?,
+            processing_program_audio_layout: row.try_get("processing_program_audio_layout")?,
+            processing_loudness_scope: row.try_get("processing_loudness_scope")?,
+            processing_compressor_ratio: row.try_get("processing_compressor_ratio")?,
+            processing_compressor_attack_ms: row.try_get("processing_compressor_attack_ms")?,
+            processing_compressor_hold_ms: row.try_get("processing_compressor_hold_ms")?,
+            processing_compressor_release_ms: row.try_get("processing_compressor_release_ms")?,
+            processing_compressor_strong_release_ms: row
+                .try_get("processing_compressor_strong_release_ms")?,
+            processing_compressor_knee_db: row.try_get("processing_compressor_knee_db")?,
+            processing_pause_hold_ms: row.try_get("processing_pause_hold_ms")?,
+            processing_pause_return_delay_ms: row.try_get("processing_pause_return_delay_ms")?,
+            processing_loudness_output_max_correction_db: row
+                .try_get("processing_loudness_output_max_correction_db")?,
+            processing_loudness_output_gain_up_db_per_second: row
+                .try_get("processing_loudness_output_gain_up_db_per_second")?,
+            processing_loudness_output_gain_down_db_per_second: row
+                .try_get("processing_loudness_output_gain_down_db_per_second")?,
+            processing_compressor_threshold_dbfs: row
+                .try_get("processing_compressor_threshold_dbfs")?,
+            processing_pause_threshold_dbfs: row.try_get("processing_pause_threshold_dbfs")?,
+            processing_loudness_enable: row.try_get("processing_loudness_enable")?,
+            processing_loudness_target_lufs: row.try_get("processing_loudness_target_lufs")?,
+            processing_loudness_dead_band_lu: row.try_get("processing_loudness_dead_band_lu")?,
+            processing_loudness_max_gain_db: row.try_get("processing_loudness_max_gain_db")?,
+            processing_loudness_max_attenuation_db: row
+                .try_get("processing_loudness_max_attenuation_db")?,
+            processing_loudness_gain_up_db_per_second: row
+                .try_get("processing_loudness_gain_up_db_per_second")?,
+            processing_loudness_gain_down_db_per_second: row
+                .try_get("processing_loudness_gain_down_db_per_second")?,
+            processing_loudness_silence_gate_lufs: row
+                .try_get("processing_loudness_silence_gate_lufs")?,
+            processing_loudness_true_peak_ceiling_dbtp: row
+                .try_get("processing_loudness_true_peak_ceiling_dbtp")?,
+            processing_vtt_enable: row.try_get("processing_vtt_enable")?,
+            processing_vtt_dummy: row.try_get("processing_vtt_dummy")?,
+            processing_vtt_name: row.try_get("processing_vtt_name")?,
+            processing_vtt_language: row.try_get("processing_vtt_language")?,
+            processing_vtt_default: row.try_get("processing_vtt_default")?,
+            playlist_day_start: row.try_get("playlist_day_start")?,
+            playlist_length: row.try_get("playlist_length")?,
+            playlist_infinit: row.try_get("playlist_infinit")?,
+            storage_filler: row.try_get("storage_filler")?,
+            storage_extensions: row.try_get("storage_extensions")?,
+            storage_shuffle: row.try_get("storage_shuffle")?,
+            text_preset_id: row.try_get("text_preset_id")?,
+            task_enable: row.try_get("task_enable")?,
+            task_path: row.try_get("task_path")?,
+            output_id: row.try_get("output_id")?,
+        })
+    }
 }
 
 impl Configuration {
@@ -579,7 +725,7 @@ impl Configuration {
     }
 }
 
-#[derive(Clone, Default, Debug, Deserialize, Serialize, turso_sql::FromRow)]
+#[derive(Clone, Default, Debug, Deserialize, Serialize)]
 pub struct Recording {
     pub id: i32,
     pub channel_id: i32,
@@ -602,71 +748,76 @@ pub struct Recording {
     pub audio_bitrate: i64,
 }
 
-#[derive(Clone, Default, Debug, Deserialize, Serialize, turso_sql::FromRow)]
+impl storage::FromRow for Recording {
+    fn from_row(row: &storage::DbRow) -> storage::Result<Self> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            channel_id: row.try_get("channel_id")?,
+            enabled: row.try_get("enabled")?,
+            source: row.try_get("source")?,
+            source_output_id: row.try_get("source_output_id")?,
+            hls_variant: row.try_get("hls_variant")?,
+            surround_audio: row.try_get("surround_audio")?,
+            path: row.try_get("path")?,
+            segment_duration: row.try_get("segment_duration")?,
+            retention_days: row.try_get("retention_days")?,
+            minimum_free_space_gb: row.try_get("minimum_free_space_gb")?,
+            width: row.try_get("width")?,
+            height: row.try_get("height")?,
+            video_codec: row.try_get("video_codec")?,
+            video_options: row.try_get("video_options")?,
+            audio_codec: row.try_get("audio_codec")?,
+            audio_options: row.try_get("audio_options")?,
+            audio_bitrate: row.try_get("audio_bitrate")?,
+        })
+    }
+}
+
+#[derive(Clone, Default, Debug, Deserialize, Serialize)]
 pub struct Output {
     pub id: i32,
-    #[turso_sql(default)]
     #[serde(skip)]
     pub audio_layouts: Option<String>,
-    #[turso_sql(default)]
     #[serde(skip)]
     pub audio_tracks: String,
-    #[turso_sql(default)]
     #[serde(default)]
     pub label: String,
-    #[turso_sql(default)]
     #[serde(default)]
     pub configured: bool,
-    #[turso_sql(default)]
     #[serde(default)]
     pub inherit_resolution: bool,
-    #[turso_sql(default)]
     #[serde(default)]
     pub share_encoding: bool,
-    #[turso_sql(default)]
     #[serde(default)]
     pub encoding_source_id: Option<i32>,
-    #[turso_sql(default)]
     #[serde(default)]
     pub forward_listener_id: Option<i32>,
-    #[turso_sql(default)]
     #[serde(default)]
     pub forward_mode: String,
-    #[turso_sql(default)]
     #[serde(default)]
     pub encoding_variant: String,
-    #[turso_sql(default)]
     #[serde(default)]
     pub public_moq: bool,
-    #[turso_sql(default)]
     #[serde(default)]
     pub active: bool,
-    #[turso_sql(skip)]
     #[serde(default)]
     pub runtime_status: Option<String>,
-    #[turso_sql(skip)]
     #[serde(default)]
     pub runtime_error: Option<String>,
-    #[turso_sql(skip)]
     #[serde(default)]
     pub runtime_retryable: bool,
-    #[turso_sql(skip)]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runtime_stream_copy: bool,
-    #[turso_sql(skip)]
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub runtime_copy_tracks: Option<ff_engine::CopyTracks>,
     pub channel_id: i32,
     pub name: String,
     pub hls_variants: String,
     pub stream_url: String,
-    #[turso_sql(default)]
     #[serde(default)]
     pub device_backend: String,
-    #[turso_sql(default)]
     #[serde(default)]
     pub device_identifier: String,
-    #[turso_sql(default)]
     #[serde(default)]
     pub device_options: String,
     pub stream_type: Option<String>,
@@ -674,7 +825,6 @@ pub struct Output {
     pub hls_playlist_name: Option<String>,
     pub hls_segment_duration: Option<i64>,
     pub hls_list_size: Option<i64>,
-    #[turso_sql(default)]
     #[serde(default)]
     pub desktop_fullscreen: bool,
     pub width: i64,
@@ -688,6 +838,55 @@ pub struct Output {
     pub audio_codec: Option<String>,
     pub audio_options: String,
     pub audio_bitrate: Option<i64>,
+}
+
+impl storage::FromRow for Output {
+    fn from_row(row: &storage::DbRow) -> storage::Result<Self> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            audio_layouts: row.try_get("audio_layouts").unwrap_or_default(),
+            audio_tracks: row.try_get("audio_tracks").unwrap_or_default(),
+            label: row.try_get("label").unwrap_or_default(),
+            configured: row.try_get("configured").unwrap_or_default(),
+            inherit_resolution: row.try_get("inherit_resolution").unwrap_or_default(),
+            share_encoding: row.try_get("share_encoding").unwrap_or_default(),
+            encoding_source_id: row.try_get("encoding_source_id").unwrap_or_default(),
+            forward_listener_id: row.try_get("forward_listener_id").unwrap_or_default(),
+            forward_mode: row.try_get("forward_mode").unwrap_or_default(),
+            encoding_variant: row.try_get("encoding_variant").unwrap_or_default(),
+            public_moq: row.try_get("public_moq").unwrap_or_default(),
+            active: row.try_get("active").unwrap_or_default(),
+            runtime_status: Default::default(),
+            runtime_error: Default::default(),
+            runtime_retryable: Default::default(),
+            runtime_stream_copy: Default::default(),
+            runtime_copy_tracks: Default::default(),
+            channel_id: row.try_get("channel_id")?,
+            name: row.try_get("name")?,
+            hls_variants: row.try_get("hls_variants")?,
+            stream_url: row.try_get("stream_url")?,
+            device_backend: row.try_get("device_backend").unwrap_or_default(),
+            device_identifier: row.try_get("device_identifier").unwrap_or_default(),
+            device_options: row.try_get("device_options").unwrap_or_default(),
+            stream_type: row.try_get("stream_type")?,
+            stream_format: row.try_get("stream_format")?,
+            hls_playlist_name: row.try_get("hls_playlist_name")?,
+            hls_segment_duration: row.try_get("hls_segment_duration")?,
+            hls_list_size: row.try_get("hls_list_size")?,
+            desktop_fullscreen: row.try_get("desktop_fullscreen").unwrap_or_default(),
+            width: row.try_get("width")?,
+            height: row.try_get("height")?,
+            fps: row.try_get("fps")?,
+            video_codec: row.try_get("video_codec")?,
+            video_options: row.try_get("video_options")?,
+            protocol_options: row.try_get("protocol_options")?,
+            muxer_options: row.try_get("muxer_options")?,
+            metadata_options: row.try_get("metadata_options")?,
+            audio_codec: row.try_get("audio_codec")?,
+            audio_options: row.try_get("audio_options")?,
+            audio_bitrate: row.try_get("audio_bitrate")?,
+        })
+    }
 }
 
 impl Output {
@@ -765,7 +964,7 @@ fn default_vtt_language() -> String {
     "und".to_string()
 }
 
-#[derive(Debug, turso_sql::FromRow)]
+#[derive(Debug)]
 pub struct LiveInputRecord {
     pub auto_takeover: bool,
     pub idle_timeout_ms: u32,
@@ -777,6 +976,23 @@ pub struct LiveInputRecord {
     pub identifier: String,
     pub options: String,
     pub demuxer_options: String,
+}
+
+impl storage::FromRow for LiveInputRecord {
+    fn from_row(row: &storage::DbRow) -> storage::Result<Self> {
+        Ok(Self {
+            auto_takeover: row.try_get("auto_takeover")?,
+            idle_timeout_ms: row.try_get("idle_timeout_ms")?,
+            id: row.try_get("id")?,
+            priority: row.try_get("priority")?,
+            enabled: row.try_get("enabled")?,
+            name: row.try_get("name")?,
+            backend: row.try_get("backend")?,
+            identifier: row.try_get("identifier")?,
+            options: row.try_get("options")?,
+            demuxer_options: row.try_get("demuxer_options")?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -832,8 +1048,8 @@ pub(crate) struct SetupRollback {
 
 #[cfg(test)]
 mod channel_timezone_tests {
+    use crate::db::storage::{self, Pool};
     use serde_json::{Value, json};
-    use turso_sql::SqlitePool;
 
     use crate::utils::time_machine::time_now;
 
@@ -874,10 +1090,10 @@ mod channel_timezone_tests {
         } else {
             TimeZone::UTC
         };
-        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let pool = Pool::connect(":memory:").await.unwrap();
 
         for stored in [None, Some("+02:00"), Some("Etc/Unknown")] {
-            let channel = turso_sql::query_as::<_, Channel>("SELECT ? AS timezone")
+            let channel = storage::query_as::<Channel>("SELECT ? AS timezone")
                 .bind(stored)
                 .fetch_one(&pool)
                 .await

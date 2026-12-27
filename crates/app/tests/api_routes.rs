@@ -9,7 +9,6 @@ use axum::{
 use protect_axum::GrantsLayer;
 use serde_json::json;
 use serial_test::serial;
-use turso_sql::{Pool, Sqlite, sqlite::SqlitePoolOptions};
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use tower::util::ServiceExt;
@@ -29,6 +28,7 @@ mod playlist;
 #[path = "api/users.rs"]
 mod users;
 
+use ffplayout::db::storage::{self, Pool, PoolOptions};
 use ffplayout::{
     api::{
         auth::{decode_jwt, decode_refresh_jwt, login, logout, refresh},
@@ -46,23 +46,29 @@ use ffplayout::{
     utils::{config::PlayoutConfig, system::SystemStat},
 };
 
-async fn prepare_config() -> (PlayoutConfig, ChannelManager, Pool<Sqlite>) {
-    let pool = SqlitePoolOptions::new()
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
+async fn prepare_config() -> (PlayoutConfig, ChannelManager, Pool) {
+    let pool = PoolOptions::new().connect(":memory:").await.unwrap();
     handles::db_migrate(&pool).await.unwrap();
 
     let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests_assets")
         .canonicalize()
         .unwrap();
-    turso_sql::query("UPDATE config_global SET public = $1, logs = $2, playlists = $3, storage = $4; UPDATE channels SET public = $1, playlists = $3, storage = $4;")
+    storage::query("UPDATE config_global SET public = ?1, logs = ?2, playlists = ?3, storage = ?4")
         .bind(assets.join("hls").to_string_lossy())
         .bind(assets.join("log").to_string_lossy())
         .bind(assets.join("playlists").to_string_lossy())
         .bind(assets.join("storage").to_string_lossy())
-        .execute(&pool).await.unwrap();
+        .execute(&pool)
+        .await
+        .unwrap();
+    storage::query("UPDATE channels SET public = ?1, playlists = ?2, storage = ?3")
+        .bind(assets.join("hls").to_string_lossy())
+        .bind(assets.join("playlists").to_string_lossy())
+        .bind(assets.join("storage").to_string_lossy())
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let user = User {
         access_version: 0,
@@ -114,9 +120,9 @@ async fn security_fixture_with_permissions(
     permissions: ffplayout::utils::host_config::Permissions,
 ) -> SecurityFixture {
     let root = std::env::temp_dir().join(format!("ffplayout-security-{}", uuid_for_test()));
-    let pool = SqlitePoolOptions::new()
+    let pool = PoolOptions::new()
         .max_connections(1)
-        .connect("sqlite::memory:")
+        .connect(":memory:")
         .await
         .unwrap();
     handles::db_migrate(&pool).await.unwrap();
@@ -129,8 +135,8 @@ async fn security_fixture_with_permissions(
     )
     .await
     .unwrap();
-    turso_sql::query(
-        "UPDATE config_global SET logs = $1, playlists = $2, public = $3, storage = $4, shared = 0",
+    storage::query(
+        "UPDATE config_global SET logs = ?1, playlists = ?2, public = ?3, storage = ?4, shared = 0",
     )
     .bind(root.join("logs").to_string_lossy().as_ref())
     .bind(root.join("playlists").to_string_lossy().as_ref())
@@ -139,16 +145,16 @@ async fn security_fixture_with_permissions(
     .execute(&pool)
     .await
     .unwrap();
-    turso_sql::query("UPDATE channels SET playlists = $1, public = $2, storage = $3")
+    storage::query("UPDATE channels SET playlists = ?1, public = ?2, storage = ?3")
         .bind(root.join("playlists").to_string_lossy().as_ref())
         .bind(root.join("public").to_string_lossy().as_ref())
         .bind(root.join("storage").to_string_lossy().as_ref())
         .execute(&pool)
         .await
         .unwrap();
-    turso_sql::query("INSERT INTO auth_user (id, mail, username, password, role_id, two_factor) VALUES (1, 'user@example.org', 'regular', 'unchanged', 3, 1), (2, 'admin@example.org', 'administrator', 'unchanged', 1, 0)")
+    storage::query("INSERT INTO auth_user (id, mail, username, password, role_id, two_factor) VALUES (1, 'user@example.org', 'regular', 'unchanged', 3, 1), (2, 'admin@example.org', 'administrator', 'unchanged', 1, 0)")
         .execute(&pool).await.unwrap();
-    turso_sql::query("INSERT INTO auth_user_channels (channel_id, user_id) VALUES (1, 1), (1, 2)")
+    storage::query("INSERT INTO auth_user_channels (channel_id, user_id) VALUES (1, 1), (1, 2)")
         .execute(&pool)
         .await
         .unwrap();

@@ -1,9 +1,9 @@
 //! Persist desired layer settings independently of transient playback resources.
+
 use std::sync::atomic::Ordering;
 
 use ff_engine::ClipGraphics;
 use serde_json::{Value, json};
-use turso_sql::types::Json;
 
 mod preparation;
 mod runtime;
@@ -13,6 +13,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 
+use crate::db::storage::Json;
 use crate::{
     db::{
         handles,

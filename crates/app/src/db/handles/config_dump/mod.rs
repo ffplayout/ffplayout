@@ -2,7 +2,6 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use turso_sql::{SqliteConnection, SqlitePool};
 
 mod restore;
 mod tables;
@@ -10,6 +9,7 @@ mod tables;
 mod tests;
 mod validation;
 
+use crate::db::storage::{self, Connection, Pool};
 use crate::{
     db::models::{ConfigDump, SettingsRow},
     utils::errors::ProcessError,
@@ -18,27 +18,23 @@ use crate::{
 pub use restore::restore;
 
 const FORMAT: &str = "ffplayout-settings";
-const VERSION: u32 = 1;
+const SQLITE_DUMP_VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 fn invalid(message: impl Into<String>) -> ProcessError {
     ProcessError::Custom(message.into())
 }
 
-async fn schema_version(connection: &mut SqliteConnection) -> Result<i64, ProcessError> {
-    Ok(
-        turso_sql::query_scalar("SELECT MAX(version) FROM _sqlx_migrations WHERE success = 1")
-            .fetch_one(connection)
-            .await?,
-    )
-}
-
-async fn snapshot(connection: &mut SqliteConnection) -> Result<ConfigDump, ProcessError> {
+async fn snapshot(connection: &mut Connection) -> Result<ConfigDump, ProcessError> {
+    let schema_version = super::init::schema_version(connection)
+        .await?
+        .ok_or_else(|| invalid(super::init::MISSING_SCHEMA))?;
     let mut tables = BTreeMap::new();
 
     for &table in tables::TABLES {
         // Identifiers come exclusively from TABLES; data is never interpolated.
         let query = format!("SELECT * FROM \"{table}\" ORDER BY rowid");
-        let records = turso_sql::query(turso_sql::AssertSqlSafe(query.as_str()))
+        let records = storage::query(query.as_str())
             .fetch_all(&mut *connection)
             .await?;
         let mut rows = Vec::new();
@@ -52,11 +48,11 @@ async fn snapshot(connection: &mut SqliteConnection) -> Result<ConfigDump, Proce
                 }
 
                 let value = match raw {
-                    turso_sql::Value::Null => Value::Null,
-                    turso_sql::Value::Integer(v) => Value::from(*v),
-                    turso_sql::Value::Real(v) => Value::from(*v),
-                    turso_sql::Value::Text(v) => Value::from(v.as_str()),
-                    turso_sql::Value::Blob(_) => {
+                    storage::Value::Null => Value::Null,
+                    storage::Value::Integer(v) => Value::from(*v),
+                    storage::Value::Real(v) => Value::from(*v),
+                    storage::Value::Text(v) => Value::from(v.as_str()),
+                    storage::Value::Blob(_) => {
                         return Err(invalid(format!(
                             "Unsupported settings type in {table}.{name}"
                         )));
@@ -76,13 +72,13 @@ async fn snapshot(connection: &mut SqliteConnection) -> Result<ConfigDump, Proce
         format: FORMAT.into(),
         version: VERSION,
         ffplayout_version: env!("CARGO_PKG_VERSION").into(),
-        schema_version: schema_version(connection).await?,
+        schema_version,
         tables,
     })
 }
 
 /// Read all records within one snapshot, without resolving paths or loading media.
-pub async fn export(pool: &SqlitePool) -> Result<ConfigDump, ProcessError> {
+pub async fn export(pool: &Pool) -> Result<ConfigDump, ProcessError> {
     let mut transaction = pool.begin().await?;
     let dump = snapshot(&mut transaction).await?;
 

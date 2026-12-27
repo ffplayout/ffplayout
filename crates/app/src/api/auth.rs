@@ -13,6 +13,7 @@ use real::RealIp;
 use serde::{Deserialize, Serialize};
 use tokio::{sync::Mutex, task};
 
+use crate::db::storage;
 use crate::{
     ARGS,
     api::state::AppState,
@@ -201,7 +202,7 @@ fn decode_jwt_with_type(token: &str, expected: TokenType) -> Result<Claims, Serv
 }
 
 /// Decode an access token and validate it against the account's persisted version.
-pub async fn decode_jwt(pool: &turso_sql::SqlitePool, token: &str) -> Result<Claims, ServiceError> {
+pub async fn decode_jwt(pool: &storage::Pool, token: &str) -> Result<Claims, ServiceError> {
     let claims = decode_jwt_with_type(token, TokenType::Access)?;
 
     if handles::select_access_version(pool, claims.id).await? != Some(claims.access_version) {
@@ -219,7 +220,7 @@ pub async fn decode_refresh_jwt(token: &str) -> Result<Claims, ServiceError> {
 }
 
 async fn issue_token_pair(
-    pool: &turso_sql::SqlitePool,
+    pool: &storage::Pool,
     user: User,
     role: Role,
 ) -> Result<TokenPair, ServiceError> {
@@ -243,7 +244,7 @@ async fn issue_token_pair(
 }
 
 async fn rotate_token_pair(
-    pool: &turso_sql::SqlitePool,
+    pool: &storage::Pool,
     old_claims: &Claims,
     user: User,
     role: Role,

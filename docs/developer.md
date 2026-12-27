@@ -389,85 +389,24 @@ The frontend uses TypeScript, to generate types for the rust structs run: `cargo
 
 The generated types are written next to the frontend sources that import them.
 
-## Automatic backups before database migrations
+## Turso database schema
 
-Before applying pending migrations to an existing file database, ffplayout creates
-one consistent SQLite snapshot in the same directory. Committed data in the WAL
-is included. Fresh databases, in-memory databases and starts without pending
-migrations do not create backups.
+The app creates a fresh Turso database from `migrations/00001_init.sql` in
+one transaction. The `_ff_migrations` table records each applied migration's
+version, description, SHA-384 checksum and timestamp. After release, keep
+applied SQL files unchanged and register each schema change as a new numbered
+migration in `crates/app/src/db/handles/init.rs`. The app checks recorded
+checksums before applying pending migrations.
+Use a new database file when transferring an existing installation. See
+[SQLite to Turso](install.md#sqlite-to-turso).
 
-Backups use the database filename, the local date, and the highest successfully applied
-migration version **before** the update:
-
-```text
-ffplayout.db.2026-10-18.schema-6.bak
-```
-
-An existing database without migration history uses `schema-0`. A repeated
-migration attempt with the same schema version and date replaces that day's
-backup only after the new snapshot is complete. Backup creation or publication
-failure aborts migration, preserving any previous backup at that path.
-
-After a successful backup, ffplayout retains that snapshot and the four most
-recently modified older backups matching this database's naming pattern. Other
-files and manually named backups are left untouched. Cleanup failure also aborts
-migration. The backup path and removed old backups are logged.
-
-Restore a backup only while ffplayout is stopped, with the database's WAL and SHM
-sidecars removed or moved aside. Keep a copy of the current database and its
-sidecars before restoring, and use an application version compatible with the
-restored schema.
-
-### Roll back migration 7
-
-Stop ffplayout before using the maintenance script. First validate the rollback
-without committing changes or creating a backup:
-
-```bash
-python3 scripts/rollback_migration_7.py /path/to/ffplayout.db --dry-run
-```
-
-To return to schema 6:
-
-```bash
-python3 scripts/rollback_migration_7.py /path/to/ffplayout.db
-```
-
-This removes migration 7's output-instance settings and `program_format`, but
-retains output rows and their older settings. Schema 6 permits only one active
-output per channel and cannot represent shared encoding; incompatible active
-configurations are rejected. Starting the current application reapplies migration 7.
-
-To reset migration 7 and immediately apply the repository's SQL again while
-preserving its settings, including multiple active outputs, use:
-
-```bash
-python3 scripts/rollback_migration_7.py /path/to/ffplayout.db --reapply --dry-run
-python3 scripts/rollback_migration_7.py /path/to/ffplayout.db --reapply
-```
-
-Both changes occur in one transaction. Reapplication updates SQLx's migration
-checksum. The script supports databases with successful migrations 1 through 7
-and the migration 7 columns currently defined in this repository. It requires
-Python 3 with SQLite 3.35 or newer. Before committing changes, it creates a
-`<database>.<date>.schema-7.bak` snapshot and retains at most five schema backups
-using the same filename pattern as the application. A failed rollback or
-reapplication restores the transaction; its backup remains available.
-
-## Database migrations on `main`
-
-Database migrations added on the `main` branch are considered unstable until
-the next ffplayout version containing them is released. Before that release,
-an existing migration may still be changed, reordered, or combined with
-another migration.
-
-Running a self-built development version can therefore apply an intermediate
-migration that is incompatible with a later commit. This can break the
-migration chain or cause a migration checksum mismatch, and the affected
-database may have to be reinitialized. Do not use builds from `main` with a
-production database without first creating a restorable backup. Once a
-migration has been included in a release, it must remain unchanged; subsequent
-schema changes require a new migration.
+`media_sources` stores a named root path per channel. `media_files` stores a
+filename relative to that root, the display name, duration in whole
+milliseconds, width and height in pixels, size in bytes, file hash, a JSON
+metadata object and a description. Each file requires a nonempty hash.
+Duration, dimensions and size can be null when unknown. `media_attributes` stores
+custom key/value pairs per file. Each value is JSON. The configuration export
+includes all three tables.
 
 ## Setup Frontend
 

@@ -15,7 +15,6 @@ use ff_engine::{
 };
 use log::*;
 use serde::{Deserialize, Serialize};
-use turso_sql::{Pool, Sqlite};
 use tokio::{
     process::{Child, ChildStdout},
     sync::{Mutex, RwLock},
@@ -24,6 +23,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::db::storage::Pool;
 use crate::{
     ARGS,
     db::{handles, models::Channel},
@@ -119,7 +119,7 @@ impl Drop for ProcessingGuard {
 #[derive(Clone, Debug)]
 pub struct ChannelManager {
     pub id: i32,
-    pub db_pool: Pool<Sqlite>,
+    pub db_pool: Pool,
     pub config: Arc<RwLock<PlayoutConfig>>,
     pub(crate) configuration_update: Arc<Mutex<()>>,
     running_config: Arc<StdMutex<Option<Arc<PlayoutConfig>>>>,
@@ -189,7 +189,7 @@ impl Drop for RunningConfigGuard {
 
 impl ChannelManager {
     pub async fn new(
-        db_pool: Pool<Sqlite>,
+        db_pool: Pool,
         channel: Channel,
         config: PlayoutConfig,
         shutdown: CancellationToken,

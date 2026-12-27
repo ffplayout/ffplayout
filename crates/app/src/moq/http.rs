@@ -8,6 +8,8 @@ use axum::{
 };
 use serde::Deserialize;
 
+#[cfg(test)]
+use crate::db::storage;
 use crate::{api::state::AppState, db::handles, utils::errors::ServiceError};
 
 use super::relay::RUNTIME;
@@ -224,7 +226,7 @@ mod tests {
             system,
         };
         let app = routes().with_state(state);
-        turso_sql::query("UPDATE config_output SET name = 'moq' WHERE config_id = 1 AND active = 1")
+        storage::query("UPDATE config_output SET name = 'moq' WHERE config_id = 1 AND active = 1")
             .execute(&pool)
             .await
             .unwrap();
@@ -255,8 +257,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        turso_sql::query(
-            "UPDATE config_output SET public_moq = 1, muxer_options = json_object($1, '1')
+        storage::query(
+            "UPDATE config_output SET public_moq = 1, muxer_options = json_object(?1, '1')
              WHERE config_id = 1 AND active = 1",
         )
         .bind(crate::utils::config::MOQ_CANVAS_2D)
@@ -285,7 +287,7 @@ mod tests {
             response.status(),
             StatusCode::OK | StatusCode::SERVICE_UNAVAILABLE
         ));
-        turso_sql::query("UPDATE config_output SET public_moq = 0 WHERE config_id = 1")
+        storage::query("UPDATE config_output SET public_moq = 0 WHERE config_id = 1")
             .execute(&pool)
             .await
             .unwrap();

@@ -2,7 +2,7 @@ use std::{borrow::Cow, ops::Deref};
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Columns, Error, Result, Value};
+use super::{Columns, Error, Result, Value};
 
 /// Value that can be bound to a statement parameter.
 pub trait Encode {
@@ -189,20 +189,18 @@ impl<T: DeserializeOwned> Decode for Json<T> {
             other => return mismatch("json text", other),
         };
 
-        parsed
-            .map(Json)
-            .map_err(|e| Error::Decode(e.to_string()))
+        parsed.map(Json).map_err(|e| Error::Decode(e.to_string()))
     }
 }
 
 /// A result row.
 #[derive(Clone, Debug)]
-pub struct SqliteRow {
+pub struct DbRow {
     pub(crate) columns: Columns,
     pub(crate) values: Vec<Value>,
 }
 
-impl SqliteRow {
+impl DbRow {
     pub fn columns(&self) -> &[String] {
         &self.columns
     }
@@ -213,11 +211,11 @@ impl SqliteRow {
 }
 
 pub trait ColumnIndex {
-    fn index(&self, row: &SqliteRow) -> Result<usize>;
+    fn index(&self, row: &DbRow) -> Result<usize>;
 }
 
 impl ColumnIndex for usize {
-    fn index(&self, row: &SqliteRow) -> Result<usize> {
+    fn index(&self, row: &DbRow) -> Result<usize> {
         if *self < row.values.len() {
             Ok(*self)
         } else {
@@ -227,7 +225,7 @@ impl ColumnIndex for usize {
 }
 
 impl ColumnIndex for &str {
-    fn index(&self, row: &SqliteRow) -> Result<usize> {
+    fn index(&self, row: &DbRow) -> Result<usize> {
         row.columns
             .iter()
             .position(|name| name.eq_ignore_ascii_case(self))
@@ -246,7 +244,7 @@ pub trait Row {
     }
 }
 
-impl Row for SqliteRow {
+impl Row for DbRow {
     fn try_get<T: Decode, I: ColumnIndex>(&self, index: I) -> Result<T> {
         let idx = index.index(self)?;
         T::decode(self.values[idx].clone())
@@ -254,14 +252,14 @@ impl Row for SqliteRow {
 }
 
 /// Build a type from a row.
-pub trait FromRow<'r, R>: Sized {
-    fn from_row(row: &'r R) -> Result<Self>;
+pub trait FromRow: Sized {
+    fn from_row(row: &DbRow) -> Result<Self>;
 }
 
 macro_rules! tuple_from_row {
     ($(($($T:ident $i:tt),+)),*) => {$(
-        impl<'r, $($T: Decode),+> FromRow<'r, SqliteRow> for ($($T,)+) {
-            fn from_row(row: &'r SqliteRow) -> Result<Self> {
+        impl<$($T: Decode),+> FromRow for ($($T,)+) {
+            fn from_row(row: &DbRow) -> Result<Self> {
                 Ok(($(row.try_get::<$T, usize>($i)?,)+))
             }
         }

@@ -1,4 +1,5 @@
 use super::*;
+use ffplayout::db::storage;
 
 /// Store a real password hash for a fixture user and return it.
 pub(super) async fn set_password(state: &AppState, id: i32, password: &str) -> String {
@@ -9,7 +10,7 @@ pub(super) async fn set_password(state: &AppState, id: i32, password: &str) -> S
         .unwrap()
         .to_string();
 
-    turso_sql::query("UPDATE auth_user SET password = $1 WHERE id = $2")
+    storage::query("UPDATE auth_user SET password = ?1 WHERE id = ?2")
         .bind(&hash)
         .bind(id)
         .execute(&state.pool)

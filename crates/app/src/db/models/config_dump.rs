@@ -14,7 +14,7 @@ pub struct ConfigDump {
     /// Application version that created the export; informational only.
     #[serde(default)]
     pub ffplayout_version: String,
-    /// Source migration revision for diagnostics, never an import compatibility gate.
+    /// Source migration revision used to interpret fields from older releases.
     pub schema_version: i64,
     pub tables: BTreeMap<String, Vec<SettingsRow>>,
 }

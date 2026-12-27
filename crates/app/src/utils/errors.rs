@@ -7,6 +7,8 @@ use axum::{
 };
 use derive_more::Display;
 
+use crate::db::storage;
+
 #[derive(Debug, Display)]
 pub enum ServiceError {
     #[display("Internal Server Error")]
@@ -124,8 +126,8 @@ impl From<jsonwebtoken::errors::Error> for ServiceError {
     }
 }
 
-impl From<turso_sql::Error> for ServiceError {
-    fn from(err: turso_sql::Error) -> Self {
+impl From<storage::Error> for ServiceError {
+    fn from(err: storage::Error) -> Self {
         Self::BadRequest(err.to_string())
     }
 }
@@ -216,14 +218,8 @@ impl From<serde_json::Error> for ProcessError {
     }
 }
 
-impl From<turso_sql::Error> for ProcessError {
-    fn from(err: turso_sql::Error) -> Self {
-        Self::DB(err.to_string())
-    }
-}
-
-impl From<turso_sql::migrate::MigrateError> for ProcessError {
-    fn from(err: turso_sql::migrate::MigrateError) -> Self {
+impl From<storage::Error> for ProcessError {
+    fn from(err: storage::Error) -> Self {
         Self::DB(err.to_string())
     }
 }

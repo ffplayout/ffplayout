@@ -10,6 +10,7 @@ use moq_relay::{Config, Relay};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
+use crate::db::storage;
 use crate::{player::controller::ChannelController, utils::logging::Target};
 
 use super::access::{self, Tickets};
@@ -44,7 +45,7 @@ fn relay_config(bind: SocketAddr) -> Result<Config> {
 
 impl Server {
     pub async fn start(
-        pool: turso_sql::SqlitePool,
+        pool: storage::Pool,
         controller: Arc<RwLock<ChannelController>>,
     ) -> Result<Self> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
