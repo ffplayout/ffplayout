@@ -322,7 +322,26 @@ rejected.
 | `GET` | `/api/file/{id}/upload?path=folder&file_name=clip.mp4&size=1234&batch_id=<ID>` | Returns already received byte ranges for a resumable upload |
 | `PUT` | `/api/file/{id}/upload?path=folder` | Chunked `multipart/form-data` upload |
 | `PUT` | `/api/file/{id}/import?file=list.m3u&date=YYYY-MM-DD` | `multipart/form-data` with a file field |
+| `POST` | `/api/file/{id}/catalog-import` | `{ "source": "folder/clip.mp4" }` or a directory path. Starts a catalog import and returns its job ID as a JSON string. |
+| `GET` | `/api/file/{id}/catalog-import` | Returns the requesting user’s latest job ID for the channel, or JSON `null`. |
+| `GET` | `/api/file/{id}/catalog-import/{job}?after=0` | SSE stream of file results for the job. |
+| `GET` | `/api/file/{id}/catalog?search=&offset=0` | Channel media files, up to 50 at a time. Search matches file name, display name, or folder. |
+| `GET` | `/api/file/{id}/catalog/{file}` | File metadata, preview path, and assigned attributes and entries. |
+| `GET` | `/api/file/{id}/catalog-attributes` | Attribute field and structured type definitions. |
+| `GET` | `/api/file/{id}/catalog-attributes/fields/{attribute}` | Field definition and its options. |
+| `GET` | `/api/file/{id}/catalog-attributes/types/{attribute}?offset=0` | Structured type and its paginated entries. Global administrators see all entries; other users see entries linked to files in the channel. |
 | `POST` | `/api/file/{id}/access-token` | `{ "filename": "folder/file.mp4" }` |
+
+Catalog imports require channel-administrator access and permission to create
+media directories. Subscribe to results with a bearer token. Each SSE event has a
+numeric ID and contains a JSON object with `status`, `path`, and an optional
+`detail`. The file statuses are `imported`, `updated`, `exists`, and `failed`.
+A final `finished` event ends the stream. Pass the last event ID as `after` to
+resume without replaying it. Jobs and their events are held in memory.
+
+For a single video, add `"random_thumbnail": true` to the POST body to choose
+a random frame for its WebP thumbnail. If the file needs importing or its
+storyboard needs repair, the same job handles that too.
 
 The selection endpoints accept paths relative to the storage root or absolute
 paths inside that root. Paths outside the root and parent traversal are
@@ -355,7 +374,10 @@ curl 'http://127.0.0.1:8787/file/1/folder/file.mp4?access=<ACCESS_TOKEN>'
 ```
 
 `GET /file/{id}/{filename}` also accepts a normal bearer token and supports a
-single HTTP `Range` request for seeking.
+single HTTP `Range` request for seeking. When the path comes from the catalog,
+send `"storage_relative": true` in the token request and add
+`storage_relative=true` to the file URL. This preserves directory names that
+match the storage root's own name.
 
 ## Text presets and users
 

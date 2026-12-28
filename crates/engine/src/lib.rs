@@ -28,6 +28,7 @@ mod graphics;
 mod input;
 #[cfg(feature = "desktop-base")]
 mod loudness_preview;
+pub mod media_preview;
 mod output;
 mod playout;
 mod utils;

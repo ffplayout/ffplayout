@@ -521,6 +521,78 @@ async fn file_routes_enforce_tokens_channels_and_exact_range_responses() {
 
 #[tokio::test]
 #[serial]
+async fn storage_relative_preview_keeps_a_folder_named_like_the_storage_root() {
+    let fixture = security_fixture().await;
+    let storage = fixture.root.join("storage");
+    let nested = storage.join("storage");
+    let user = access_token(&fixture.state, 1).await;
+
+    tokio::fs::create_dir(&nested).await.unwrap();
+    tokio::fs::write(storage.join("clip.mp4"), b"root clip")
+        .await
+        .unwrap();
+    tokio::fs::write(nested.join("clip.mp4"), b"nested clip")
+        .await
+        .unwrap();
+
+    let response = fixture
+        .app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            "/api/file/1/access-token",
+            Some(&user),
+            json!({"filename":"storage/clip.mp4","storage_relative":true}),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let response: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
+    let access = response["access"].as_str().unwrap();
+    let uri = format!("/file/1/storage/clip.mp4?access={access}");
+    let request = |uri: &str| Request::get(uri).body(Body::empty()).unwrap();
+
+    let response = fixture
+        .app
+        .clone()
+        .oneshot(request(&format!("{uri}&storage_relative=true")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        to_bytes(response.into_body(), 100).await.unwrap().as_ref(),
+        b"nested clip"
+    );
+    assert_eq!(
+        fixture
+            .app
+            .clone()
+            .oneshot(request(&uri))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let invalid = fixture
+        .app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            "/api/file/1/access-token",
+            Some(&user),
+            json!({"filename":"storage/../clip.mp4","storage_relative":true}),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(invalid.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+#[serial]
 async fn file_and_public_routes_reject_encoded_traversal_and_external_symlinks() {
     let fixture = security_fixture().await;
     let token = access_token(&fixture.state, 1).await;
@@ -598,4 +670,181 @@ async fn file_and_public_routes_reject_encoded_traversal_and_external_symlinks()
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
         }
     }
+}
+
+#[tokio::test]
+#[serial]
+async fn catalog_import_stream_replays_file_results_and_respects_authorization() {
+    let fixture = security_fixture().await;
+    let clip = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests_assets/storage/media_mix/no_audio.mp4");
+    tokio::fs::copy(clip, fixture.root.join("storage/catalog.mp4"))
+        .await
+        .unwrap();
+    let admin = access_token(&fixture.state, 2).await;
+    let regular = access_token(&fixture.state, 1).await;
+
+    let start = |token| {
+        json_request(
+            "POST",
+            "/api/file/1/catalog-import",
+            Some(token),
+            json!({"source": "catalog.mp4"}),
+        )
+    };
+    let response = fixture.app.clone().oneshot(start(&regular)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = fixture.app.clone().oneshot(start(&admin)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let job: String =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+
+    for (token, expected) in [(&admin, StatusCode::OK), (&regular, StatusCode::FORBIDDEN)] {
+        let latest = Request::get("/api/file/1/catalog-import")
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = fixture.app.clone().oneshot(latest).await.unwrap();
+
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::OK {
+            let latest: String =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+
+            assert_eq!(latest, job);
+        }
+    }
+
+    let read = |after| {
+        Request::get(format!("/api/file/1/catalog-import/{job}?after={after}"))
+            .header("Authorization", format!("Bearer {admin}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = fixture.app.clone().oneshot(read(0)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let events = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        to_bytes(response.into_body(), 4096),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let events = String::from_utf8_lossy(&events);
+    assert!(events.contains("\"status\":\"imported\""), "{events}");
+    assert!(events.contains("catalog.mp4"));
+    assert!(events.contains("\"status\":\"finished\""));
+
+    let response = fixture.app.clone().oneshot(read(1)).await.unwrap();
+    let remaining = to_bytes(response.into_body(), 4096).await.unwrap();
+    let remaining = String::from_utf8_lossy(&remaining);
+    assert!(remaining.contains("\"status\":\"finished\""));
+    assert!(!remaining.contains("catalog.mp4"));
+}
+
+#[tokio::test]
+#[serial]
+async fn media_catalog_views_keep_files_and_entry_values_channel_scoped() {
+    let fixture = security_fixture().await;
+    storage::raw_sql(
+        r#"INSERT INTO media_sources (id, channel_id, path, name) VALUES
+            (1, 1, 'Programs', 'Programs'), (2, 2, 'Other', 'Other');
+        INSERT INTO media_files (id, source_id, filename, name, file_hash, duration_ms) VALUES
+            (1, 1, 'a.mp4', 'News episode – Ärzte [live]', 'hash1', 1500),
+            (2, 2, 'b.mp4', 'Private episode', 'hash2', 2000);
+        INSERT INTO media_attributes (id, key, name, input_type) VALUES
+            (1, 'secret', 'Private field', 'password');
+        INSERT INTO media_file_attributes (file_id, attribute_id, value) VALUES (1, 1, '"file secret"');
+        INSERT INTO media_attribute_types (id, key, name, fields) VALUES (1, 'speaker', 'Speaker',
+            '[null,42,{"key":" "},{"key":"name","name":"Name","input_type":"text"},
+              {"key":"name","name":"Duplicate"},{"key":"secret","input_type":"password","options":{"placeholder":"Private"}}]');
+        INSERT INTO media_attribute_entries (id, type_id, values_json) VALUES
+            (1, 1, '{"name":"Ada","secret":"entry secret"}'), (2, 1, '{"name":"Other channel"}'),
+            (3, 1, '{"name":"Unassigned"}');
+        INSERT INTO media_file_attribute_entries (file_id, entry_id) VALUES (1, 1), (2, 2);"#,
+    )
+    .execute(&fixture.state.pool)
+    .await
+    .unwrap();
+
+    let user = access_token(&fixture.state, 1).await;
+    let admin = access_token(&fixture.state, 2).await;
+    let get = |path: &str, token: &str| {
+        let request = Request::get(path)
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let app = fixture.app.clone();
+
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let body = to_bytes(response.into_body(), 16384).await.unwrap();
+
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            )
+        }
+    };
+
+    let (status, data) = get("/api/file/1/catalog?search=NEWS", &user).await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    assert_eq!(data["items"].as_array().unwrap().len(), 1);
+    assert_eq!(data["items"][0]["duration_ms"], 1500);
+    assert_eq!(data["next_offset"], serde_json::Value::Null);
+    assert_eq!(
+        get("/api/file/2/catalog", &user).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get("/api/file/1/catalog/2", &user).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    for search in ["%C3%A4rzte", "%5BLIVE%5D"] {
+        let (status, matches) = get(&format!("/api/file/1/catalog?search={search}"), &user).await;
+
+        assert_eq!(status, StatusCode::OK, "{matches}");
+        assert_eq!(matches["items"][0]["id"], 1);
+    }
+
+    let (_, literal) = get("/api/file/1/catalog?search=.%2A", &user).await;
+    assert_eq!(literal["items"], json!([]));
+
+    let (status, empty_page) = get("/api/file/1/catalog?search=NEWS&offset=1", &user).await;
+    assert_eq!(status, StatusCode::OK, "{empty_page}");
+    assert_eq!(empty_page["items"], json!([]));
+    assert_eq!(empty_page["previous_offset"], 0);
+
+    let (status, detail) = get("/api/file/1/catalog/1", &user).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["filename"], "a.mp4");
+    assert_eq!(detail["attributes"][0]["value"], serde_json::Value::Null);
+    assert_eq!(detail["entries"][0]["values"], json!({"name":"Ada"}));
+
+    let (_, overview) = get("/api/file/1/catalog-attributes", &user).await;
+    assert_eq!(overview["types"][0]["name"], "Speaker");
+
+    let (_, field) = get("/api/file/1/catalog-attributes/fields/1", &user).await;
+    assert_eq!(field["input_type"], "password");
+
+    let path = "/api/file/1/catalog-attributes/types/1";
+    let (_, detail) = get(path, &user).await;
+    assert_eq!(
+        detail["fields"],
+        json!([
+            {"key":"name","name":"Name","input_type":"text"},
+            {"key":"secret","input_type":"password"}
+        ])
+    );
+    assert_eq!(detail["entries"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        detail["entries"]["items"][0]["values"],
+        json!({"name":"Ada"})
+    );
+
+    let (_, detail) = get(path, &admin).await;
+    assert_eq!(detail["entries"]["items"].as_array().unwrap().len(), 3);
 }

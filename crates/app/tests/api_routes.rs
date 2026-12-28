@@ -185,6 +185,7 @@ async fn security_fixture_with_permissions(
         auth_state: Arc::new(SseAuthState::default()),
         broadcaster: Broadcaster::create(system.clone()),
         controller,
+        catalog_imports: Default::default(),
         file_access: Arc::new(FileAccessState::default()),
         mail_queues: Arc::new(Mutex::new(Vec::new())),
         pool,

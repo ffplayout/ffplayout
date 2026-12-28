@@ -12,6 +12,7 @@ async fn configuration_output_and_preset_routes_cover_crud_and_permissions() {
     let controller = Arc::new(RwLock::new(ChannelController::new()));
     controller.write().await.add(manager.clone());
     let app_state = AppState {
+        catalog_imports: Default::default(),
         auth_state: Arc::new(SseAuthState::default()),
         broadcaster: Broadcaster::create(manager.system.clone()),
         controller,

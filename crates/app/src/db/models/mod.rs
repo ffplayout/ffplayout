@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod config_dump;
+pub mod media_catalog;
 
 use crate::db::storage::{self, DbRow, FromRow, Json, Pool, Row};
 use crate::{

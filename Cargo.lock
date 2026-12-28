@@ -2273,6 +2273,7 @@ dependencies = [
  "glob",
  "jiff 1.1.1",
  "libc",
+ "libwebp-sys",
  "log",
  "naga",
  "objc2 0.6.5",
@@ -2423,7 +2424,9 @@ dependencies = [
  "turso",
  "url",
  "uuid",
+ "walkdir",
  "winresource",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -4149,6 +4152,17 @@ dependencies = [
  "libc",
  "plain",
  "redox_syscall 0.9.5",
+]
+
+[[package]]
+name = "libwebp-sys"
+version = "0.14.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9f5fb44f18054c7f3ceaab5c75ee33077edc79a25de3420eb8d7efda7b3de0e"
+dependencies = [
+ "cc",
+ "glob",
+ "pkg-config",
 ]
 
 [[package]]

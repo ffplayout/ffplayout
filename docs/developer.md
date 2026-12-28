@@ -400,13 +400,66 @@ checksums before applying pending migrations.
 Use a new database file when transferring an existing installation. See
 [SQLite to Turso](install.md#sqlite-to-turso).
 
-`media_sources` stores a named root path per channel. `media_files` stores a
-filename relative to that root, the display name, duration in whole
+`media_sources` stores one named directory per channel and storage-relative
+path. `media_files` stores the basename, the display name, duration in whole
 milliseconds, width and height in pixels, size in bytes, file hash, a JSON
 metadata object and a description. Each file requires a nonempty hash.
-Duration, dimensions and size can be null when unknown. `media_attributes` stores
-custom key/value pairs per file. Each value is JSON. The configuration export
-includes all three tables.
+Duration, dimensions and size can be null when unknown.
+
+`media_attributes` defines reusable catalog fields for the installation.
+Each definition has a unique key, a display name, an `input_type` and a JSON
+options object. Use options for settings such as `min`, `max`, `step`, and
+`choices` (an array of objects with a `value` and a `label`). A
+`media_file_attributes` row assigns one definition to one file and stores
+its JSON value. An assigned field can have the JSON value `null` before it is
+filled in. Dates use strings, checkboxes use booleans, and multiselects use
+arrays. File inputs store references. A password input only describes a
+masked control, and its stored value is included in the settings dump.
+The configuration export includes both definitions and assignments.
+
+Structured fields such as speakers use `media_attribute_types`. Its
+`fields` array lists the fields in display order, using the same `key`,
+`name`, `input_type` and optional `options` as individual file fields.
+`media_attribute_entries` stores independent entries with a JSON object
+keyed by field key. Types and their entries can be ordered by `position`
+and then `id`. `media_file_attribute_entries` links files and shared
+entries in both directions. Editing an entry updates what every linked
+file refers to. Deleting a file only removes its links, so the entry stays
+available for reuse. All three tables are included in settings exports.
+
+`config_media` stores an ordered list of filename extraction rules per channel.
+A rule maps named regex capture groups to file fields, custom attributes, or
+shared entry types. This example describes the filename
+`Series # Title # Speaker 1, Speaker 2.mp4`:
+
+```json
+[
+  {
+    "pattern": "^(?P<series>[^#]+)#(?P<name>[^#]+)#(?P<speakers>[^#]+)$",
+    "captures": {
+      "series": { "attribute": "series" },
+      "name": { "file_field": "name" },
+      "speakers": { "entry_type": "speaker", "separator": "," }
+    }
+  }
+]
+```
+
+The importer applies the first matching rule to the base filename
+without its extension and trims extracted values. A capture with a
+`separator` yields individual values. The settings dump preserves
+`filename_rules`. The media browser starts a background catalog import for a file
+or the current folder. It reports per-file results over SSE. A disconnected
+client can resume the same job from its last event until the job expires from
+the recent job list. File paths are scoped to channel storage. Each directory is
+stored once and each catalog file stores its basename.
+
+The importer fingerprints up to three 256 KiB blocks plus file size with
+XXH3-128. It uses this fingerprint to skip unchanged files at the same path.
+Preview images are written under `00-thumbnails` and `00-sprites`, with the
+source directory layout preserved. The image names contain a filename-derived
+suffix and a fingerprint to avoid collisions and keep an earlier preview usable
+until its replacement is complete. WebVTT cues point to tiles in the WebP sheets.
 
 ## Setup Frontend
 

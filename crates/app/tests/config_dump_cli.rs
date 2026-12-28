@@ -216,7 +216,7 @@ async fn large_media_catalog_can_be_exported_and_imported() {
     handles::db_migrate(&pool).await.unwrap();
     let mut transaction = pool.begin().await.unwrap();
     storage::query(
-        "INSERT INTO media_sources (id, channel_id, path, name) VALUES (1, 1, '/media', 'Media')",
+        "INSERT INTO media_sources (id, channel_id, path, name) VALUES (1, 1, 'media', 'Media')",
     )
     .execute(&mut *transaction)
     .await

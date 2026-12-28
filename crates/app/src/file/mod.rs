@@ -4,6 +4,7 @@ use path_clean::PathClean;
 use relative_path::RelativePath;
 use serde::{Deserialize, Serialize};
 
+pub mod catalog_import;
 pub mod local;
 pub mod selection;
 mod upload;

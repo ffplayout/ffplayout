@@ -4,6 +4,7 @@ pub mod configuration;
 pub mod global;
 pub mod graphics;
 pub mod init;
+pub(crate) mod media_catalog;
 pub mod output;
 pub mod preset;
 pub mod recording;

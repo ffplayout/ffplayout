@@ -1,4 +1,8 @@
-use std::{collections::HashSet, env, io, path::PathBuf};
+use std::{
+    collections::HashSet,
+    env, io,
+    path::{self, PathBuf},
+};
 
 use axum::{
     Extension, Json,
@@ -22,7 +26,8 @@ use crate::{
     },
     db::{handles, models::Role},
     file::{
-        MoveObject, PathObject, UploadStatus, UploadStatusQuery, norm_abs_path,
+        MoveObject, PathObject, UploadStatus, UploadStatusQuery, ensure_path_within_root,
+        norm_abs_path,
         selection::{BrowseRequest, Listing, SelectionMediaInfo, SelectionMediaRequest},
     },
     player::utils::import::import_file,
@@ -78,11 +83,43 @@ pub async fn get_permissions(
 pub struct FileQuery {
     #[serde(default)]
     access: Option<String>,
+    #[serde(default)]
+    storage_relative: bool,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct FileAccessRequest {
     filename: String,
+    #[serde(default)]
+    storage_relative: bool,
+}
+
+fn file_access_path(
+    root: &path::Path,
+    filename: &str,
+    storage_relative: bool,
+) -> Result<PathBuf, ServiceError> {
+    if !storage_relative {
+        return norm_abs_path(root, filename).map(|(path, _, _)| path);
+    }
+
+    let relative = path::Path::new(filename);
+
+    if filename.is_empty()
+        || filename.contains(['\\', '\0'])
+        || relative
+            .components()
+            .any(|component| !matches!(component, path::Component::Normal(_)))
+    {
+        return Err(ServiceError::Forbidden(
+            "Expected a storage-relative path".into(),
+        ));
+    }
+
+    let path = root.join(relative);
+    ensure_path_within_root(root, &path)?;
+
+    Ok(path)
 }
 
 /// ### File Operations
@@ -378,7 +415,7 @@ pub async fn create_file_access_token(
 
     let config = manager.config.read().await;
     let storage = config.channel.storage.clone();
-    let (path, _, _) = norm_abs_path(&storage, &request.filename)?;
+    let path = file_access_path(&storage, &request.filename, request.storage_relative)?;
     drop(config);
 
     let metadata = match fs::metadata(&path).await {
@@ -423,7 +460,7 @@ pub async fn get_file(
 
     let config = manager.config.read().await;
     let storage = config.channel.storage.clone();
-    let (path, _, _) = norm_abs_path(&storage, &filename)?;
+    let path = file_access_path(&storage, &filename, query.storage_relative)?;
     drop(config);
 
     if let Some(token) = headers

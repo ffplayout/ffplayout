@@ -47,9 +47,31 @@ const router = createRouter({
         },
         {
             path: '/media',
-            name: 'media',
             component: () => import('@/views/MediaView.vue'),
             meta: { showHeader: true },
+            children: [
+                { path: '', name: 'media', component: () => import('@/components/media/FileBrowser.vue') },
+                {
+                    path: 'catalog',
+                    name: 'media-catalog',
+                    component: () => import('@/components/media/MediaCatalog.vue'),
+                },
+                {
+                    path: 'catalog/:file',
+                    name: 'media-file',
+                    component: () => import('@/components/media/MediaFile.vue'),
+                },
+                {
+                    path: 'attributes',
+                    name: 'media-attributes',
+                    component: () => import('@/components/media/MediaAttributes.vue'),
+                },
+                {
+                    path: 'attributes/:kind(fields|types)/:attribute',
+                    name: 'media-attribute',
+                    component: () => import('@/components/media/MediaAttribute.vue'),
+                },
+            ],
         },
         {
             path: '/message',

@@ -62,6 +62,25 @@ pub fn server_routes() -> Router<AppState> {
                 .route("/control/{id}/ingest", put(select_live_input))
                 .route("/control/{id}/media/current", get(media_current))
                 .route("/control/{id}/process", post(process_control))
+                .route(
+                    "/file/{id}/catalog-import",
+                    get(latest_catalog_import).post(start_catalog_import),
+                )
+                .route(
+                    "/file/{id}/catalog-import/{job}",
+                    get(catalog_import_events),
+                )
+                .route("/file/{id}/catalog", get(catalog_files))
+                .route("/file/{id}/catalog/{file}", get(catalog_file_detail))
+                .route("/file/{id}/catalog-attributes", get(catalog_attributes))
+                .route(
+                    "/file/{id}/catalog-attributes/fields/{attribute}",
+                    get(catalog_attribute_detail),
+                )
+                .route(
+                    "/file/{id}/catalog-attributes/types/{attribute}",
+                    get(catalog_attribute_type_detail),
+                )
                 .route("/file/{id}/browse", post(file_browser))
                 .route("/file/{id}/browse-selection", post(browse_selection))
                 .route("/file/{id}/media-info", post(selection_media_info))

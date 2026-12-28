@@ -91,6 +91,7 @@ pub(super) async fn validate(
         return Err(invalid("Settings dump contains no channels"));
     }
 
+    validate_media_paths(dump)?;
     validate_structured_settings(dump)?;
     validate_relationships(dump)?;
     validate_encoding_dependencies(dump)?;
@@ -99,6 +100,35 @@ pub(super) async fn validate(
         return Err(invalid(
             "Settings dump must contain exactly one global settings record",
         ));
+    }
+
+    Ok(())
+}
+
+fn validate_media_paths(dump: &ConfigDump) -> Result<(), ProcessError> {
+    use crate::db::handles::media_catalog::{valid_filename, valid_relative_path};
+
+    if dump.tables["media_sources"].iter().any(|row| {
+        !row["path"]
+            .as_str()
+            .is_some_and(|path| path == "." || valid_relative_path(path))
+    }) {
+        return Err(invalid("Invalid media source folder"));
+    }
+    for file in &dump.tables["media_files"] {
+        if !file["filename"].as_str().is_some_and(valid_filename) {
+            return Err(invalid("Invalid media filename"));
+        }
+        for (field, dir) in [
+            ("thumbnail_path", "00-thumbnails/"),
+            ("sprite_vtt_path", "00-sprites/"),
+        ] {
+            if let Some(path) = file[field].as_str()
+                && !(path.starts_with(dir) && valid_relative_path(path))
+            {
+                return Err(invalid(format!("Invalid media preview path in {field}")));
+            }
+        }
     }
 
     Ok(())

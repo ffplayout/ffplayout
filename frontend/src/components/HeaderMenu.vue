@@ -74,6 +74,11 @@ function channelLink(path: string) {
 }
 
 async function selectChannel(channelId: number) {
+    if (route.name === 'media-file') {
+        await router.push({ name: 'media-catalog', query: { channel: channelId } })
+        return
+    }
+
     await router.push({ path: route.path, query: { ...route.query, channel: channelId } })
 }
 
@@ -114,6 +119,7 @@ function toggleTheme() {
                         <li class="bg-base-100 rounded-md py-1">
                             <RouterLink
                                 :to="channelLink(item.link)"
+                                :class="{ 'is-active': item.label === 'media' && route.path.startsWith('/media/') }"
                                 class="h-6.75 text-base"
                                 exact-active-class="is-active"
                                 @click="closeMenu()"

@@ -219,6 +219,7 @@ mod tests {
             auth_state: Arc::new(SseAuthState::default()),
             broadcaster: Broadcaster::create(system.clone()),
             controller: Arc::new(RwLock::new(ChannelController::new())),
+            catalog_imports: Default::default(),
             file_access: Arc::new(FileAccessState::default()),
             mail_queues: Arc::new(Mutex::new(vec![])),
             pool: pool.clone(),

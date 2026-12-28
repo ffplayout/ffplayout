@@ -25,12 +25,14 @@ use tokio::{
 };
 use tokio_util::io::ReaderStream;
 
+mod catalog_import;
 mod channel;
 mod control;
 mod file;
 mod global;
 mod graphics;
 mod log;
+mod media_catalog;
 mod playlist;
 mod playout_config;
 mod presets;
@@ -40,12 +42,17 @@ mod setup;
 mod system;
 mod user;
 
+pub use catalog_import::{catalog_import_events, latest_catalog_import, start_catalog_import};
 pub use channel::*;
 pub use control::*;
 pub use file::*;
 pub use global::*;
 pub use graphics::{graphics_command, graphics_status};
 pub use log::*;
+pub use media_catalog::{
+    catalog_attribute_detail, catalog_attribute_type_detail, catalog_attributes,
+    catalog_file_detail, catalog_files,
+};
 pub use playlist::*;
 pub use playout_config::*;
 pub use presets::*;

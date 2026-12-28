@@ -1,6 +1,14 @@
 //! Explicit export boundary. New persistent tables must be added deliberately.
-pub(super) const MEDIA_CATALOG_TABLES: [&str; 3] =
-    ["media_sources", "media_files", "media_attributes"];
+pub(super) const MEDIA_CATALOG_TABLES: [&str; 8] = [
+    "media_sources",
+    "media_files",
+    "media_attributes",
+    "media_file_attributes",
+    "media_attribute_types",
+    "media_attribute_entries",
+    "media_file_attribute_entries",
+    "config_media",
+];
 
 pub(super) const TABLES: &[&str] = &[
     "config_global",
@@ -30,6 +38,11 @@ pub(super) const TABLES: &[&str] = &[
     MEDIA_CATALOG_TABLES[0],
     MEDIA_CATALOG_TABLES[1],
     MEDIA_CATALOG_TABLES[2],
+    MEDIA_CATALOG_TABLES[3],
+    MEDIA_CATALOG_TABLES[4],
+    MEDIA_CATALOG_TABLES[5],
+    MEDIA_CATALOG_TABLES[6],
+    MEDIA_CATALOG_TABLES[7],
 ];
 
 pub(super) fn omitted(table: &str, column: &str) -> bool {

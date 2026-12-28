@@ -91,12 +91,17 @@ async fn restores_media_catalog_with_metadata_and_custom_attributes() {
     let source = pool().await;
     storage::raw_sql(
         r#"INSERT INTO media_sources (id, channel_id, path, name)
-            VALUES (17, 1, '/media/programs', 'Programs');
+            VALUES (17, 1, 'programs', 'Programs');
            INSERT INTO media_files (id, source_id, filename, name, duration_ms, width, height, size_bytes, file_hash, metadata, description)
-            VALUES (24, 17, 'interviews/episode.mp4', 'Episode 1', 42500, 1280, 720, 950272, 'sample-hash',
+            VALUES (24, 17, 'episode.mp4', 'Episode 1', 42500, 1280, 720, 950272, 'sample-hash',
                     '{"codec":"h264"}', 'Interview');
-           INSERT INTO media_attributes (file_id, key, value)
-            VALUES (24, 'tags', '["interview","new"]');"#,
+           INSERT INTO media_files (id, source_id, filename, name, file_hash)
+            VALUES (25, 17, 'second.mp4', 'Episode 2', 'second-hash');
+           INSERT INTO media_attributes (id, key, name, input_type, options)
+            VALUES (31, 'tags', 'Tags', 'multiselect', '{"choices":[{"value":"interview","label":"Interview"}]}'),
+                   (32, 'review_date', 'Review date', 'date', '{}');
+           INSERT INTO media_file_attributes (file_id, attribute_id, value)
+            VALUES (24, 31, '["interview"]'), (25, 31, '[]'), (24, 32, '"2026-12-28"');"#,
     )
     .execute(&source)
     .await
@@ -108,21 +113,21 @@ async fn restores_media_catalog_with_metadata_and_custom_attributes() {
     assert_eq!(file["width"], 1280);
     assert_eq!(file["height"], 720);
 
+    let mut invalid = dump.clone();
+    invalid.tables.get_mut("media_files").unwrap()[0]
+        .insert("filename".into(), Value::from("../episode.mp4"));
+    let bad_target = pool().await;
+    assert!(
+        restore(&bad_target, invalid)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid media filename")
+    );
+
     let target = pool().await;
     restore(&target, dump.clone()).await.unwrap();
     assert_eq!(export(&target).await.unwrap(), dump);
-
-    let fractional_duration =
-        storage::query("UPDATE media_files SET duration_ms = 42.5 WHERE id = 24")
-            .execute(&target)
-            .await;
-    assert!(fractional_duration.is_err());
-
-    let absolute_path =
-        storage::query("UPDATE media_files SET filename = '/episode.mp4' WHERE id = 24")
-            .execute(&target)
-            .await;
-    assert!(absolute_path.is_err());
 
     let missing_hash = storage::query(
         "INSERT INTO media_files (source_id, filename, name) VALUES (17, 'second.mp4', 'Episode 2')",
@@ -137,7 +142,7 @@ async fn restores_media_catalog_with_metadata_and_custom_attributes() {
     assert!(empty_hash.is_err());
 
     let duplicate = storage::query(
-        "INSERT INTO media_attributes (file_id, key, value) VALUES (24, 'tags', '[]')",
+        "INSERT INTO media_file_attributes (file_id, attribute_id, value) VALUES (24, 31, '[]')",
     )
     .execute(&target)
     .await;
@@ -148,9 +153,110 @@ async fn restores_media_catalog_with_metadata_and_custom_attributes() {
         .await
         .unwrap();
     let after = export(&target).await.unwrap();
-    for table in tables::MEDIA_CATALOG_TABLES {
+    for table in ["media_sources", "media_files", "media_file_attributes"] {
         assert!(after.tables[table].is_empty());
     }
+    assert_eq!(
+        after.tables["media_attributes"],
+        dump.tables["media_attributes"]
+    );
+}
+
+#[tokio::test]
+async fn restores_reusable_typed_entries_and_keeps_them_after_file_deletion() {
+    let source = pool().await;
+    storage::raw_sql(
+        r#"INSERT INTO media_attribute_types (id, key, name, fields)
+            VALUES (1, 'speaker', 'Speaker',
+                    '[{"key":"first_name","name":"First name","input_type":"text"},
+                      {"key":"last_name","name":"Last name","input_type":"text"}]');
+           INSERT INTO media_attribute_entries (id, type_id, position, values_json)
+            VALUES (1, 1, 2, '{"first_name":"Ada","last_name":"Example"}'),
+                   (2, 1, 1, '{"first_name":"Sam","last_name":"Example"}');
+           INSERT INTO media_sources (id, channel_id, path, name)
+            VALUES (1, 1, 'media', 'Programs');
+           INSERT INTO media_files (id, source_id, filename, name, file_hash)
+            VALUES (1, 1, 'first.mp4', 'First', 'first-hash'),
+                   (2, 1, 'second.mp4', 'Second', 'second-hash');
+           INSERT INTO media_file_attribute_entries (file_id, entry_id)
+            VALUES (1, 1), (2, 1);"#,
+    )
+    .execute(&source)
+    .await
+    .unwrap();
+
+    let dump = export(&source).await.unwrap();
+    let target = pool().await;
+    restore(&target, dump.clone()).await.unwrap();
+    assert_eq!(export(&target).await.unwrap(), dump);
+
+    let entry_order: Vec<i64> = storage::query_scalar(
+        "SELECT id FROM media_attribute_entries WHERE type_id = 1 ORDER BY position, id",
+    )
+    .fetch_all(&target)
+    .await
+    .unwrap();
+    assert_eq!(entry_order, vec![2, 1]);
+
+    storage::query("UPDATE media_attribute_entries SET values_json = ?1 WHERE id = 1")
+        .bind(r#"{"first_name":"Ada","last_name":"Updated"}"#)
+        .execute(&target)
+        .await
+        .unwrap();
+    let names: Vec<String> = storage::query_scalar(
+        "SELECT json_extract(entry.values_json, '$.last_name')
+         FROM media_file_attribute_entries AS link
+         JOIN media_attribute_entries AS entry ON entry.id = link.entry_id
+         ORDER BY link.file_id",
+    )
+    .fetch_all(&target)
+    .await
+    .unwrap();
+    assert_eq!(names, ["Updated", "Updated"]);
+
+    storage::query("DELETE FROM media_sources WHERE id = 1")
+        .execute(&target)
+        .await
+        .unwrap();
+    let after = export(&target).await.unwrap();
+    assert!(after.tables["media_file_attribute_entries"].is_empty());
+    assert_eq!(after.tables["media_attribute_entries"].len(), 2);
+}
+
+#[tokio::test]
+async fn restores_channel_filename_extraction_rules() {
+    let source = pool().await;
+    let rules = serde_json::json!([{
+        "pattern": r"^(?P<series>[^#]+)#(?P<name>[^#]+)#(?P<speakers>[^#]+)$",
+        "captures": {
+            "series": { "attribute": "series" },
+            "name": { "file_field": "name" },
+            "speakers": { "entry_type": "speaker", "separator": "," }
+        }
+    }])
+    .to_string();
+    storage::query("INSERT INTO config_media (channel_id, filename_rules) VALUES (1, ?1)")
+        .bind(&rules)
+        .execute(&source)
+        .await
+        .unwrap();
+
+    let dump = export(&source).await.unwrap();
+    let target = pool().await;
+    restore(&target, dump).await.unwrap();
+    let actual: String =
+        storage::query_scalar("SELECT filename_rules FROM config_media WHERE channel_id = 1")
+            .fetch_one(&target)
+            .await
+            .unwrap();
+    assert_eq!(actual, rules);
+
+    assert!(
+        storage::query("UPDATE config_media SET filename_rules = '{}' WHERE channel_id = 1")
+            .execute(&target)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

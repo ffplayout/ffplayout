@@ -1,5 +1,4 @@
 -- Initial ffplayout schema for Turso. Applied atomically by the application.
-
 CREATE TABLE "config_global" (
     id INTEGER PRIMARY KEY,
     secret TEXT NOT NULL UNIQUE,
@@ -13,13 +12,12 @@ CREATE TABLE "config_global" (
     smtp_password TEXT NOT NULL DEFAULT '',
     smtp_starttls INTEGER NOT NULL DEFAULT 0,
     smtp_port INTEGER NOT NULL DEFAULT 465,
-    setup_completed INTEGER NOT NULL DEFAULT 1
-,
+    setup_completed INTEGER NOT NULL DEFAULT 1,
     notification_server TEXT NOT NULL DEFAULT '',
-    notification_token TEXT NOT NULL DEFAULT '');
+    notification_token TEXT NOT NULL DEFAULT ''
+);
 
-CREATE TABLE "auth_roles" (id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE);
+CREATE TABLE "auth_roles" (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
 
 CREATE TABLE channels (
     id INTEGER PRIMARY KEY,
@@ -35,7 +33,7 @@ CREATE TABLE channels (
     timezone TEXT
 );
 
-CREATE TABLE "auth_user"(
+CREATE TABLE "auth_user" (
     id INTEGER PRIMARY KEY,
     mail TEXT NOT NULL,
     username TEXT NOT NULL UNIQUE,
@@ -51,7 +49,7 @@ CREATE TABLE "auth_user_channels" (
     channel_id INTEGER NOT NULL,
     user_id INTEGER NOT NULL,
     FOREIGN KEY (channel_id) REFERENCES channels (id) ON UPDATE CASCADE ON DELETE CASCADE,
-    FOREIGN KEY (user_id) REFERENCES "auth_user"(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (user_id) REFERENCES "auth_user" (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE "auth_refresh_tokens" (
@@ -62,20 +60,20 @@ CREATE TABLE "auth_refresh_tokens" (
     created_at INTEGER NOT NULL,
     revoked_at INTEGER,
     replaced_by TEXT,
-    FOREIGN KEY (user_id) REFERENCES "auth_user"(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (user_id) REFERENCES "auth_user" (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE config (
     id INTEGER PRIMARY KEY,
     channel_id INTEGER NOT NULL UNIQUE,
     program_format TEXT,
-    FOREIGN KEY (channel_id) REFERENCES channels(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (channel_id) REFERENCES channels (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE config_general (
     config_id INTEGER PRIMARY KEY,
     stop_threshold REAL NOT NULL DEFAULT 11.0,
-    FOREIGN KEY (config_id) REFERENCES config(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE config_mail (
@@ -84,7 +82,7 @@ CREATE TABLE config_mail (
     recipient TEXT NOT NULL DEFAULT '',
     level TEXT NOT NULL DEFAULT 'ERROR',
     interval INTEGER NOT NULL DEFAULT 120,
-    FOREIGN KEY (config_id) REFERENCES config(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE config_notification (
@@ -92,7 +90,7 @@ CREATE TABLE config_notification (
     topic TEXT NOT NULL DEFAULT '',
     level TEXT NOT NULL DEFAULT 'FATAL',
     tags TEXT NOT NULL DEFAULT '',
-    FOREIGN KEY (config_id) REFERENCES config(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE config_logging (
@@ -101,7 +99,7 @@ CREATE TABLE config_logging (
     ingest_level TEXT NOT NULL DEFAULT 'ERROR',
     detect_silence INTEGER NOT NULL DEFAULT 0,
     ignore_lines TEXT NOT NULL DEFAULT 'P sub_mb_type 4 out of range at;error while decoding MB;negative number of zero coeffs at;out of range intra chroma pred mode;non-existing SPS 0 referenced in buffering period',
-    FOREIGN KEY (config_id) REFERENCES config(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE config_processing (
@@ -121,7 +119,7 @@ CREATE TABLE config_processing (
     graphics_cache_mib INTEGER NOT NULL DEFAULT 128 CHECK (graphics_cache_mib BETWEEN 32 AND 1024),
     stream_copy BOOLEAN NOT NULL DEFAULT FALSE CHECK (stream_copy IN (0, 1)),
     stream_copy_audio_track INTEGER NOT NULL DEFAULT 1 CHECK (stream_copy_audio_track BETWEEN 1 AND 64),
-    FOREIGN KEY (config_id) REFERENCES config(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE config_audio (
@@ -151,7 +149,7 @@ CREATE TABLE config_audio (
     loudness_output_max_correction_db REAL NOT NULL DEFAULT 3.0,
     loudness_output_gain_up_db_per_second REAL NOT NULL DEFAULT 0.1,
     loudness_output_gain_down_db_per_second REAL NOT NULL DEFAULT 0.25,
-    FOREIGN KEY (config_id) REFERENCES config(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE config_playlist (
@@ -159,7 +157,7 @@ CREATE TABLE config_playlist (
     day_start TEXT NOT NULL DEFAULT '05:59:25',
     length TEXT NOT NULL DEFAULT '24:00:00',
     infinit INTEGER NOT NULL DEFAULT 0,
-    FOREIGN KEY (config_id) REFERENCES config(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE config_storage (
@@ -167,7 +165,7 @@ CREATE TABLE config_storage (
     filler TEXT NOT NULL DEFAULT 'filler/filler.mp4',
     extensions TEXT NOT NULL DEFAULT 'mp4;mkv;webm',
     shuffle INTEGER NOT NULL DEFAULT 1,
-    FOREIGN KEY (config_id) REFERENCES config(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE config_text_presets (
@@ -196,14 +194,14 @@ CREATE TABLE config_text_presets (
     scroll_repeat INTEGER NOT NULL DEFAULT -1,
     fade_in_seconds REAL NOT NULL DEFAULT 0.0,
     fade_out_seconds REAL NOT NULL DEFAULT 0.0,
-    FOREIGN KEY (config_id) REFERENCES config(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE config_task (
     config_id INTEGER PRIMARY KEY,
     enable INTEGER NOT NULL DEFAULT 0,
     path TEXT NOT NULL DEFAULT '',
-    FOREIGN KEY (config_id) REFERENCES config(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE config_output (
@@ -241,11 +239,10 @@ CREATE TABLE config_output (
     encoding_source_id INTEGER,
     encoding_variant TEXT NOT NULL DEFAULT '',
     public_moq BOOLEAN NOT NULL DEFAULT 0,
-    forward_listener_id INTEGER
-    REFERENCES config_live_input(id) DEFERRABLE INITIALLY DEFERRED,
-    forward_mode TEXT NOT NULL DEFAULT 'auto'
-    CHECK (forward_mode IN ('auto', 'copy', 'transcode')),
-    FOREIGN KEY (config_id) REFERENCES config(id) ON UPDATE CASCADE ON DELETE CASCADE
+    forward_listener_id INTEGER REFERENCES config_live_input (id)
+    DEFERRABLE INITIALLY DEFERRED,
+    forward_mode TEXT NOT NULL DEFAULT 'auto' CHECK (forward_mode IN ('auto', 'copy', 'transcode')),
+    FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE config_recording (
@@ -266,15 +263,15 @@ CREATE TABLE config_recording (
     audio_bitrate INTEGER NOT NULL DEFAULT 128,
     audio_options TEXT NOT NULL DEFAULT '{}',
     surround_audio INTEGER NOT NULL DEFAULT 0 CHECK (surround_audio IN (0, 1)),
-    FOREIGN KEY (config_id) REFERENCES config(id) ON UPDATE CASCADE ON DELETE CASCADE,
-    FOREIGN KEY (source_output_id) REFERENCES config_output(id) ON UPDATE CASCADE ON DELETE SET NULL
+    FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE,
+    FOREIGN KEY (source_output_id) REFERENCES config_output (id) ON UPDATE CASCADE ON DELETE SET NULL
 );
 
 CREATE TABLE config_source (
     config_id INTEGER PRIMARY KEY,
     demuxer_options TEXT NOT NULL DEFAULT '{}',
     protocol_options TEXT NOT NULL DEFAULT '{}',
-    FOREIGN KEY (config_id) REFERENCES config(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE config_live_input (
@@ -286,15 +283,15 @@ CREATE TABLE config_live_input (
     backend TEXT NOT NULL,
     identifier TEXT NOT NULL DEFAULT '',
     options TEXT NOT NULL DEFAULT '{}',
-    takeover_mode TEXT NOT NULL DEFAULT 'manual'
-        CHECK (takeover_mode IN ('manual', 'external_trigger', 'signal_presence', 'connection', 'duration')),
+    takeover_mode TEXT NOT NULL DEFAULT 'manual' CHECK (
+        takeover_mode IN ('manual', 'external_trigger', 'signal_presence', 'connection', 'duration')
+    ),
     signal_loss_grace_seconds REAL NOT NULL DEFAULT 5.0 CHECK (signal_loss_grace_seconds >= 0),
     max_duration_seconds REAL NOT NULL DEFAULT 0 CHECK (max_duration_seconds >= 0),
     demuxer_options TEXT NOT NULL DEFAULT '{}',
-    idle_timeout_ms INTEGER NOT NULL DEFAULT 2000
-    CHECK (idle_timeout_ms BETWEEN 1 AND 4294967295),
+    idle_timeout_ms INTEGER NOT NULL DEFAULT 2000 CHECK (idle_timeout_ms BETWEEN 1 AND 4294967295),
     auto_takeover INTEGER NOT NULL DEFAULT 1 CHECK (auto_takeover IN (0, 1)),
-    FOREIGN KEY (config_id) REFERENCES config(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE config_output_audio (
@@ -311,7 +308,7 @@ CREATE TABLE config_output_audio (
     bitrate INTEGER,
     encoder_options TEXT NOT NULL DEFAULT '{}',
     channel_map TEXT NOT NULL DEFAULT '{}',
-    FOREIGN KEY (output_id) REFERENCES config_output(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    FOREIGN KEY (output_id) REFERENCES config_output (id) ON UPDATE CASCADE ON DELETE CASCADE,
     UNIQUE (output_id, position)
 );
 
@@ -334,19 +331,23 @@ CREATE TABLE config_graphics_schedule (
     channel_id INTEGER NOT NULL,
     layer_id INTEGER NOT NULL,
     position INTEGER NOT NULL CHECK (position >= 0),
-    appointment TEXT NOT NULL CHECK (json_valid(appointment) AND json_type(appointment) = 'object'),
+    appointment TEXT NOT NULL CHECK (
+        json_valid (appointment)
+        AND json_type (appointment) = 'object'
+    ),
     PRIMARY KEY (channel_id, layer_id, position),
-    FOREIGN KEY (channel_id, layer_id)
-        REFERENCES config_graphics(channel_id, layer_id) ON DELETE CASCADE
+    FOREIGN KEY (channel_id, layer_id) REFERENCES config_graphics (channel_id, layer_id) ON DELETE CASCADE
 );
 
-CREATE INDEX auth_refresh_tokens_family_idx ON auth_refresh_tokens(family_id);
+CREATE INDEX auth_refresh_tokens_family_idx ON auth_refresh_tokens (family_id);
 
-CREATE INDEX auth_refresh_tokens_expiry_idx ON auth_refresh_tokens(expires_at);
+CREATE INDEX auth_refresh_tokens_expiry_idx ON auth_refresh_tokens (expires_at);
 
-CREATE UNIQUE INDEX auth_user_channels_unique ON auth_user_channels(channel_id, user_id);
+CREATE UNIQUE INDEX auth_user_channels_unique ON auth_user_channels (channel_id, user_id);
 
-CREATE UNIQUE INDEX config_text_presets_one_persistent ON config_text_presets(config_id) WHERE persistent = 1;
+CREATE UNIQUE INDEX config_text_presets_one_persistent ON config_text_presets (config_id)
+WHERE
+    persistent = 1;
 
 CREATE INDEX config_live_input_channel_order ON config_live_input (config_id, priority DESC, id);
 
@@ -356,63 +357,189 @@ WHERE
 
 CREATE INDEX config_output_active ON config_output (config_id, active, priority, id);
 
-INSERT INTO "auth_roles" (id, name) VALUES
+INSERT INTO
+    "auth_roles" (id, name)
+VALUES
     (1, 'global_admin'),
     (2, 'channel_admin'),
     (3, 'user'),
     (4, 'guest');
 
-INSERT INTO "channels" (id, name, preview_url) VALUES
+INSERT INTO
+    "channels" (id, name, preview_url)
+VALUES
     (1, 'Channel 1', 'http://127.0.0.1:8787/public/1/live/stream.m3u8');
 
-INSERT INTO "config" (id, channel_id) VALUES
+INSERT INTO
+    "config" (id, channel_id)
+VALUES
     (1, 1);
 
-INSERT INTO "config_general" (config_id) VALUES
+INSERT INTO
+    "config_general" (config_id)
+VALUES
     (1);
 
-INSERT INTO "config_mail" (config_id) VALUES
+INSERT INTO
+    "config_mail" (config_id)
+VALUES
     (1);
 
-INSERT INTO "config_notification" (config_id) VALUES
+INSERT INTO
+    "config_notification" (config_id)
+VALUES
     (1);
 
-INSERT INTO "config_logging" (config_id) VALUES
+INSERT INTO
+    "config_logging" (config_id)
+VALUES
     (1);
 
-INSERT INTO "config_processing" (config_id) VALUES
+INSERT INTO
+    "config_processing" (config_id)
+VALUES
     (1);
 
-INSERT INTO "config_audio" (config_id, loudness_enable) VALUES
+INSERT INTO
+    "config_audio" (config_id, loudness_enable)
+VALUES
     (1, 1);
 
-INSERT INTO "config_playlist" (config_id) VALUES
+INSERT INTO
+    "config_playlist" (config_id)
+VALUES
     (1);
 
-INSERT INTO "config_storage" (config_id) VALUES
+INSERT INTO
+    "config_storage" (config_id)
+VALUES
     (1);
 
-INSERT INTO "config_text_presets" (id, config_id, name, text, use_filename, position_y, background_enabled, scroll_direction, fade_in_seconds, fade_out_seconds) VALUES
-    (1, 1, 'Default', 'Welcome to ffplayout messenger!', 0, 'center', 0, 'none', 0.0, 0.0),
-    (2, 1, 'Bottom Text fade in', 'The upcoming event will be delayed by a few minutes.', 0, 'end:72', 1, 'none', 1.0, 1.0),
-    (3, 1, 'Scrolling Text', 'We have a very important announcement to make.', 0, 'end:72', 1, 'right_to_left', 0.0, 0.0),
+INSERT INTO
+    "config_text_presets" (
+        id,
+        config_id,
+        name,
+        text,
+        use_filename,
+        position_y,
+        background_enabled,
+        scroll_direction,
+        fade_in_seconds,
+        fade_out_seconds
+    )
+VALUES
+    (
+        1,
+        1,
+        'Default',
+        'Welcome to ffplayout messenger!',
+        0,
+        'center',
+        0,
+        'none',
+        0.0,
+        0.0
+    ),
+    (
+        2,
+        1,
+        'Bottom Text fade in',
+        'The upcoming event will be delayed by a few minutes.',
+        0,
+        'end:72',
+        1,
+        'none',
+        1.0,
+        1.0
+    ),
+    (
+        3,
+        1,
+        'Scrolling Text',
+        'We have a very important announcement to make.',
+        0,
+        'end:72',
+        1,
+        'right_to_left',
+        0.0,
+        0.0
+    ),
     (4, 1, 'Filename overlay', '', 1, 'end:72', 1, 'none', 0.0, 0.0);
 
-INSERT INTO "config_task" (config_id) VALUES
+INSERT INTO
+    "config_task" (config_id)
+VALUES
     (1);
 
-INSERT INTO "config_output" (id, config_id, active, name, stream_url, stream_type, hls_playlist_name, hls_segment_duration, hls_list_size, video_codec, video_options, audio_codec, audio_bitrate, priority, configured) VALUES
-    (1, 1, 1, 'hls', '', NULL, 'stream', 6, 600, 'libx264', '{"preset":"faster","rate_control":"crf","quality":"23","maxrate":"2400"}', 'aac', 128, 0, 1),
-    (2, 1, 0, 'stream', 'rtmp://127.0.0.1/live/stream', 'rtmp', NULL, NULL, NULL, 'libx264', '{"preset":"faster","rate_control":"crf","quality":"23","maxrate":"2400"}', 'aac', 128, 1, 0),
+INSERT INTO
+    "config_output" (
+        id,
+        config_id,
+        active,
+        name,
+        stream_url,
+        stream_type,
+        hls_playlist_name,
+        hls_segment_duration,
+        hls_list_size,
+        video_codec,
+        video_options,
+        audio_codec,
+        audio_bitrate,
+        priority,
+        configured
+    )
+VALUES
+    (
+        1,
+        1,
+        1,
+        'hls',
+        '',
+        NULL,
+        'stream',
+        6,
+        600,
+        'libx264',
+        '{"preset":"faster","rate_control":"crf","quality":"23","maxrate":"2400"}',
+        'aac',
+        128,
+        0,
+        1
+    ),
+    (
+        2,
+        1,
+        0,
+        'stream',
+        'rtmp://127.0.0.1/live/stream',
+        'rtmp',
+        NULL,
+        NULL,
+        NULL,
+        'libx264',
+        '{"preset":"faster","rate_control":"crf","quality":"23","maxrate":"2400"}',
+        'aac',
+        128,
+        1,
+        0
+    ),
     (3, 1, 0, 'desktop', '', NULL, NULL, NULL, NULL, NULL, '{}', NULL, NULL, 1, 0);
 
-INSERT INTO "config_recording" (config_id, path) VALUES
+INSERT INTO
+    "config_recording" (config_id, path)
+VALUES
     (1, '/var/lib/ffplayout/recordings/1');
 
-INSERT INTO "config_source" (config_id) VALUES
+INSERT INTO
+    "config_source" (config_id)
+VALUES
     (1);
 
-INSERT INTO "config_live_input" (id, config_id, priority, backend, identifier, takeover_mode) VALUES
+INSERT INTO
+    "config_live_input" (id, config_id, priority, backend, identifier, takeover_mode)
+VALUES
     (1, 1, 100, 'rtmp', 'rtmp://127.0.0.1:1936/live/stream', 'connection');
 
 CREATE TRIGGER config_live_input_priority_insert
@@ -440,19 +567,30 @@ END;
 CREATE TRIGGER auth_user_access_version_on_insert
 AFTER INSERT ON auth_user
 BEGIN
-    UPDATE auth_user SET access_version = random() WHERE id = NEW.id;
+UPDATE auth_user
+SET
+    access_version = random()
+WHERE
+    id = NEW.id;
+
 END;
 
 CREATE TRIGGER config_global_row_count
-BEFORE INSERT ON config_global
-WHEN (SELECT COUNT(*) FROM config_global) >= 1
+BEFORE INSERT ON config_global WHEN (
+    SELECT
+        COUNT(*)
+    FROM
+        config_global
+) >= 1
 BEGIN
-    SELECT RAISE(FAIL, 'Database is already initialized!');
+SELECT
+    RAISE (FAIL, 'Database is already initialized!');
+
 END;
 
 CREATE TABLE media_sources (
     id INTEGER PRIMARY KEY,
-    channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    channel_id INTEGER NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
     path TEXT NOT NULL CHECK (length(trim(path)) > 0),
     name TEXT NOT NULL CHECK (length(trim(name)) > 0),
     UNIQUE (channel_id, path)
@@ -460,29 +598,105 @@ CREATE TABLE media_sources (
 
 CREATE TABLE media_files (
     id INTEGER PRIMARY KEY,
-    source_id INTEGER NOT NULL REFERENCES media_sources(id) ON DELETE CASCADE,
-    filename TEXT NOT NULL CHECK (
-        length(trim(filename)) > 0
-        AND filename NOT GLOB '/*'
-        AND filename NOT GLOB '[A-Za-z]:*'
-        AND instr(filename, char(92)) = 0
-        AND instr('/' || filename || '/', '/../') = 0
-    ),
+    source_id INTEGER NOT NULL REFERENCES media_sources (id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
     name TEXT NOT NULL CHECK (length(trim(name)) > 0),
-    duration_ms INTEGER CHECK (duration_ms IS NULL OR (typeof(duration_ms) = 'integer' AND duration_ms >= 0)),
-    width INTEGER CHECK (width IS NULL OR (typeof(width) = 'integer' AND width > 0)),
-    height INTEGER CHECK (height IS NULL OR (typeof(height) = 'integer' AND height > 0)),
-    size_bytes INTEGER CHECK (size_bytes IS NULL OR (typeof(size_bytes) = 'integer' AND size_bytes >= 0)),
+    duration_ms INTEGER CHECK (duration_ms >= 0),
+    width INTEGER CHECK (width > 0),
+    height INTEGER CHECK (height > 0),
+    size_bytes INTEGER CHECK (size_bytes >= 0),
     file_hash TEXT NOT NULL CHECK (length(trim(file_hash)) > 0),
-    metadata TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(metadata) AND json_type(metadata) = 'object'),
+    thumbnail_path TEXT,
+    sprite_vtt_path TEXT,
+    metadata TEXT NOT NULL DEFAULT '{}' CHECK (
+        json_valid (metadata)
+        AND json_type (metadata) = 'object'
+    ),
     description TEXT NOT NULL DEFAULT '',
     UNIQUE (source_id, filename)
 );
 
 CREATE TABLE media_attributes (
     id INTEGER PRIMARY KEY,
-    file_id INTEGER NOT NULL REFERENCES media_files(id) ON DELETE CASCADE,
-    key TEXT NOT NULL CHECK (length(trim(key)) > 0),
-    value TEXT NOT NULL CHECK (json_valid(value)),
-    UNIQUE (file_id, key)
+    key TEXT NOT NULL UNIQUE CHECK (length(trim(key)) > 0),
+    name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+    input_type TEXT NOT NULL CHECK (
+        input_type IN (
+            'text',
+            'textarea',
+            'number',
+            'date',
+            'datetime-local',
+            'time',
+            'month',
+            'week',
+            'select',
+            'multiselect',
+            'checkbox',
+            'radio',
+            'range',
+            'color',
+            'email',
+            'tel',
+            'url',
+            'search',
+            'file',
+            'hidden',
+            'password'
+        )
+    ),
+    options TEXT NOT NULL DEFAULT '{}' CHECK (
+        json_valid (options)
+        AND json_type (options) = 'object'
+    )
+);
+
+CREATE TABLE media_file_attributes (
+    id INTEGER PRIMARY KEY,
+    file_id INTEGER NOT NULL REFERENCES media_files (id) ON DELETE CASCADE,
+    attribute_id INTEGER NOT NULL REFERENCES media_attributes (id) ON DELETE CASCADE,
+    value TEXT NOT NULL DEFAULT 'null' CHECK (json_valid (value)),
+    UNIQUE (file_id, attribute_id)
+);
+
+CREATE INDEX idx_media_file_attributes_attribute ON media_file_attributes (attribute_id);
+
+CREATE TABLE media_attribute_types (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE CHECK (length(trim(key)) > 0),
+    name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+    position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
+    fields TEXT NOT NULL DEFAULT '[]' CHECK (
+        json_valid (fields)
+        AND json_type (fields) = 'array'
+    )
+);
+
+CREATE TABLE media_attribute_entries (
+    id INTEGER PRIMARY KEY,
+    type_id INTEGER NOT NULL REFERENCES media_attribute_types (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
+    values_json TEXT NOT NULL DEFAULT '{}' CHECK (
+        json_valid (values_json)
+        AND json_type (values_json) = 'object'
+    )
+);
+
+CREATE INDEX idx_media_attribute_entries_order ON media_attribute_entries (type_id, position, id);
+
+CREATE TABLE media_file_attribute_entries (
+    id INTEGER PRIMARY KEY,
+    file_id INTEGER NOT NULL REFERENCES media_files (id) ON DELETE CASCADE,
+    entry_id INTEGER NOT NULL REFERENCES media_attribute_entries (id) ON DELETE CASCADE,
+    UNIQUE (file_id, entry_id)
+);
+
+CREATE INDEX idx_media_file_attribute_entries_entry ON media_file_attribute_entries (entry_id);
+
+CREATE TABLE config_media (
+    channel_id INTEGER PRIMARY KEY REFERENCES channels (id) ON DELETE CASCADE,
+    filename_rules TEXT NOT NULL DEFAULT '[]' CHECK (
+        json_valid (filename_rules)
+        AND json_type (filename_rules) = 'array'
+    )
 );

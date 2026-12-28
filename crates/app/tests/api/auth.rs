@@ -6,6 +6,7 @@ use ffplayout::db::storage;
 async fn test_login() {
     let (_, manager, pool) = prepare_config().await;
     let app_state = AppState {
+        catalog_imports: Default::default(),
         auth_state: Arc::new(SseAuthState::default()),
         broadcaster: Broadcaster::create(manager.system.clone()),
         controller: Arc::new(RwLock::new(ChannelController::new())),
