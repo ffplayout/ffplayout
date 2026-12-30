@@ -155,7 +155,7 @@ function replaceCatalogFile(file: CatalogFile) {
             <div
                 v-if="!configStore.playout.playlist.infinit && (openedTemplates || showContinuation)"
                 v-show="showTemplates || showContinuation"
-                class="flex max-h-[55%] shrink-0 flex-col gap-3 overflow-y-auto [&>*]:shrink-0"
+                class="flex max-h-[55%] shrink-0 flex-col gap-3 overflow-y-auto *:shrink-0"
             >
                 <ScheduleTemplates
                     v-if="openedTemplates"
