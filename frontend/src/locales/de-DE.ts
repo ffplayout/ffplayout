@@ -198,6 +198,8 @@ export default {
         verificationSent: 'Ein Verifizierungscode wurde an deine E-Mail gesendet.',
     },
     button: {
+        menu: 'Menü',
+        theme: 'Farbschema wechseln',
         login: 'Anmelden',
         home: 'Start',
         player: 'Wiedergabe',
@@ -222,6 +224,8 @@ export default {
         wrongCode: 'Falscher Verifizierungscode!',
     },
     system: {
+        title: 'Systemstatus',
+        language: 'Sprache',
         stale: 'Keine aktuellen Systemdaten. Die zuletzt empfangenen Werte werden angezeigt.',
         cpu: 'CPU',
         cores: 'Kerne',
@@ -241,6 +245,7 @@ export default {
         free: 'Frei',
     },
     control: {
+        remaining: 'Restzeit',
         noClip: 'Es wird kein Clip abgespielt',
         ingest: 'Live-Übertragung',
         liveReady: 'Bereit',
@@ -336,7 +341,8 @@ export default {
         cuts: 'Schnitte',
     },
     mediaLibrary: {
-        exclusionSaveFailed: 'Dateinamenregeln gespeichert. Ordnerausschlüsse konnten nicht gespeichert werden. {error}',
+        exclusionSaveFailed:
+            'Dateinamenregeln gespeichert. Ordnerausschlüsse konnten nicht gespeichert werden. {error}',
         discardChanges: 'Ungespeicherte Änderungen verwerfen?',
         fileDate: 'Dateidatum',
         editFile: 'Katalogeintrag bearbeiten',
@@ -437,6 +443,9 @@ export default {
         recursive: 'Rekursiv',
     },
     message: {
+        preset: 'Voreinstellung',
+        useFilename: 'Dateinamen des Clips verwenden',
+        repeatHelp: '−1 für endlos, 0 für einmal',
         font: 'Schriftart',
         weight: 'Schriftstärke',
         weightNormal: 'Normal',
@@ -476,6 +485,9 @@ export default {
         sendFailed: 'Senden fehlgeschlagen...',
     },
     log: {
+        level: 'Protokollstufe',
+        empty: 'Keine passenden Einträge',
+        failed: 'Protokoll konnte nicht geladen werden.',
         download: 'Protokoll herunterladen',
         reload: 'Neu laden',
     },
@@ -727,6 +739,7 @@ export default {
         mailInterval:
             'Das Intervall bezieht sich auf die Anzahl der Sekunden, bis eine neue E-Mail gesendet wird; der Wert muss in 10er-Schritten und nicht unter 30 Sekunden liegen.',
         logHelp: 'Verhalten der Protokollierung anpassen.',
+        detectSilence: 'Stille erkennen',
         logDetect:
             'Protokolliert einen Fehler, wenn während der Validierung 15 Sekunden lang kein Audiosignal erkannt wird.',
         logIgnore:
@@ -777,6 +790,7 @@ export default {
         playlistDayStart:
             'Zu welcher Zeit die Playlist starten soll; lasse es leer, wenn die Playlist immer von Anfang an starten soll.',
         playlistLength: 'Ziel-Länge der Playlist; wenn es leer ist, wird die reale Länge nicht berücksichtigt.',
+        loopPlaylist: 'Endloswiedergabe',
         playlistInfinit: 'Eine einzelne Playlist-Datei endlos wiederholen.',
         storageHelp: 'Speichereinstellungen, die Standorte sind relativ zum Kanal-Speicher.',
         storageFiller:

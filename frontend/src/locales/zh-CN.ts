@@ -191,6 +191,8 @@ export default {
         verificationSent: '验证码已发送到您的邮箱。',
     },
     button: {
+        menu: '菜单',
+        theme: '切换主题',
         login: '登录',
         home: '首页',
         player: '播放器',
@@ -215,6 +217,8 @@ export default {
         wrongCode: '验证码不正确！',
     },
     system: {
+        title: '系统状态',
+        language: '语言',
         stale: '暂未收到新的系统数据，当前显示上次收到的数值。',
         cpu: 'CPU',
         cores: '核心数',
@@ -234,6 +238,7 @@ export default {
         free: '可用',
     },
     control: {
+        remaining: '剩余时间',
         noClip: '当前没有片段在播放',
         ingest: '直播接入',
         liveReady: '就绪',
@@ -426,6 +431,9 @@ export default {
         recursive: '递归',
     },
     message: {
+        preset: '预设',
+        useFilename: '使用片段文件名',
+        repeatHelp: '−1 表示无限循环，0 表示一次',
         font: '字体',
         weight: '字重',
         weightNormal: '常规',
@@ -465,6 +473,9 @@ export default {
         sendFailed: '发送失败...',
     },
     log: {
+        level: '日志级别',
+        empty: '没有匹配的记录',
+        failed: '无法加载日志。',
         download: '下载日志文件',
         reload: '刷新',
     },
@@ -699,6 +710,7 @@ export default {
         mailHelp: `将错误消息发送到邮箱，例如片段缺失、节目单缺失或格式无效等。不需要此功能请将收件人留空。`,
         mailInterval: '邮件之间的最小间隔，单位为秒。请使用 10 的增量，最小 30 秒。',
         logHelp: '调整日志行为。',
+        detectSilence: '检测静音',
         logDetect: '校验过程中若音频声道静音达 15 秒，记录一条错误日志。',
         logIgnore: '忽略包含以下任意字符串的日志行。多个字符串用分号分隔。',
         processingHelp: '所有片段共用的视频处理设置。',
@@ -743,6 +755,7 @@ export default {
         playlistHelp: '节目单处理。',
         playlistDayStart: '节目单的开始时间；若希望节目单总是从头开始播放，请留空。',
         playlistLength: '节目单目标时长；留空则不考虑实际时长。',
+        loopPlaylist: '循环播放节目单',
         playlistInfinit: '无限循环单个节目单文件。',
         storageHelp: '存储设置，位置均相对于频道存储。',
         storageFiller: '垫片用于替换缺失文件并填充剩余节目时间。指定相对于频道存储的文件或文件夹，需要时会重复播放。',

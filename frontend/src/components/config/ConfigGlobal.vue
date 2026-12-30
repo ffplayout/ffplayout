@@ -75,73 +75,94 @@ async function save() {
 </script>
 
 <template>
-    <div v-if="authStore.role === 'global_admin'" class="w-full max-w-200">
-        <h2 class="pt-3 text-3xl">{{ t('config.global') }}</h2>
-        <form v-if="!loading" class="mt-5 flex flex-col gap-1" @submit.prevent="save">
-            <h3 class="text-xl">{{ t('config.smtp') }}</h3>
-            <fieldset class="fieldset">
-                <legend class="fieldset-legend">{{ t('config.smtpServer') }}</legend>
-                <input v-model="settings.smtp_server" type="text" class="input w-full" name="smtp_server" />
-            </fieldset>
-            <fieldset class="fieldset">
-                <legend class="fieldset-legend">{{ t('config.smtpUser') }}</legend>
-                <input v-model="settings.smtp_user" type="text" class="input w-full" name="smtp_user" />
-            </fieldset>
-            <fieldset class="fieldset">
-                <legend class="fieldset-legend">{{ t('config.smtpPassword') }}</legend>
-                <input
-                    v-model="smtpPassword"
-                    type="password"
-                    class="input w-full"
-                    :placeholder="
-                        settings.smtp_password_set ? t('config.passwordConfigured') : t('config.placeholderPass')
-                    "
-                />
-            </fieldset>
-            <fieldset class="fieldset">
-                <legend class="fieldset-legend">{{ t('config.smtpPort') }}</legend>
-                <input v-model.number="settings.smtp_port" type="number" min="1" max="65535" class="input w-full" />
-            </fieldset>
-            <fieldset class="fieldset mt-2">
-                <label class="fieldset-label text-base-content">
-                    <input v-model="settings.smtp_starttls" type="checkbox" class="checkbox" />
-                    {{ t('config.smtpStarttls') }}
-                </label>
-            </fieldset>
-
-            <h3 class="mt-6 text-xl">{{ t('config.notification') }}</h3>
-            <fieldset class="fieldset">
-                <legend class="fieldset-legend">{{ t('config.notificationServer') }}</legend>
-                <input
-                    v-model="settings.notification_server"
-                    type="url"
-                    name="notification_server"
-                    placeholder="https://push.example.org"
-                    class="input w-full"
-                />
-            </fieldset>
-            <fieldset class="fieldset">
-                <legend class="fieldset-legend">{{ t('config.notificationToken') }}</legend>
-                <input
-                    v-model="notificationToken"
-                    type="password"
-                    class="input w-full"
-                    :placeholder="
-                        settings.notification_token_set ? t('config.tokenConfigured') : t('config.placeholderToken')
-                    "
-                />
-            </fieldset>
-
-            <div class="my-5 flex gap-1">
-                <button
-                    type="submit"
-                    class="btn"
-                    :class="isChanged() ? 'btn-error' : 'btn-primary'"
-                    :disabled="!isChanged()"
-                >
+    <div v-if="authStore.role === 'global_admin'" class="grid min-w-0 gap-4">
+        <h1 class="media-title">{{ t('config.global') }}</h1>
+        <form v-if="!loading" class="grid gap-4" @submit.prevent="save">
+            <section class="media-panel settings-panel grid gap-x-4 gap-y-1 sm:grid-cols-2">
+                <div class="sm:col-span-2">
+                    <h2 class="settings-heading"><i class="bi-envelope" aria-hidden="true" />{{ t('config.smtp') }}</h2>
+                </div>
+                <fieldset class="fieldset">
+                    <legend class="fieldset-legend">{{ t('config.smtpServer') }}</legend>
+                    <input
+                        v-model="settings.smtp_server"
+                        type="text"
+                        class="input input-sm w-full"
+                        name="smtp_server"
+                    />
+                </fieldset>
+                <fieldset class="fieldset">
+                    <legend class="fieldset-legend">{{ t('config.smtpUser') }}</legend>
+                    <input v-model="settings.smtp_user" type="text" class="input input-sm w-full" name="smtp_user" />
+                </fieldset>
+                <fieldset class="fieldset">
+                    <legend class="fieldset-legend">{{ t('config.smtpPassword') }}</legend>
+                    <input
+                        v-model="smtpPassword"
+                        type="password"
+                        class="input input-sm w-full"
+                        :placeholder="
+                            settings.smtp_password_set ? t('config.passwordConfigured') : t('config.placeholderPass')
+                        "
+                    />
+                </fieldset>
+                <fieldset class="fieldset">
+                    <legend class="fieldset-legend">{{ t('config.smtpPort') }}</legend>
+                    <input
+                        v-model.number="settings.smtp_port"
+                        type="number"
+                        min="1"
+                        max="65535"
+                        class="input input-sm w-full"
+                    />
+                </fieldset>
+                <fieldset class="fieldset mt-2 sm:col-span-2">
+                    <label class="fieldset-label text-base-content">
+                        <input v-model="settings.smtp_starttls" type="checkbox" class="checkbox checkbox-sm" />
+                        {{ t('config.smtpStarttls') }}
+                    </label>
+                </fieldset>
+            </section>
+            <section class="media-panel settings-panel grid gap-x-4 gap-y-1 sm:grid-cols-2">
+                <div class="sm:col-span-2">
+                    <h2 class="settings-heading">
+                        <i class="bi-bell" aria-hidden="true" />{{ t('config.notification') }}
+                    </h2>
+                </div>
+                <fieldset class="fieldset">
+                    <legend class="fieldset-legend">{{ t('config.notificationServer') }}</legend>
+                    <input
+                        v-model="settings.notification_server"
+                        type="url"
+                        name="notification_server"
+                        placeholder="https://push.example.org"
+                        class="input input-sm w-full"
+                    />
+                </fieldset>
+                <fieldset class="fieldset">
+                    <legend class="fieldset-legend">{{ t('config.notificationToken') }}</legend>
+                    <input
+                        v-model="notificationToken"
+                        type="password"
+                        class="input input-sm w-full"
+                        :placeholder="
+                            settings.notification_token_set ? t('config.tokenConfigured') : t('config.placeholderToken')
+                        "
+                    />
+                </fieldset>
+            </section>
+            <div class="settings-actions">
+                <button type="submit" class="btn btn-sm btn-primary" :disabled="!isChanged()">
                     {{ t('config.save') }}
                 </button>
-                <button v-if="isChanged()" type="button" class="btn btn-primary text-xl" @click="getSettings">
+                <button
+                    v-if="isChanged()"
+                    type="button"
+                    class="btn btn-sm btn-square btn-ghost"
+                    :title="t('graphicsPage.resetEdits')"
+                    :aria-label="t('graphicsPage.resetEdits')"
+                    @click="getSettings"
+                >
                     <i class="bi-arrow-repeat" />
                 </button>
             </div>

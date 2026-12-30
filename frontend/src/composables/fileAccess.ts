@@ -24,10 +24,20 @@ export async function createFilePreviewUrl(
     signal?: AbortSignal,
     storageRelative = false,
 ): Promise<string> {
+    return (await createFilePreviewAccess(channelId, path, signal, storageRelative)).url
+}
+
+export async function createFilePreviewAccess(
+    channelId: number | undefined,
+    path: string,
+    signal?: AbortSignal,
+    storageRelative = false,
+) {
     if (!channelId) {
         throw new Error('Missing channel id')
     }
 
+    const requestedAt = Date.now()
     const token = await authFetch<FileAccessResponse>(`/api/file/${channelId}/access-token`, {
         method: 'POST',
         headers: {
@@ -40,7 +50,7 @@ export async function createFilePreviewUrl(
     const query = new URLSearchParams({ access: token.access })
     if (storageRelative) query.set('storage_relative', 'true')
 
-    return storageFileUrl(channelId, path, query)
+    return { url: storageFileUrl(channelId, path, query), expiresAt: requestedAt + token.expires_in_seconds * 1000 }
 }
 
 /** Playlist paths are storage-relative; browser names also include its current folder. */

@@ -73,14 +73,16 @@ async function save() {
 </script>
 
 <template>
-    <div class="bg-base-200 border border-base-content/30 rounded-box max-w-3xl mx-auto p-4">
-        <p class="mb-4 text-sm">{{ t('graphicsPage.settingsHelp') }}</p>
+    <div class="media-panel max-w-3xl p-4 sm:p-5">
+        <p class="mb-3 text-sm text-base-content/75">{{ t('graphicsPage.settingsHelp') }}</p>
         <form @submit.prevent="save">
             <p v-if="error" role="alert" class="text-error">{{ error }}</p>
             <p v-if="saved" role="status" class="text-success">{{ t('config.updatePlayoutSuccess') }}</p>
             <fieldset :disabled="!loaded || busy || auth.role === 'user'" class="grid gap-3">
                 <label class="fieldset">
-                    <span>{{ t('graphicsPage.animationCache') }}</span>
+                    <span class="flex items-center gap-2 text-base font-semibold"
+                        ><i class="bi-memory text-(--media-blue)" />{{ t('graphicsPage.animationCache') }}</span
+                    >
                     <input
                         v-model.number="cache"
                         type="number"
@@ -90,7 +92,9 @@ async function save() {
                         required
                         class="input input-sm w-36"
                     />
-                    <span class="text-xs">{{ t('graphicsPage.animationCacheHelp') }}</span>
+                    <span class="text-sm leading-relaxed text-base-content/75">{{
+                        t('graphicsPage.animationCacheHelp')
+                    }}</span>
                 </label>
                 <button type="submit" class="btn btn-sm btn-primary w-fit">{{ t('config.save') }}</button>
             </fieldset>

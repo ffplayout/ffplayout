@@ -193,260 +193,234 @@ async function submitMessage() {
 </script>
 <template>
     <div>
-        <div class="flex flex-col items-center pt-10 px-8">
-            <div class="mt-2 w-full max-w-4xl">
-                <div class="flex flex-col xs:flex-row w-full join">
-                    <div class="grow xs:max-w-72">
-                        <select
-                            v-model="selected"
-                            class="select select-primary select-sm w-full"
-                            @change="onChange($event)"
-                        >
-                            <option v-for="item in presets" :key="item.name">{{ item.name }}</option>
-                        </select>
-                    </div>
-                    <button
-                        class="btn btn-sm join-item btn-primary"
-                        :title="t('message.savePreset')"
-                        @click="savePreset()"
-                    >
-                        <i class="bi-cloud-upload" />
-                    </button>
-                    <button
-                        class="btn btn-sm join-item btn-primary"
-                        :title="t('message.newPreset')"
-                        @click="showCreateModal = true"
-                    >
-                        <i class="bi-file-plus" />
-                    </button>
-                    <button
-                        class="btn btn-sm join-item btn-primary"
-                        :title="t('message.delPreset')"
-                        @click="showDeleteModal = true"
-                    >
-                        <i class="bi-file-minus" />
-                    </button>
+        <div class="max-w-4xl">
+            <div class="media-panel mb-4 flex flex-wrap items-center gap-2 p-3">
+                <label for="preset" class="flex items-center gap-2 text-sm font-medium"
+                    ><i class="bi-bookmark text-(--media-blue)" />{{ t('message.preset') }}</label
+                >
+                <div class="min-w-28 flex-1">
+                    <select id="preset" v-model="selected" class="select select-sm w-full" @change="onChange($event)">
+                        <option v-for="item in presets" :key="item.name">{{ item.name }}</option>
+                    </select>
                 </div>
+                <button
+                    class="btn btn-sm btn-square btn-ghost text-base"
+                    :title="t('message.savePreset')"
+                    @click="savePreset()"
+                >
+                    <i class="bi-cloud-upload" />
+                </button>
+                <button
+                    class="btn btn-sm btn-square btn-ghost text-base"
+                    :title="t('message.newPreset')"
+                    @click="showCreateModal = true"
+                >
+                    <i class="bi-file-plus" />
+                </button>
+                <button
+                    class="btn btn-sm btn-square btn-ghost text-base text-[light-dark(#be2929,#ff9087)]"
+                    :title="t('message.delPreset')"
+                    @click="showDeleteModal = true"
+                >
+                    <i class="bi-file-minus" />
+                </button>
+            </div>
 
-                <form class="my-6 w-full" @submit.prevent="submitMessage">
+            <form class="grid gap-4" @submit.prevent="submitMessage">
+                <div class="media-panel grid min-w-0 gap-2 p-4">
                     <textarea
                         v-model="form.text"
                         class="textarea w-full"
-                        rows="6"
+                        rows="4"
                         :placeholder="t('message.placeholder')"
+                        :aria-label="t('message.placeholder')"
                     />
-
-                    <div class="mt-2 grid md:grid-cols-[minmax(0,1fr)_160px_auto_auto] gap-4">
-                        <fieldset class="fieldset">
-                            <legend class="fieldset-legend">{{ t('message.font') }}</legend>
-                            <select v-model="form.font_family" class="select select-sm w-full">
-                                <option
-                                    v-if="form.font_family && !fontFamilies.includes(form.font_family)"
-                                    :value="form.font_family"
-                                >
-                                    {{ form.font_family }}
-                                </option>
-                                <option v-for="family in fontFamilies" :key="family" :value="family">
-                                    {{ family }}
-                                </option>
-                            </select>
-                        </fieldset>
-                        <fieldset class="fieldset">
-                            <legend class="fieldset-legend">{{ t('message.weight') }}</legend>
-                            <select v-model="form.font_weight" class="select select-sm w-full">
-                                <option value="normal">{{ t('message.weightNormal') }}</option>
-                                <option value="semibold">{{ t('message.weightSemibold') }}</option>
-                                <option value="bold">{{ t('message.weightBold') }}</option>
-                            </select>
-                        </fieldset>
-                        <fieldset class="fieldset rounded-box">
-                            <label class="fieldset-label text-base-content">
-                                <input v-model="form.use_filename" type="checkbox" class="checkbox" />
-                                Use clip filename
+                    <div class="flex flex-wrap gap-x-5">
+                        <fieldset class="fieldset min-w-0">
+                            <label class="flex items-center gap-2 text-sm">
+                                <input v-model="form.use_filename" type="checkbox" class="checkbox checkbox-sm" />
+                                {{ t('message.useFilename') }}
                             </label>
                         </fieldset>
-                        <fieldset class="fieldset rounded-box">
-                            <label class="fieldset-label text-base-content">
+                        <fieldset class="fieldset min-w-0">
+                            <label class="flex items-center gap-2 text-sm">
                                 <input
                                     v-model="form.persistent"
                                     type="checkbox"
-                                    class="checkbox"
+                                    class="checkbox checkbox-sm"
                                     :disabled="form.id <= 0"
                                 />
                                 {{ t('message.persistent') }}
                             </label>
                         </fieldset>
                     </div>
-                    <fieldset v-if="form.use_filename" class="fieldset">
-                        <legend class="fieldset-legend">{{ t('message.filenameRegex') }}</legend>
+                    <fieldset v-if="form.use_filename" class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.filenameRegex') }}</legend>
                         <input v-model="form.filename_regex" type="text" class="input input-sm w-full" />
                     </fieldset>
-
-                    <div class="mt-2 grid xs:grid-cols-[auto_150px_150px] gap-4">
-                        <div class="grow">
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend">{{ t('message.xAxis') }}</legend>
-                                <input v-model="form.position_x" type="text" name="x" class="input input-sm w-full" />
-                            </fieldset>
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend">{{ t('message.yAxis') }}</legend>
-                                <input v-model="form.position_y" type="text" name="y" class="input input-sm w-full" />
-                            </fieldset>
-                        </div>
-
-                        <div class="xs:mt-8.5">
-                            <fieldset class="fieldset rounded-box w-full">
-                                <label class="fieldset-label text-base-content">
-                                    <input v-model="form.background_enabled" type="checkbox" class="checkbox" />
-                                    {{ t('message.showBox') }}
-                                </label>
-                            </fieldset>
-                            <fieldset class="fieldset mt-1">
-                                <legend class="fieldset-legend">{{ t('message.boxColor') }}</legend>
-                                <input
-                                    v-model="form.background_color"
-                                    type="color"
-                                    class="input input-sm w-full cursor-pointer"
-                                />
-                            </fieldset>
-                        </div>
-                        <fieldset class="fieldset mt-1 xs:mt-17.5">
-                            <legend class="fieldset-legend">{{ t('message.boxAlpha') }}</legend>
-                            <input
-                                v-model="form.background_opacity"
-                                type="number"
-                                min="0"
-                                max="1"
-                                step="0.01"
-                                class="input input-sm w-full"
-                                required
-                            />
+                </div>
+                <div class="media-panel grid min-w-0 grid-cols-2 gap-x-4 gap-y-2 p-4 lg:grid-cols-4">
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.font') }}</legend>
+                        <select v-model="form.font_family" class="select select-sm w-full">
+                            <option
+                                v-if="form.font_family && !fontFamilies.includes(form.font_family)"
+                                :value="form.font_family"
+                            >
+                                {{ form.font_family }}
+                            </option>
+                            <option v-for="family in fontFamilies" :key="family" :value="family">
+                                {{ family }}
+                            </option>
+                        </select>
+                    </fieldset>
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.weight') }}</legend>
+                        <select v-model="form.font_weight" class="select select-sm w-full">
+                            <option value="normal">{{ t('message.weightNormal') }}</option>
+                            <option value="semibold">{{ t('message.weightSemibold') }}</option>
+                            <option value="bold">{{ t('message.weightBold') }}</option>
+                        </select>
+                    </fieldset>
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.size') }}</legend>
+                        <input v-model="form.font_size" type="number" min="0" class="input input-sm w-full" required />
+                    </fieldset>
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.spacing') }}</legend>
+                        <input
+                            v-model="form.line_spacing"
+                            type="number"
+                            min="0"
+                            class="input input-sm w-full"
+                            required
+                        />
+                    </fieldset>
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.fontColor') }}</legend>
+                        <input v-model="form.text_color" type="color" class="input input-sm w-full cursor-pointer" />
+                    </fieldset>
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.fontAlpha') }}</legend>
+                        <input
+                            v-model="form.text_opacity"
+                            type="number"
+                            min="0"
+                            max="1"
+                            step="0.01"
+                            class="input input-sm w-full"
+                            required
+                        />
+                    </fieldset>
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.overallAlpha') }}</legend>
+                        <input
+                            v-model="form.opacity"
+                            type="number"
+                            min="0"
+                            max="1"
+                            step="0.01"
+                            class="input input-sm w-full"
+                            required
+                        />
+                    </fieldset>
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.borderWidth') }}</legend>
+                        <input
+                            v-model="form.background_padding"
+                            type="number"
+                            min="0"
+                            class="input input-sm w-full"
+                            required
+                        />
+                    </fieldset>
+                </div>
+                <div class="media-panel grid min-w-0 grid-cols-2 gap-x-4 gap-y-2 p-4 lg:grid-cols-4">
+                    <div class="col-span-full">
+                        <fieldset class="fieldset min-w-0">
+                            <label class="flex items-center gap-2 text-sm">
+                                <input v-model="form.background_enabled" type="checkbox" class="checkbox checkbox-sm" />
+                                {{ t('message.showBox') }}
+                            </label>
                         </fieldset>
                     </div>
-                    <div class="grid xs:grid-cols-[150px_150px_auto] gap-4 mt-2">
-                        <div>
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend">{{ t('message.size') }}</legend>
-                                <input
-                                    v-model="form.font_size"
-                                    type="number"
-                                    min="0"
-                                    class="input input-sm w-full"
-                                    required
-                                />
-                            </fieldset>
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend">{{ t('message.fontColor') }}</legend>
-                                <input
-                                    v-model="form.text_color"
-                                    type="color"
-                                    class="input input-sm w-full cursor-pointer"
-                                />
-                            </fieldset>
-                        </div>
-                        <div>
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend">{{ t('message.spacing') }}</legend>
-                                <input
-                                    v-model="form.line_spacing"
-                                    type="number"
-                                    min="0"
-                                    class="input input-sm w-full"
-                                    required
-                                />
-                            </fieldset>
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend">{{ t('message.fontAlpha') }}</legend>
-                                <input
-                                    v-model="form.text_opacity"
-                                    type="number"
-                                    min="0"
-                                    max="1"
-                                    step="0.01"
-                                    class="input input-sm w-full"
-                                    required
-                                />
-                            </fieldset>
-                        </div>
-
-                        <div class="grow">
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend">{{ t('message.overallAlpha') }}</legend>
-                                <input
-                                    v-model="form.opacity"
-                                    type="number"
-                                    min="0"
-                                    max="1"
-                                    step="0.01"
-                                    class="input input-sm w-full"
-                                    required
-                                />
-                            </fieldset>
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend">{{ t('message.borderWidth') }}</legend>
-                                <input
-                                    v-model="form.background_padding"
-                                    type="number"
-                                    min="0"
-                                    class="input input-sm w-full"
-                                    required
-                                />
-                            </fieldset>
-                        </div>
-                    </div>
-
-                    <div class="grid xs:grid-cols-4 gap-4 mt-2">
-                        <fieldset class="fieldset">
-                            <legend class="fieldset-legend">{{ t('message.scrolling') }}</legend>
-                            <select v-model="form.scroll_direction" class="select select-sm w-full">
-                                <option value="none">{{ t('message.scrollNone') }}</option>
-                                <option value="left_to_right">{{ t('message.scrollLeftToRight') }}</option>
-                                <option value="right_to_left">{{ t('message.scrollRightToLeft') }}</option>
-                            </select>
-                        </fieldset>
-                        <fieldset class="fieldset">
-                            <legend class="fieldset-legend">{{ t('message.speed') }}</legend>
-                            <input v-model="form.scroll_speed" type="number" min="1" class="input input-sm w-full" />
-                        </fieldset>
-                        <fieldset class="fieldset">
-                            <legend class="fieldset-legend">{{ t('message.repeat') }}</legend>
-                            <input v-model="form.scroll_repeat" type="number" min="-1" class="input input-sm w-full" />
-                            <p class="label">-1 endless, 0 once</p>
-                        </fieldset>
-                        <div class="grid grid-cols-2 gap-2">
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend">{{ t('message.fadeIn') }}</legend>
-                                <input
-                                    v-model="form.fade_in_seconds"
-                                    type="number"
-                                    min="0"
-                                    step="0.1"
-                                    class="input input-sm w-full"
-                                />
-                            </fieldset>
-                            <fieldset class="fieldset">
-                                <legend class="fieldset-legend">{{ t('message.fadeOut') }}</legend>
-                                <input
-                                    v-model="form.fade_out_seconds"
-                                    type="number"
-                                    min="0"
-                                    step="0.1"
-                                    class="input input-sm w-full"
-                                />
-                            </fieldset>
-                        </div>
-                    </div>
-
-                    <div class="mt-5">
-                        <button class="btn btn-primary send-btn" type="submit">{{ t('message.send') }}</button>
-                    </div>
-                </form>
-            </div>
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.boxColor') }}</legend>
+                        <input
+                            v-model="form.background_color"
+                            type="color"
+                            class="input input-sm w-full cursor-pointer"
+                        />
+                    </fieldset>
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.boxAlpha') }}</legend>
+                        <input
+                            v-model="form.background_opacity"
+                            type="number"
+                            min="0"
+                            max="1"
+                            step="0.01"
+                            class="input input-sm w-full"
+                            required
+                        />
+                    </fieldset>
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.xAxis') }}</legend>
+                        <input v-model="form.position_x" type="text" name="x" class="input input-sm w-full" />
+                    </fieldset>
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.yAxis') }}</legend>
+                        <input v-model="form.position_y" type="text" name="y" class="input input-sm w-full" />
+                    </fieldset>
+                </div>
+                <div class="media-panel grid min-w-0 grid-cols-2 gap-x-4 gap-y-2 p-4 lg:grid-cols-5">
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.scrolling') }}</legend>
+                        <select v-model="form.scroll_direction" class="select select-sm w-full">
+                            <option value="none">{{ t('message.scrollNone') }}</option>
+                            <option value="left_to_right">{{ t('message.scrollLeftToRight') }}</option>
+                            <option value="right_to_left">{{ t('message.scrollRightToLeft') }}</option>
+                        </select>
+                    </fieldset>
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.speed') }}</legend>
+                        <input v-model="form.scroll_speed" type="number" min="1" class="input input-sm w-full" />
+                    </fieldset>
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.repeat') }}</legend>
+                        <input v-model="form.scroll_repeat" type="number" min="-1" class="input input-sm w-full" />
+                        <p class="label">{{ t('message.repeatHelp') }}</p>
+                    </fieldset>
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.fadeIn') }}</legend>
+                        <input
+                            v-model="form.fade_in_seconds"
+                            type="number"
+                            min="0"
+                            step="0.1"
+                            class="input input-sm w-full"
+                        />
+                    </fieldset>
+                    <fieldset class="fieldset min-w-0">
+                        <legend class="fieldset-legend whitespace-normal">{{ t('message.fadeOut') }}</legend>
+                        <input
+                            v-model="form.fade_out_seconds"
+                            type="number"
+                            min="0"
+                            step="0.1"
+                            class="input input-sm w-full"
+                        />
+                    </fieldset>
+                </div>
+                <button class="btn btn-sm btn-primary justify-self-start" type="submit">
+                    <i class="bi-send" />{{ t('message.send') }}
+                </button>
+            </form>
         </div>
 
         <GenericModal :show="showCreateModal" :title="t('message.newPreset')" :modal-action="createNewPreset">
-            <fieldset class="fieldset">
-                <legend class="fieldset-legend">{{ t('message.name') }}</legend>
+            <fieldset class="fieldset min-w-0">
+                <legend class="fieldset-legend whitespace-normal">{{ t('message.name') }}</legend>
                 <input
                     v-model="newPresetName"
                     type="text"
@@ -458,6 +432,8 @@ async function submitMessage() {
         </GenericModal>
 
         <GenericModal
+            destructive
+            :confirm-label="t('player.delete')"
             :show="showDeleteModal"
             :title="t('message.delPreset')"
             :text="`${t('message.delText')}: ${selected}?`"

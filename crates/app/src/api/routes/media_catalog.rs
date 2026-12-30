@@ -361,7 +361,7 @@ pub async fn delete_catalog_file(
         None => None,
     };
 
-    if !remove_catalog_file(&state.pool, root.as_deref(), channel, file).await? {
+    if !remove_catalog_file(&state.pool, root.as_deref(), channel, file, None).await? {
         return Err(ServiceError::NotFound("Catalog file not found".into()));
     }
     Ok(axum::http::StatusCode::NO_CONTENT)

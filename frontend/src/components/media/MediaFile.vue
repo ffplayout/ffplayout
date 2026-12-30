@@ -5,7 +5,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { authFetch } from '@/composables/authFetch'
 import { useAuth } from '@/stores/auth'
-import { createFilePreviewUrl } from '@/composables/fileAccess'
+import { createFilePreviewAccess, createFilePreviewUrl } from '@/composables/fileAccess'
 import { stringFormatter } from '@/composables/helper'
 import {
     catalogValue,
@@ -80,6 +80,7 @@ async function changeFile(method: 'PUT' | 'DELETE') {
 }
 
 const thumbnail = ref('')
+const player = ref<InstanceType<typeof VideoPlayer>>()
 const preview = ref('')
 const previewError = ref('')
 const source = computed(() => {
@@ -127,7 +128,11 @@ watch(
 
         const controller = new AbortController()
         const { signal } = controller
-        onCleanup(() => controller.abort())
+        let renewal: ReturnType<typeof setTimeout> | undefined
+        onCleanup(() => {
+            controller.abort()
+            clearTimeout(renewal)
+        })
         const loadPoster = async () => {
             if (!poster) return
 
@@ -142,11 +147,31 @@ watch(
             if (!previewType.value) return
 
             try {
-                const url = await createFilePreviewUrl(id, path, signal, true)
-                if (!signal.aborted) preview.value = url
+                const { url, expiresAt } = await createFilePreviewAccess(id, path, signal, true)
+                if (signal.aborted || started()) return
+                preview.value = url
+                const remaining = expiresAt - Date.now()
+                if (remaining > 0) {
+                    renewal = setTimeout(renew, remaining - Math.min(30_000, remaining / 10))
+                }
             } catch (reason) {
                 if (!signal.aborted) previewError.value = String(reason)
             }
+        }
+
+        // With preload disabled the first request can come long after the page was opened.
+        // Never replace a source that is playing or already has a playback position.
+        function started() {
+            const media = player.value?.media
+            return media && (!media.paused || media.readyState > 0 || media.currentTime > 0)
+        }
+        function renew() {
+            if (signal.aborted || started()) return
+            if (document.hidden) {
+                document.addEventListener('visibilitychange', renew, { once: true, signal })
+                return
+            }
+            void loadPlayer()
         }
 
         await Promise.all([loadPoster(), loadPlayer()])
@@ -193,6 +218,7 @@ watch(
                 <div v-if="previewType || thumbnail" class="min-w-0 overflow-hidden rounded-xl">
                     <VideoPlayer
                         v-if="preview"
+                        ref="player"
                         :src="preview"
                         :type="previewType"
                         :audio="previewType.startsWith('audio/')"
@@ -201,7 +227,7 @@ watch(
                     />
                     <img
                         v-else-if="thumbnail"
-                        class="w-full aspect-video rounded-sm object-contain bg-base-200"
+                        class="w-full aspect-video object-contain bg-base-200"
                         :src="thumbnail"
                         :alt="data.name"
                     />

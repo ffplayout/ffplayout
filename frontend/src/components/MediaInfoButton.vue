@@ -179,15 +179,11 @@ onBeforeUnmount(close)
             :title="t('mediaInfo.title')"
             :show="true"
             hide-buttons
-            class="media-ui backdrop-blur-xs [&>div]:rounded-2xl"
-            role="dialog"
-            aria-modal="true"
-            :aria-label="t('mediaInfo.title')"
+            scrollable
             max-width="46rem"
-            panel-width="100%"
             :modal-action="close"
         >
-            <div class="max-h-[calc(100dvh-9rem)] overflow-y-auto overscroll-contain space-y-4">
+            <div class="space-y-4">
                 <p class="flex items-start gap-2 text-sm text-base-content/75">
                     <i class="bi-folder2-open text-(--media-blue)" aria-hidden="true" />
                     <span class="wrap-anywhere">{{ info?.path || source }}</span>

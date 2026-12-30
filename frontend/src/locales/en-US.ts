@@ -196,6 +196,8 @@ export default {
         verificationSent: 'A verification code was sent to your email.',
     },
     button: {
+        menu: 'Menu',
+        theme: 'Toggle theme',
         login: 'Log in',
         home: 'Home',
         player: 'Player',
@@ -220,6 +222,8 @@ export default {
         wrongCode: 'Incorrect verification code!',
     },
     system: {
+        title: 'System status',
+        language: 'Language',
         stale: 'No recent system data. Showing the last received values.',
         cpu: 'CPU',
         cores: 'Cores',
@@ -239,6 +243,7 @@ export default {
         free: 'Free',
     },
     control: {
+        remaining: 'Remaining',
         noClip: 'No clip is playing',
         ingest: 'Live ingest',
         liveReady: 'Ready',
@@ -433,6 +438,9 @@ export default {
         recursive: 'Recursive',
     },
     message: {
+        preset: 'Preset',
+        useFilename: 'Use clip filename',
+        repeatHelp: '−1 for continuous, 0 for once',
         font: 'Font',
         weight: 'Weight',
         weightNormal: 'Normal',
@@ -472,6 +480,9 @@ export default {
         sendFailed: 'Sending failed...',
     },
     log: {
+        level: 'Log level',
+        empty: 'No matching entries',
+        failed: 'Could not load the log.',
         download: 'Download log file',
         reload: 'Reload',
     },
@@ -714,6 +725,7 @@ export default {
         mailInterval:
             'Minimum interval between emails, in seconds. Use increments of 10, with a minimum of 30 seconds.',
         logHelp: 'Adjust logging behavior.',
+        detectSilence: 'Detect silence',
         logDetect: 'Logs an error message if the audio line is silent for 15 seconds during the validation process.',
         logIgnore: 'Ignore log lines containing any of these strings. Separate multiple strings with semicolons.',
         processingHelp: 'Shared video processing settings for all clips.',
@@ -761,6 +773,7 @@ export default {
         playlistDayStart:
             'At what time the playlist should start; leave it blank if the playlist should always start at the beginning.',
         playlistLength: 'Target length of the playlist; when it is blank, the real length will not be considered.',
+        loopPlaylist: 'Loop playlist',
         playlistInfinit: 'Loop a single playlist file infinitely.',
         storageHelp: 'Storage settings, locations are relative to channel storage.',
         storageFiller:

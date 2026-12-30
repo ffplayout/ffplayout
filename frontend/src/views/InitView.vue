@@ -83,98 +83,145 @@ async function submit() {
 </script>
 
 <template>
-    <div class="w-full min-h-screen flex justify-center py-10 px-4">
-        <div class="w-full max-w-200">
-            <h1 class="text-4xl">ffplayout</h1>
-            <h2 class="mt-2 text-2xl">{{ t('setup.title') }}</h2>
-            <form v-if="!loading" class="mt-8 flex flex-col gap-1" @submit.prevent="submit">
-                <h3 class="text-xl">{{ t('config.global') }}</h3>
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('config.logsPath') }}</legend>
-                    <input v-model="form.logs" name="logs" type="text" class="input w-full" required />
-                </fieldset>
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('config.playlistPath') }}</legend>
-                    <input v-model="form.playlists" name="playlists" type="text" class="input w-full" required />
-                </fieldset>
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('config.publicPath') }}</legend>
-                    <input v-model="form.public" name="public" type="text" class="input w-full" required />
-                </fieldset>
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('config.storagePath') }}</legend>
-                    <input v-model="form.storage" name="storage" type="text" class="input w-full" required />
-                </fieldset>
-                <fieldset class="fieldset mt-2">
-                    <label class="fieldset-label text-base-content">
-                        <input v-model="form.shared" type="checkbox" class="checkbox" />
-                        {{ t('config.sharedStorage') }}
-                    </label>
-                </fieldset>
+    <div class="media-ui workspace-controls settings-ui min-h-dvh bg-base-100 py-8 px-4">
+        <div class="mx-auto max-w-3xl">
+            <h1 class="media-title flex items-center gap-3">
+                <img src="@/assets/images/ffplayout-small.png" width="32" height="32" alt="ffplayout" />{{
+                    t('setup.title')
+                }}
+            </h1>
+            <form v-if="!loading" class="mt-5 grid gap-4" @submit.prevent="submit">
+                <section class="media-panel settings-panel grid gap-x-4 gap-y-1 sm:grid-cols-2">
+                    <div class="sm:col-span-2">
+                        <h2 class="settings-heading">
+                            <i class="bi-folder2" aria-hidden="true" />{{ t('config.global') }}
+                        </h2>
+                    </div>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend">{{ t('config.logsPath') }}</legend>
+                        <input v-model="form.logs" name="logs" type="text" class="input input-sm w-full" required />
+                    </fieldset>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend">{{ t('config.playlistPath') }}</legend>
+                        <input
+                            v-model="form.playlists"
+                            name="playlists"
+                            type="text"
+                            class="input input-sm w-full"
+                            required
+                        />
+                    </fieldset>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend">{{ t('config.publicPath') }}</legend>
+                        <input v-model="form.public" name="public" type="text" class="input input-sm w-full" required />
+                    </fieldset>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend">{{ t('config.storagePath') }}</legend>
+                        <input
+                            v-model="form.storage"
+                            name="storage"
+                            type="text"
+                            class="input input-sm w-full"
+                            required
+                        />
+                    </fieldset>
+                    <fieldset class="fieldset mt-2 sm:col-span-2">
+                        <label class="fieldset-label text-base-content">
+                            <input v-model="form.shared" type="checkbox" class="checkbox checkbox-sm" />
+                            {{ t('config.sharedStorage') }}
+                        </label>
+                    </fieldset>
+                </section>
+                <section class="media-panel settings-panel grid gap-x-4 gap-y-1 sm:grid-cols-2">
+                    <div class="sm:col-span-2">
+                        <h2 class="settings-heading">
+                            <i class="bi-envelope" aria-hidden="true" />{{ t('config.smtp') }}
+                        </h2>
+                    </div>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend">{{ t('config.smtpServer') }}</legend>
+                        <input
+                            v-model="form.smtp_server"
+                            name="smtp_server"
+                            type="text"
+                            class="input input-sm w-full"
+                        />
+                    </fieldset>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend">{{ t('config.smtpUser') }}</legend>
+                        <input v-model="form.smtp_user" name="smtp_user" type="text" class="input input-sm w-full" />
+                    </fieldset>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend">{{ t('config.smtpPassword') }}</legend>
+                        <input v-model="form.smtp_password" type="password" class="input input-sm w-full" />
+                    </fieldset>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend">{{ t('config.smtpPort') }}</legend>
+                        <input
+                            v-model.number="form.smtp_port"
+                            type="number"
+                            min="1"
+                            max="65535"
+                            class="input input-sm w-full"
+                        />
+                    </fieldset>
+                    <fieldset class="fieldset mt-2 sm:col-span-2">
+                        <label class="fieldset-label text-base-content">
+                            <input v-model="form.smtp_starttls" type="checkbox" class="checkbox checkbox-sm" />
+                            {{ t('config.smtpStarttls') }}
+                        </label>
+                    </fieldset>
+                </section>
+                <section class="media-panel settings-panel grid gap-x-4 gap-y-1 sm:grid-cols-2">
+                    <div class="sm:col-span-2">
+                        <h2 class="settings-heading">
+                            <i class="bi-person-gear" aria-hidden="true" />{{ t('setup.admin') }}
+                        </h2>
+                    </div>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend">{{ t('input.username') }}</legend>
+                        <input
+                            v-model="form.username"
+                            name="username"
+                            type="text"
+                            class="input input-sm w-full"
+                            required
+                        />
+                    </fieldset>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend">{{ t('user.mail') }}</legend>
+                        <input v-model="form.mail" name="mail" type="email" class="input input-sm w-full" required />
+                    </fieldset>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend">{{ t('input.password') }}</legend>
+                        <input v-model="form.password" type="password" class="input input-sm w-full" required />
+                    </fieldset>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend">{{ t('setup.confirmPassword') }}</legend>
+                        <input v-model="confirmPassword" type="password" class="input input-sm w-full" required />
+                    </fieldset>
+                    <fieldset class="fieldset mt-2 sm:col-span-2">
+                        <label class="fieldset-label text-base-content">
+                            <input v-model="form.two_factor" type="checkbox" class="checkbox checkbox-sm" />
+                            {{ t('user.twoFactor') }}
+                        </label>
+                    </fieldset>
 
-                <h3 class="mt-6 text-xl">{{ t('config.smtp') }}</h3>
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('config.smtpServer') }}</legend>
-                    <input v-model="form.smtp_server" name="smtp_server" type="text" class="input w-full" />
-                </fieldset>
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('config.smtpUser') }}</legend>
-                    <input v-model="form.smtp_user" name="smtp_user" type="text" class="input w-full" />
-                </fieldset>
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('config.smtpPassword') }}</legend>
-                    <input v-model="form.smtp_password" type="password" class="input w-full" />
-                </fieldset>
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('config.smtpPort') }}</legend>
-                    <input v-model.number="form.smtp_port" type="number" min="1" max="65535" class="input w-full" />
-                </fieldset>
-                <fieldset class="fieldset mt-2">
-                    <label class="fieldset-label text-base-content">
-                        <input v-model="form.smtp_starttls" type="checkbox" class="checkbox" />
-                        {{ t('config.smtpStarttls') }}
-                    </label>
-                </fieldset>
-
-                <h3 class="mt-6 text-xl">{{ t('setup.admin') }}</h3>
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('input.username') }}</legend>
-                    <input v-model="form.username" name="username" type="text" class="input w-full" required />
-                </fieldset>
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('user.mail') }}</legend>
-                    <input v-model="form.mail" name="mail" type="email" class="input w-full" required />
-                </fieldset>
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('input.password') }}</legend>
-                    <input v-model="form.password" type="password" class="input w-full" required />
-                </fieldset>
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('setup.confirmPassword') }}</legend>
-                    <input v-model="confirmPassword" type="password" class="input w-full" required />
-                </fieldset>
-                <fieldset class="fieldset mt-2">
-                    <label class="fieldset-label text-base-content">
-                        <input v-model="form.two_factor" type="checkbox" class="checkbox" />
-                        {{ t('user.twoFactor') }}
-                    </label>
-                </fieldset>
-
-                <fieldset v-if="tokenRequired" class="fieldset mt-2">
-                    <legend class="fieldset-legend">{{ t('setup.token') }}</legend>
-                    <input
-                        v-model="form.setup_token"
-                        name="setup_token"
-                        type="text"
-                        class="input w-full"
-                        autocomplete="off"
-                        required
-                    />
-                    <p class="label whitespace-normal">{{ t('setup.tokenHelp') }}</p>
-                </fieldset>
-
+                    <fieldset v-if="tokenRequired" class="fieldset mt-2 sm:col-span-2">
+                        <legend class="fieldset-legend">{{ t('setup.token') }}</legend>
+                        <input
+                            v-model="form.setup_token"
+                            name="setup_token"
+                            type="text"
+                            class="input input-sm w-full"
+                            autocomplete="off"
+                            required
+                        />
+                        <p class="label whitespace-normal">{{ t('setup.tokenHelp') }}</p>
+                    </fieldset>
+                </section>
                 <p v-if="error" class="mt-3 text-error">{{ error }}</p>
-                <button type="submit" class="btn btn-primary mt-5 self-start" :disabled="submitting">
+                <button type="submit" class="btn btn-sm btn-primary justify-self-start" :disabled="submitting">
                     {{ t('setup.complete') }}
                 </button>
             </form>

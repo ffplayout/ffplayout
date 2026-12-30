@@ -7,8 +7,6 @@ import { useRouter } from 'vue-router'
 import { useAuth } from '@/stores/auth'
 import { useIndex } from '@/stores/index'
 
-import SvgIcon from '@/components/utils/SvgIcon.vue'
-
 const { t } = useI18n()
 const authStore = useAuth()
 const indexStore = useIndex()
@@ -61,46 +59,38 @@ async function login() {
 }
 </script>
 <template>
-    <div class="w-full min-h-screen xs:h-full flex justify-center items-center">
-        <div class="w-96 min-w-full flex flex-col justify-center items-center px-4">
-            <h1 class="text-6xl xs:text-8xl">ffplayout</h1>
-
-            <form class="mt-10" @submit.prevent="login">
-                <input
-                    v-model="authStore.username"
-                    type="text"
-                    name="username"
-                    :placeholder="t('input.username')"
-                    class="input w-full focus:border-base-content/30 focus:outline-base-content/30"
-                    required
-                />
-
-                <input
-                    v-model="formPassword"
-                    type="password"
-                    name="password"
-                    :placeholder="t('input.password')"
-                    class="input w-full mt-5 focus:border-base-content/30 focus:outline-base-content/30"
-                    required
-                />
-
-                <div class="w-full mt-4 grid grid-flow-row-dense grid-cols-12 grid-rows-1 gap-2">
-                    <div class="col-span-3">
-                        <button type="submit" class="btn btn-primary" :disabled="disabled">
-                            {{ t('button.login') }}
-                        </button>
-                    </div>
-                    <div class="col-span-12 sm:col-span-9">
-                        <div
-                            v-if="showLoginError"
-                            role="alert"
-                            class="alert alert-error w-auto rounded-sm z-2 h-12 p-[0.7rem]"
-                        >
-                            <SvgIcon name="error" />
-                            <span>{{ formError }}</span>
-                        </div>
-                    </div>
-                </div>
+    <div class="media-ui workspace-controls flex min-h-dvh items-center justify-center bg-base-100 px-4 py-8">
+        <div class="media-panel w-full max-w-sm p-5 sm:p-7">
+            <h1 class="media-title mb-5 flex items-center gap-3">
+                <img src="@/assets/images/ffplayout-small.png" width="36" height="36" alt="" />ffplayout
+            </h1>
+            <form class="grid gap-4" @submit.prevent="login">
+                <label class="grid gap-1.5 text-sm font-medium">
+                    {{ t('input.username') }}
+                    <input
+                        v-model="authStore.username"
+                        type="text"
+                        name="username"
+                        autocomplete="username"
+                        class="input w-full"
+                        required
+                    />
+                </label>
+                <label class="grid gap-1.5 text-sm font-medium">
+                    {{ t('input.password') }}
+                    <input
+                        v-model="formPassword"
+                        type="password"
+                        name="password"
+                        autocomplete="current-password"
+                        class="input w-full"
+                        required
+                    />
+                </label>
+                <p v-if="showLoginError" role="alert" class="text-sm text-error wrap-anywhere">{{ formError }}</p>
+                <button type="submit" class="btn btn-primary w-full mt-1" :disabled="disabled">
+                    {{ t('button.login') }}
+                </button>
             </form>
         </div>
     </div>

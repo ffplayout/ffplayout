@@ -146,19 +146,21 @@ onBeforeUnmount(() => request?.abort())
     <Teleport to="body">
         <dialog
             ref="dialog"
-            class="modal"
+            class="modal media-ui workspace-controls backdrop-blur-xs"
             :aria-labelledby="titleId"
             @cancel.prevent="emit('close')"
             @click.self="emit('close')"
         >
-            <div class="modal-box w-3xl max-w-[95vw] flex flex-col max-h-[85vh]">
+            <div
+                class="modal-box flex w-3xl max-w-[95vw] flex-col max-h-[90dvh] rounded-2xl border border-(--media-line) p-4 sm:p-5"
+            >
                 <div class="flex items-center justify-between gap-3">
-                    <h2 :id="titleId" class="font-bold text-lg">
+                    <h2 :id="titleId" class="font-semibold tracking-tight text-lg">
                         {{ selectionOptions.title || t('fileBrowser.title') }}
                     </h2>
                     <button
                         type="button"
-                        class="btn btn-sm btn-circle"
+                        class="btn btn-sm btn-circle btn-ghost"
                         :aria-label="t('cancel')"
                         @click="emit('close')"
                     >
@@ -174,17 +176,14 @@ onBeforeUnmount(() => request?.abort())
                                 :aria-current="crumb.path === listing.path ? 'location' : undefined"
                                 @click="navigate(crumb.path)"
                             >
-                                <i class="bi-folder-fill me-1" />{{ crumb.name }}
+                                <i class="bi-folder-fill text-(--media-blue) me-1" />{{ crumb.name }}
                             </button>
                         </li>
                     </ul>
                 </nav>
                 <p v-if="notice" role="status" class="text-sm text-warning mb-2">{{ t('fileBrowser.fallback') }}</p>
                 <p v-if="error" role="alert" class="text-error text-sm my-2">{{ error }}</p>
-                <div
-                    class="relative overflow-y-auto min-h-60 h-96 border border-base-content/20 rounded-sm"
-                    :aria-busy="loading"
-                >
+                <div class="media-panel relative min-h-24 h-96 overflow-y-auto" :aria-busy="loading">
                     <div
                         v-if="loading"
                         role="status"
@@ -196,26 +195,28 @@ onBeforeUnmount(() => request?.abort())
                         <li
                             v-for="folder in listing?.folders ?? []"
                             :key="folder.path"
-                            class="border-b border-base-content/20 even:bg-base-200"
+                            class="border-b border-(--media-line) even:bg-base-100/60"
                         >
                             <button
                                 type="button"
-                                class="flex items-center gap-2 px-3 py-2 w-full text-start hover:bg-base-300 cursor-pointer"
+                                class="flex items-center gap-2 px-3 py-2 w-full text-start hover:bg-base-content/5 cursor-pointer"
                                 :disabled="loading"
                                 @click="navigate(folder.path)"
                             >
-                                <i class="bi-folder-fill" /><span class="truncate">{{ folder.name }}</span>
+                                <i class="bi-folder-fill text-(--media-blue)" /><span class="truncate">{{
+                                    folder.name
+                                }}</span>
                             </button>
                         </li>
                         <li
                             v-for="file in files"
                             :key="file.path"
-                            class="border-b border-base-content/20 even:bg-base-200"
+                            class="border-b border-(--media-line) even:bg-base-100/60"
                         >
                             <button
                                 type="button"
-                                class="flex items-center gap-2 px-3 py-2 w-full text-start hover:bg-base-300 cursor-pointer"
-                                :class="selected === file.path ? 'bg-secondary! text-secondary-content' : ''"
+                                class="flex items-center gap-2 px-3 py-2 w-full text-start hover:bg-base-content/5 cursor-pointer"
+                                :class="selected === file.path ? 'bg-(--media-selection)! text-(--media-blue)' : ''"
                                 :disabled="loading"
                                 :aria-pressed="selected === file.path"
                                 :data-selected="selected === file.path"
@@ -238,16 +239,16 @@ onBeforeUnmount(() => request?.abort())
                         {{ t('fileBrowser.empty') }}
                     </p>
                 </div>
-                <div class="text-sm my-3 break-all">
+                <div class="text-sm my-3 break-all max-h-16 overflow-auto shrink-0">
                     <span class="font-semibold">{{ t('fileBrowser.path') }}:</span>
                     {{ selected || listing?.path || '—' }}
                 </div>
-                <div class="flex flex-wrap justify-end join">
-                    <button type="button" class="btn btn-sm join-item" @click="emit('close')">{{ t('cancel') }}</button>
+                <div class="flex flex-wrap justify-end gap-2">
+                    <button type="button" class="btn btn-sm btn-ghost" @click="emit('close')">{{ t('cancel') }}</button>
                     <button
                         v-if="selectionOptions.mode !== 'file'"
                         type="button"
-                        class="btn btn-sm btn-primary join-item"
+                        class="btn btn-sm btn-primary"
                         :disabled="!canSelectDirectory"
                         @click="chooseDirectory"
                     >
@@ -256,7 +257,7 @@ onBeforeUnmount(() => request?.abort())
                     <button
                         v-if="selectionOptions.mode !== 'directory'"
                         type="button"
-                        class="btn btn-sm btn-primary join-item"
+                        class="btn btn-sm btn-primary"
                         :disabled="!canSelectFile"
                         @click="chooseFile()"
                     >

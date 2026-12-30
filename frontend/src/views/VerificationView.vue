@@ -44,62 +44,49 @@ async function verify() {
 }
 </script>
 <template>
-    <div v-if="!auth.isLogin" class="relative w-full min-h-screen xs:h-full flex justify-center items-center">
-        <RouterLink
-            :to="{ name: 'login' }"
-            class="btn btn-ghost absolute top-5 left-5"
-            @click="auth.cancelVerification()"
-        >
-            Login
-        </RouterLink>
-        <div class="w-full h-full flex justify-center items-center">
-            <div class="w-96 min-w-full flex flex-col justify-center items-center px-4">
-                <h1 class="text-6xl xs:text-8xl">ffplayout</h1>
-
-                <form class="mt-10" @submit.prevent="verify">
+    <div
+        v-if="!auth.isLogin"
+        class="media-ui workspace-controls flex min-h-dvh items-center justify-center bg-base-100 px-4 py-8"
+    >
+        <div class="media-panel w-full max-w-sm p-5 sm:p-7">
+            <h1 class="media-title mb-5 flex items-center gap-3">
+                <img src="@/assets/images/ffplayout-small.png" width="36" height="36" alt="" />ffplayout
+            </h1>
+            <form class="grid gap-4" @submit.prevent="verify">
+                <label class="grid gap-1.5 text-sm font-medium">
+                    {{ `${t('user.name')} / ${t('user.mail')}` }}
                     <input
                         v-model="auth.username"
                         type="text"
                         name="username"
-                        :placeholder="`${$t('user.name')} / ${$t('user.mail')}`"
-                        class="input w-full focus:border-base-content/30 focus:outline-base-content/30"
+                        autocomplete="username"
+                        class="input w-full"
                         required
                     />
-
-                    <label class="otp mx-auto mt-5 flex" :title="$t('verification.codePlaceholder')">
-                        <span v-for="n in 6" :key="n"></span>
-                        <input
-                            v-model="verificationCode"
-                            type="text"
-                            name="verification-code"
-                            autocomplete="one-time-code"
-                            inputmode="numeric"
-                            maxlength="6"
-                            pattern="[0-9]{6}"
-                            :aria-label="$t('verification.codePlaceholder')"
-                            required
-                        />
-                    </label>
-
-                    <div class="w-full mt-4 grid grid-flow-row-dense grid-cols-12 grid-rows-1 gap-2">
-                        <div class="col-span-3">
-                            <button type="submit" class="btn btn-primary">
-                                {{ $t('verification.verify') }}
-                            </button>
-                        </div>
-                        <div class="col-span-12 sm:col-span-9">
-                            <div
-                                v-if="showLoginError"
-                                role="alert"
-                                class="alert alert-error w-auto rounded-sm z-2 h-12 p-[0.7rem]"
-                            >
-                                <i class="bi bi-exclamation-triangle-fill"></i>
-                                <span>{{ formError }}</span>
-                            </div>
-                        </div>
-                    </div>
-                </form>
-            </div>
+                </label>
+                <label class="grid gap-1.5 text-sm font-medium">
+                    {{ t('verification.codePlaceholder') }}
+                    <input
+                        v-model="verificationCode"
+                        type="text"
+                        name="verification-code"
+                        autocomplete="one-time-code"
+                        inputmode="numeric"
+                        maxlength="6"
+                        pattern="[0-9]{6}"
+                        class="input w-full text-center font-mono text-lg tracking-[0.5em]"
+                        required
+                    />
+                </label>
+                <p v-if="showLoginError" role="alert" class="text-sm text-error wrap-anywhere">{{ formError }}</p>
+                <button type="submit" class="btn btn-primary w-full mt-1">{{ t('verification.verify') }}</button>
+            </form>
+            <RouterLink
+                :to="{ name: 'login' }"
+                class="btn btn-sm btn-ghost mt-3 w-full"
+                @click="auth.cancelVerification()"
+                ><i class="bi-arrow-left" />{{ t('button.login') }}</RouterLink
+            >
         </div>
     </div>
 </template>

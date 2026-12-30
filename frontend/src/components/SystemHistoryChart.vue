@@ -16,7 +16,7 @@ const paths = computed(() =>
 </script>
 
 <template>
-    <div class="mt-2 mx-auto">
+    <div class="mt-auto pt-1">
         <svg
             viewBox="0 0 300 60"
             preserveAspectRatio="none"
@@ -28,7 +28,7 @@ const paths = computed(() =>
                 d="M0,0 H300 M0,30 H300 M0,60 H300"
                 fill="none"
                 stroke="currentColor"
-                class="text-base-content/20"
+                class="text-base-content/15"
                 vector-effect="non-scaling-stroke"
             />
             <path

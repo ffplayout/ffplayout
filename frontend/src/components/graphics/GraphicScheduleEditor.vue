@@ -130,7 +130,7 @@ function formatTimestamp(timestamp: string) {
 </script>
 
 <template>
-    <details class="collapse collapse-arrow mt-4 border border-base-content/20">
+    <details class="collapse collapse-arrow mt-4 rounded-xl border border-(--media-line) bg-base-100">
         <summary class="collapse-title text-sm font-medium">
             {{ t('graphicsSchedule.title') }} <span class="text-base-content/70">· {{ timezone }}</span>
             <span v-if="dirty" class="ml-2 text-xs text-warning">{{ t('graphicsPage.unsaved') }}</span>
@@ -148,11 +148,7 @@ function formatTimestamp(timestamp: string) {
                 </p>
             </div>
             <fieldset :disabled="busy" class="min-w-0 space-y-3">
-                <div
-                    v-for="(draft, index) in drafts"
-                    :key="draft.id"
-                    class="rounded-box border border-base-content/20 p-3"
-                >
+                <div v-for="(draft, index) in drafts" :key="draft.id" class="media-panel p-3">
                     <div class="flex items-center justify-between gap-2">
                         <label class="label cursor-pointer">
                             <input v-model="draft.appointment.enabled" type="checkbox" class="checkbox checkbox-sm" />

@@ -9,7 +9,7 @@ const indexStore = useIndex()
     <div
         v-if="indexStore.showAlert"
         role="alert"
-        class="alert fixed top-20 right-3 z-40 w-auto min-w-64 max-w-[90%] md:max-w-[50%] xl:max-w-[40%]"
+        class="alert fixed top-16 end-3 z-40 flex items-start gap-3 max-h-[60dvh] w-fit max-w-[min(30rem,calc(100vw-1.5rem))] overflow-auto px-4 py-3 text-start text-sm leading-6 shadow-lg"
         :class="{
             'alert-error': indexStore.alertVariant === 'error',
             'alert-info': indexStore.alertVariant === 'info',
@@ -18,6 +18,6 @@ const indexStore = useIndex()
         }"
     >
         <SvgIcon :name="indexStore.alertVariant" />
-        {{ indexStore.alertMsg }}
+        <span class="min-w-0 whitespace-pre-line">{{ indexStore.alertMsg }}</span>
     </div>
 </template>

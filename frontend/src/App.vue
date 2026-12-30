@@ -48,7 +48,7 @@ const configStore = useConfig()
 let refreshTimer: ReturnType<typeof setInterval> | undefined
 
 function refreshPermissions() {
-    if (showHeader.value && !document.hidden) {
+    if (showHeader.value && route.name !== 'home' && !document.hidden) {
         void configStore.refreshPermissions().catch(() => {
             // The API still enforces the active permissions if refreshing fails.
         })
@@ -68,7 +68,7 @@ const mainClass = computed(() => (showHeader.value ? 'h-[calc(100%-52px)]' : 'h-
 </script>
 <template>
     <div class="min-h-screen bg-base-200">
-        <div v-if="showHeader" class="sticky top-0 z-10">
+        <div v-if="showHeader" class="sticky top-0 z-30">
             <HeaderMenu />
         </div>
 

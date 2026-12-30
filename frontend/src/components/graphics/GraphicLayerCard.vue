@@ -46,12 +46,13 @@ function save(action: 'save' | 'take') {
 </script>
 
 <template>
-    <details class="collapse collapse-arrow bg-base-200 border border-base-content/30">
+    <details class="media-panel collapse collapse-arrow">
         <summary class="collapse-title flex flex-wrap items-center gap-2 font-medium">
-            <span class="min-w-0 break-words">{{
+            <i class="bi-layers text-(--media-blue)" aria-hidden="true" />
+            <span class="min-w-0 wrap-anywhere font-semibold">{{
                 layer.name || t('graphicsPage.unnamedLayer', { id: layer.layer })
             }}</span>
-            <span class="badge badge-sm" :class="layer.active ? 'badge-success' : 'badge-ghost'">
+            <span class="badge badge-sm border-0" :class="layer.active ? 'badge-success' : 'badge-ghost'">
                 {{
                     t(
                         layer.running
@@ -67,25 +68,27 @@ function save(action: 'save' | 'take') {
             <span v-if="dirty" class="text-xs text-warning">{{ t('graphicsPage.unsaved') }}</span>
             <span class="flex flex-wrap gap-2 ml-auto">
                 <button
-                    class="btn btn-xs"
+                    class="btn btn-sm"
                     :disabled="busy || (!layer.running && !running)"
                     @click.stop.prevent="
                         emit('command', { action: layer.running ? 'stop' : 'start', layer: layer.layer })
                     "
                 >
-                    {{ t(layer.running ? 'graphicsPage.stop' : 'graphicsPage.start') }}
+                    <i :class="layer.running ? 'bi-stop-fill' : 'bi-play-fill'" />{{
+                        t(layer.running ? 'graphicsPage.stop' : 'graphicsPage.start')
+                    }}
                 </button>
                 <button
-                    class="btn btn-xs"
+                    class="btn btn-sm"
                     :disabled="busy || !layer.running"
                     @click.stop.prevent="
                         emit('command', { action: 'visibility', layer: layer.layer, visible: !layer.visible })
                     "
                 >
-                    {{ t('graphicsPage.toggle') }}
+                    <i :class="layer.visible ? 'bi-eye-slash' : 'bi-eye'" />{{ t('graphicsPage.toggle') }}
                 </button>
                 <button
-                    class="btn btn-xs btn-error"
+                    class="btn btn-sm btn-ghost enabled:text-[light-dark(#be2929,#ff9087)]"
                     :disabled="busy"
                     @click.stop.prevent="emit('command', { action: 'clear', layer: layer.layer })"
                 >
@@ -93,7 +96,7 @@ function save(action: 'save' | 'take') {
                 </button>
             </span>
         </summary>
-        <div class="collapse-content">
+        <div class="collapse-content border-t border-(--media-line) pt-3">
             <p v-if="layer.error" role="alert" class="text-error mb-2">{{ layer.error }}</p>
             <fieldset :disabled="busy" class="min-w-0">
                 <label class="fieldset">

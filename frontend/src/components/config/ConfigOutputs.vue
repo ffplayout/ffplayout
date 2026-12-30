@@ -169,16 +169,28 @@ onUnmounted(() => {
 })
 </script>
 <template>
-    <div class="w-full max-w-4xl pb-10">
-        <div class="flex flex-wrap items-center gap-3 pt-3">
-            <h2 class="text-3xl grow">{{ t('config.outputs') }}</h2>
-            <button class="btn btn-sm" type="button" :disabled="refreshingOutputs" @click="refreshOutputs">
-                {{ t('config.outputRefresh') }}
+    <div class="grid min-w-0 gap-4">
+        <div class="flex flex-wrap items-center gap-3">
+            <h1 class="media-title grow">{{ t('config.outputs') }}</h1>
+            <button
+                class="btn btn-sm"
+                :title="t('config.outputRefresh')"
+                :aria-label="t('config.outputRefresh')"
+                type="button"
+                :disabled="refreshingOutputs"
+                @click="refreshOutputs"
+            >
+                <i :class="refreshingOutputs ? 'loading loading-spinner loading-xs' : 'bi-arrow-clockwise'" /><span
+                    class="hidden sm:inline"
+                    >{{ t('config.outputRefresh') }}</span
+                >
             </button>
         </div>
-        <p class="my-5">{{ t('config.outputHelp') }}</p>
-        <p class="text-sm mb-5">{{ t('config.outputSharingHelp') }}</p>
-        <form @submit.prevent="onSubmitPlayout">
+        <div class="space-y-1 text-sm leading-relaxed text-base-content/75">
+            <p>{{ t('config.outputHelp') }}</p>
+            <p>{{ t('config.outputSharingHelp') }}</p>
+        </div>
+        <form class="grid min-w-0 gap-4" @submit.prevent="onSubmitPlayout">
             <fieldset v-if="hasDecklink" class="fieldset mb-4 max-w-xs">
                 <legend class="fieldset-legend">{{ t('config.programFormat') }}</legend>
                 <ProgramFrameRateSelect />
@@ -188,23 +200,25 @@ onUnmounted(() => {
                     v-for="item in instances"
                     :key="instanceKey(item)"
                     :id="item.id > 0 ? `output-${item.id}` : undefined"
-                    :class="route.hash === `#output-${item.id}` && 'ring-2 ring-primary'"
-                    class="border border-base-300 rounded-box bg-base-100/40 p-4"
+                    :class="route.hash === `#output-${item.id}` && 'ring-2 ring-(--media-blue)'"
+                    class="media-panel settings-panel scroll-mt-4"
                 >
-                    <div class="flex flex-wrap items-center gap-3 mb-3">
-                        <strong>{{
-                            item.mode === 'device'
-                                ? item.device_backend === 'decklink'
-                                    ? 'DeckLink SDI'
-                                    : 'NDI'
-                                : outputModeLabel(item.mode)
-                        }}</strong>
+                    <div class="flex flex-wrap items-center gap-3 mb-3 pb-3 border-b border-(--media-line)">
+                        <strong class="flex items-center gap-2"
+                            ><i class="bi-box-arrow-up-right text-(--media-blue)" />{{
+                                item.mode === 'device'
+                                    ? item.device_backend === 'decklink'
+                                        ? 'DeckLink SDI'
+                                        : 'NDI'
+                                    : outputModeLabel(item.mode)
+                            }}</strong
+                        >
                         <input
                             v-model.trim="item.label"
                             :placeholder="t('config.outputName')"
                             :aria-label="t('config.outputName')"
                             maxlength="128"
-                            class="input input-sm grow"
+                            class="input input-sm min-w-0 flex-auto sm:flex-1"
                         />
                         <label class="fieldset-label text-base-content"
                             ><input v-model="item.enabled" type="checkbox" class="checkbox checkbox-sm" />{{
@@ -213,14 +227,14 @@ onUnmounted(() => {
                         >
                         <button
                             type="button"
-                            class="btn btn-sm btn-ghost"
+                            class="btn btn-sm btn-ghost enabled:text-error ms-auto"
                             :disabled="instances.length < 2"
                             @click="removeOutput(item)"
                         >
                             {{ t('config.outputRemove') }}
                         </button>
                     </div>
-                    <p class="text-sm mb-3" role="status">
+                    <p class="text-sm mb-3 wrap-anywhere text-base-content/75" role="status">
                         {{ t('config.outputRuntime') }}: {{ outputStatusLabel(runtime(item)?.runtime_status) }}
                         <span
                             v-if="runtime(item)?.runtime_error"
@@ -271,7 +285,7 @@ onUnmounted(() => {
                     <OutputEditor :item="item" />
                 </section>
             </div>
-            <div class="flex flex-wrap gap-2 my-5">
+            <div class="flex flex-wrap gap-2">
                 <select v-model="newMode" :aria-label="t('config.outputNewType')" class="select select-sm">
                     <option value="hls">{{ t('config.outputModes.hls') }}</option>
                     <option value="stream">{{ t('config.outputModes.stream') }}</option>
@@ -298,11 +312,13 @@ onUnmounted(() => {
                     "
                     @click="addOutput"
                 >
-                    {{ t('config.outputAdd') }}
+                    <i class="bi-plus-lg" />{{ t('config.outputAdd') }}
                 </button>
             </div>
-            <p class="text-sm my-4">{{ t('config.outputRestartHelp') }}</p>
-            <button class="btn btn-primary" type="submit">{{ t('config.save') }}</button>
+            <p class="text-sm text-base-content/75">{{ t('config.outputRestartHelp') }}</p>
+            <div class="settings-actions">
+                <button class="btn btn-sm btn-primary" type="submit">{{ t('config.save') }}</button>
+            </div>
         </form>
     </div>
     <GenericModal

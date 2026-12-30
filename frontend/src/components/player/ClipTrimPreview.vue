@@ -199,12 +199,12 @@ watch(
             :audio="kind === 'audio'"
             preload="metadata"
             style="--media-controls-before-start: visible"
-            :class="{ 'mx-auto max-w-md': kind === 'video' }"
+            :class="{ 'mx-auto max-w-md overflow-hidden rounded-lg bg-black': kind === 'video' }"
         />
-        <div v-if="ready" class="flex items-center gap-2">
+        <div v-if="ready" class="mt-1 flex items-center justify-center gap-2">
             <button
                 type="button"
-                class="btn btn-sm btn-square"
+                class="btn btn-sm btn-square text-(--media-blue)"
                 :title="t('player.setInAtPlayhead')"
                 :aria-label="t('player.setInAtPlayhead')"
                 :disabled="mark >= outPoint && outPoint > 0"
@@ -214,7 +214,7 @@ watch(
             </button>
             <button
                 type="button"
-                class="btn btn-sm btn-square"
+                class="btn btn-sm btn-square text-(--media-blue)"
                 :title="t('player.setOutAtPlayhead')"
                 :aria-label="t('player.setOutAtPlayhead')"
                 :disabled="mark <= inPoint"
@@ -224,7 +224,7 @@ watch(
             </button>
             <button
                 type="button"
-                class="btn btn-sm btn-square"
+                class="btn btn-sm btn-square text-(--media-blue)"
                 :title="t('player.playTrimRange')"
                 :aria-label="t('player.playTrimRange')"
                 :disabled="!validRange"

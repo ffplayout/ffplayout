@@ -66,9 +66,9 @@ const changed = computed(() => model.value !== props.defaultValue)
                     :max="max"
                     :step="step"
                     :aria-label="label"
-                    class="range range-xs range-primary w-full"
+                    class="range range-xs text-(--media-blue) w-full"
                 />
-                <div class="relative mx-1 mt-1 h-4 text-[10px] text-base-content/50" aria-hidden="true">
+                <div class="relative mx-1 mt-1 h-4 text-[10px] text-base-content/75" aria-hidden="true">
                     <span
                         v-for="(tick, i) in ticks"
                         :key="tick.label"

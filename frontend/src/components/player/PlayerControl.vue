@@ -5,10 +5,10 @@ import LocalizedFormat from 'dayjs/plugin/localizedFormat.js'
 import timezone from 'dayjs/plugin/timezone.js'
 import utc from 'dayjs/plugin/utc.js'
 
-import { computed, ref, onMounted, onBeforeUnmount, watch, useTemplateRef } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { throttle } from 'es-toolkit/function'
-import { useEventSource, useElementSize } from '@vueuse/core'
+import { useEventSource } from '@vueuse/core'
 
 import { authFetch } from '@/composables/authFetch'
 import { stringFormatter } from '@/composables/helper'
@@ -53,6 +53,9 @@ const currentDefault = {
 
 playlistStore.current = currentDefault
 
+const playlistDuration = computed(() =>
+    playlistStore.playlist.reduce((total, { in: seek, out }) => total + (out - seek), 0),
+)
 const timeStr = ref('00:00:00')
 const timer = ref()
 const errorCounter = ref(0)
@@ -146,9 +149,6 @@ const previewUrl = computed(() => {
         saved.processing?.stream_copy,
     )
 })
-const timeDiv = useTemplateRef('timeDiv')
-const { width } = useElementSize(timeDiv)
-
 const streamUrl = ref(`/data/event/${configStore.channels[configStore.i]?.id}?endpoint=playout&uuid=${authStore.uuid}`)
 
 const activeIngestLabel = computed(() => {
@@ -177,7 +177,7 @@ const playerControlColumns: PlayerControlButton[][] = [
         {
             label: 'control.start',
             icon: 'bi-play',
-            class: 'text-7xl text-lime-600',
+            class: 'text-4xl text-[light-dark(#15803d,#86efac)]',
             command: 'start',
             target: 'process',
             showRunning: true,
@@ -185,7 +185,7 @@ const playerControlColumns: PlayerControlButton[][] = [
         {
             label: 'control.last',
             icon: 'bi-skip-start',
-            class: 'text-7xl text-cyan-600',
+            class: 'text-4xl text-(--media-blue)',
             command: 'back',
             target: 'playout',
         },
@@ -194,14 +194,14 @@ const playerControlColumns: PlayerControlButton[][] = [
         {
             label: 'control.stop',
             icon: 'bi-stop',
-            class: 'text-7xl text-red-600',
+            class: 'text-4xl text-[light-dark(#be2929,#ff9087)]',
             command: 'stop',
             target: 'process',
         },
         {
             label: 'control.reset',
             icon: 'bi-arrow-repeat',
-            class: 'text-6xl text-cyan-600',
+            class: 'text-3xl text-(--media-blue)',
             command: 'reset',
             target: 'playout',
         },
@@ -210,14 +210,14 @@ const playerControlColumns: PlayerControlButton[][] = [
         {
             label: 'control.restart',
             icon: 'bi-arrow-clockwise',
-            class: 'text-6xl text-yellow-500',
+            class: 'text-3xl text-warning',
             command: 'restart',
             target: 'process',
         },
         {
             label: 'control.next',
             icon: 'bi-skip-end',
-            class: 'text-7xl text-cyan-600',
+            class: 'text-4xl text-(--media-blue)',
             command: 'next',
             target: 'playout',
         },
@@ -509,270 +509,210 @@ function runControl(button: PlayerControlButton) {
 }
 </script>
 <template>
-    <div class="w-full">
-        <div
-            class="grid"
-            :class="
-                streamCopy
-                    ? 'grid-cols-1 md:grid-cols-[auto_360px] lg:grid-cols-[auto_510px] xl:grid-cols-[512px_auto_450px]'
-                    : 'grid-cols-[80px_auto] md:grid-cols-[auto_80px_360px] lg:grid-cols-[auto_80px_510px] xl:grid-cols-[512px_auto_80px_450px]'
-            "
-        >
-            <div class="order-1 col-span-full md:col-span-1 p-1">
-                <div class="bg-base-100 w-full h-full rounded-sm shadow-sm flex items-center p-2">
-                    <div class="w-full aspect-video">
-                        <MoqPlayer
-                            v-if="useMoqPreview"
-                            :audio-meter="!streamCopy"
-                            @audio-level="moqAudioLevel = $event"
-                            :key="configStore.channels[configStore.i]?.id"
-                            :channel="configStore.channels[configStore.i]?.id"
-                        />
-                        <VideoPlayer
-                            v-else-if="configStore.showPlayer && previewUrl"
-                            :key="volumeChannel"
-                            class="live-player"
-                            live
-                            :src="previewUrl"
-                            type="application/x-mpegURL"
-                        />
-                    </div>
-                </div>
+    <div class="player-controls grid gap-3" :class="{ 'copy-mode': streamCopy }">
+        <div class="media-panel monitor flex min-w-0 items-center p-1.5">
+            <div class="w-full aspect-video overflow-hidden rounded-lg bg-black">
+                <MoqPlayer
+                    v-if="useMoqPreview"
+                    :audio-meter="!streamCopy"
+                    @audio-level="moqAudioLevel = $event"
+                    :key="configStore.channels[configStore.i]?.id"
+                    :channel="configStore.channels[configStore.i]?.id"
+                />
+                <VideoPlayer
+                    v-else-if="configStore.showPlayer && previewUrl"
+                    :key="volumeChannel"
+                    class="live-player"
+                    live
+                    :src="previewUrl"
+                    type="application/x-mpegURL"
+                />
             </div>
-
+        </div>
+        <div class="program grid min-w-0 grid-cols-2 gap-3">
+            <div class="media-panel clock">
+                <span><i class="bi-clock" /> {{ configStore.timezone }}</span>
+                <time>{{ timeStr }}</time>
+            </div>
+            <div class="media-panel clock">
+                <span><i class="bi-hourglass-split" /> {{ t('control.remaining') }}</span>
+                <span class="digits text-(--media-blue)">{{
+                    display.remaining == null ? '—' : secToHMS(display.remaining)
+                }}</span>
+            </div>
             <div
-                class="order-2 md:order-4 xl:order-2 col-span-full xl:col-span-1 bg-base-200 h-full grid grid-cols-1 xs:grid-cols-2"
+                class="media-panel col-span-2 flex min-w-0 flex-col justify-center gap-2 px-4 py-3 text-sm tabular-nums"
             >
-                <div class="col-span-1 p-1">
-                    <div
-                        ref="timeDiv"
-                        class="w-full h-full bg-base-100 rounded-sm font-['DigitalNumbers'] p-6 tracking-tighter flex justify-center items-center shadow"
-                        :style="{ 'font-size': `${width / 6}px` }"
-                    >
-                        {{ timeStr }}
-                    </div>
-                    <p class="text-sm text-base-content/70 text-center mt-1">{{ configStore.timezone }}</p>
+                <div
+                    v-if="playlistStore.ingestRuns"
+                    class="font-semibold text-base truncate"
+                    :title="activeIngestLabel"
+                >
+                    {{ activeIngestLabel }}
                 </div>
-
-                <div class="col-span-1 p-1 min-h-[50%]">
-                    <div
-                        class="w-full h-full bg-base-100 rounded-sm font-['DigitalNumbers'] p-6 text-3xl md:text-2xl 2xl:text-5xl 3xl:text-7xl tracking-tighter flex justify-center items-center shadow"
-                        :style="{ 'font-size': `${width / 6}px` }"
-                    >
-                        {{ display.remaining == null ? '—' : secToHMS(display.remaining) }}
-                    </div>
+                <div
+                    v-else
+                    class="font-semibold text-base truncate"
+                    :class="{
+                        'text-base-content/60': playlistStore.current.ad,
+                    }"
+                    :title="playlistStore.current.title || filename(playlistStore.current.source)"
+                >
+                    {{ playlistStore.current.title || filename(playlistStore.current.source) || t('control.noClip') }}
                 </div>
-
-                <div class="col-span-1 xs:col-span-2 p-1">
-                    <div class="w-full h-full bg-base-100 rounded-sm flex items-center px-3 py-2 xl:py-1 shadow">
-                        <div class="w-full h-full flex flex-col content-center">
-                            <div
-                                v-if="playlistStore.ingestRuns"
-                                class="flex-1 font-bold truncate content-center leading-5"
-                                :title="activeIngestLabel"
-                            >
-                                {{ activeIngestLabel }}
-                            </div>
-                            <div
-                                v-else
-                                class="flex-1 font-bold text truncate content-center leading-5"
-                                :class="{
-                                    'text-base-content/60': playlistStore.current.ad,
-                                }"
-                                :title="playlistStore.current.title || filename(playlistStore.current.source)"
-                            >
-                                {{
-                                    playlistStore.current.title ||
-                                    filename(playlistStore.current.source) ||
-                                    t('control.noClip')
-                                }}
-                            </div>
-                            <div class="flex-1 content-center leading-5 text-sm md:text-base">
-                                <strong> {{ t('player.duration') }}: </strong>
-                                {{ display.clip ? secToHMS(display.clip.duration) : '—' }} |
-                                <strong> {{ t('player.in') }}: </strong>
-                                {{ display.clip ? secToHMS(display.clip.in) : '—' }} |
-                                <strong> {{ t('player.out') }}: </strong>
-                                {{ display.clip ? secToHMS(display.clip.out) : '—' }}
-
-                                <template v-if="playlistStore.shift !== 0">
-                                    | <strong>{{ t('player.shift') }}:</strong>
-                                    {{ secToHMS(playlistStore.shift) }}
-                                </template>
-                            </div>
-                            <div class="flex-1 content-center leading-5 text-sm md:text-base">
-                                <strong> {{ t('player.total') }}: </strong>
-                                {{
-                                    secToHMS(
-                                        playlistStore.playlist.reduce(
-                                            (total, { in: seek, out }) => total + (out - seek),
-                                            0,
-                                        ),
-                                    )
-                                }}
-                            </div>
-                            <div class="flex-1 content-center">
-                                <progress
-                                    class="progress progress-accent w-full"
-                                    :value="display.progress && display.progress <= 100 ? display.progress : 0"
-                                    max="100"
-                                />
-                            </div>
-                        </div>
+                <dl class="clip-times">
+                    <div v-for="field in ['duration', 'in', 'out'] as const" :key="field">
+                        <dt>{{ t('player.' + field) }}</dt>
+                        <dd>{{ display.clip ? secToHMS(display.clip[field]) : '—' }}</dd>
                     </div>
-                </div>
+                    <div>
+                        <dt>{{ t('player.total') }}</dt>
+                        <dd>{{ secToHMS(playlistDuration) }}</dd>
+                    </div>
+                    <div v-if="playlistStore.shift !== 0">
+                        <dt>{{ t('player.shift') }}</dt>
+                        <dd>{{ secToHMS(playlistStore.shift) }}</dd>
+                    </div>
+                </dl>
+                <progress
+                    class="progress h-1.5 w-full text-(--media-blue)"
+                    :value="display.progress && display.progress <= 100 ? display.progress : 0"
+                    max="100"
+                />
             </div>
+        </div>
 
-            <div v-if="!streamCopy" class="order-3 md:order-2 xl:order-3 p-1">
-                <div class="bg-base-100 h-full min-h-24 rounded-sm shadow flex flex-col items-center p-2 gap-2">
-                    <div class="flex flex-1 min-h-20 items-stretch justify-center gap-3 w-full">
+        <div v-if="!streamCopy" class="media-panel volume flex flex-col items-center p-2 gap-2">
+            <div class="flex flex-1 min-h-20 items-stretch justify-center gap-3 w-full">
+                <div
+                    class="relative min-h-20 w-3.5 shrink-0 border border-base-content/30 rounded-full overflow-hidden"
+                >
+                    <div
+                        class="h-full w-full bg-linear-to-t from-success from-70% via-warning via-80% to-error to-100%"
+                    >
                         <div
-                            class="relative min-h-20 w-3.5 shrink-0 border border-base-content/30 rounded-full overflow-hidden"
-                        >
-                            <div
-                                class="h-full w-full bg-linear-to-t from-success from-70% via-warning via-80% to-error to-100%"
-                            >
-                                <div
-                                    class="absolute top-0 left-0 w-full bg-base-300"
-                                    :class="useMoqPreview ? '' : 'transition-[height] duration-200'"
-                                    :style="{ height: `${100 - audioMeterValue()}%` }"
-                                />
-                            </div>
-                        </div>
-                        <input
-                            v-model.number="volumeLevel"
-                            type="range"
-                            min="0"
-                            max="1.5"
-                            step="0.01"
-                            :aria-label="t('control.volume')"
-                            aria-orientation="vertical"
-                            class="range range-vertical range-primary disabled:opacity-100 border border-base-content/30 bg-base-300 self-stretch min-h-20 shrink-0"
-                            style="height: auto; --range-thumb-size: 0.875rem; --range-p: 0.125rem"
-                            :disabled="!controlsUnlocked"
-                            @input="queueVolumeControl"
+                            class="absolute top-0 left-0 w-full bg-base-300"
+                            :class="useMoqPreview ? '' : 'transition-[height] duration-200'"
+                            :style="{ height: `${100 - audioMeterValue()}%` }"
                         />
                     </div>
-                    <div class="flex items-center justify-center">
+                </div>
+                <input
+                    v-model.number="volumeLevel"
+                    type="range"
+                    min="0"
+                    max="1.5"
+                    step="0.01"
+                    :aria-label="t('control.volume')"
+                    aria-orientation="vertical"
+                    class="range range-vertical range-primary disabled:opacity-100 border border-base-content/30 bg-base-300 self-stretch min-h-20 shrink-0"
+                    style="height: auto; --range-thumb-size: 0.875rem; --range-p: 0.125rem"
+                    :disabled="!controlsUnlocked"
+                    @input="queueVolumeControl"
+                />
+            </div>
+            <div class="flex items-center justify-center">
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-xs shrink-0 flex items-center justify-center px-0.5 text-base"
+                    :disabled="!controlsUnlocked"
+                    :aria-label="t('control.mute')"
+                    @click="muteAudio"
+                >
+                    <i class="block text-[1.25rem] leading-none before:align-baseline" :class="volumeIcon()" />
+                </button>
+                <span class="w-7 text-center text-xs tabular-nums">{{ volumeLevel.toFixed(2) }}</span>
+            </div>
+        </div>
+
+        <div class="media-panel transport flex min-w-0 flex-col gap-2 p-2">
+            <div class="grid flex-1 grid-cols-3 gap-2">
+                <div
+                    v-for="(column, columnIndex) in playerControlColumns"
+                    :key="columnIndex"
+                    class="grid grid-rows-2 gap-2"
+                >
+                    <div
+                        v-for="button in column"
+                        :key="button.command"
+                        class="min-w-0"
+                        :title="
+                            !controlsUnlocked
+                                ? t('control.controlsLocked')
+                                : button.target === 'playout' && playlistStore.ingestRuns
+                                  ? t('control.navigationDisabledLive')
+                                  : t(button.label)
+                        "
+                    >
                         <button
-                            type="button"
-                            class="btn btn-ghost btn-xs shrink-0 flex items-center justify-center px-0.5 text-base"
-                            :disabled="!controlsUnlocked"
-                            :aria-label="t('control.mute')"
-                            @click="muteAudio"
+                            :aria-label="t(button.label)"
+                            :disabled="!controlsUnlocked || (button.target === 'playout' && playlistStore.ingestRuns)"
+                            class="transport-key btn h-full min-h-12 w-full rounded-lg p-0"
+                            :class="[button.class, button.showRunning && playlistStore.playoutIsRunning && 'running']"
+                            @click="runControl(button)"
                         >
-                            <i class="block text-[1.25rem] leading-none before:align-baseline" :class="volumeIcon()" />
+                            <i :class="button.icon" />
                         </button>
-                        <span class="w-7 text-center text-xs tabular-nums">{{ volumeLevel.toFixed(2) }}</span>
                     </div>
                 </div>
             </div>
-
-            <div class="order-3 xl:order-4 p-1">
-                <div class="bg-base-100 h-full flex flex-col justify-center rounded-sm shadow">
-                    <div class="w-full flex-1 min-h-0 grid grid-cols-3">
-                        <div
-                            v-for="(column, columnIndex) in playerControlColumns"
-                            :key="columnIndex"
-                            class="text-center h-full"
-                        >
-                            <div
-                                v-for="button in column"
-                                :key="button.command"
-                                class="w-full h-1/2 p-2"
-                                :title="
-                                    !controlsUnlocked
-                                        ? t('control.controlsLocked')
-                                        : button.target === 'playout' && playlistStore.ingestRuns
-                                          ? t('control.navigationDisabledLive')
-                                          : t(button.label)
-                                "
+            <div class="w-full" :title="!controlsUnlocked ? t('control.controlsLocked') : undefined">
+                <div class="flex items-center gap-2">
+                    <button
+                        type="button"
+                        class="btn btn-ghost btn-xs shrink-0 flex items-center justify-center px-1 text-base"
+                        :class="controlsUnlocked && 'text-warning'"
+                        :title="t(controlsUnlocked ? 'control.lockControls' : 'control.unlockControls')"
+                        :aria-label="t(controlsUnlocked ? 'control.lockControls' : 'control.unlockControls')"
+                        :aria-pressed="controlsUnlocked"
+                        @click="controlsUnlocked = !controlsUnlocked"
+                    >
+                        <i
+                            class="block leading-none before:align-baseline"
+                            :class="controlsUnlocked ? 'bi-unlock' : 'bi-lock'"
+                            aria-hidden="true"
+                        />
+                    </button>
+                    <div v-if="liveInputs.length" class="flex flex-wrap gap-2 min-w-0">
+                        <div v-for="input in liveInputs" :key="input.id" class="min-w-0">
+                            <span
+                                v-if="input.auto_takeover"
+                                class="badge badge-sm badge-outline h-auto min-h-7 max-w-full whitespace-normal wrap-anywhere"
                             >
-                                <button
-                                    :aria-label="t(button.label)"
-                                    :disabled="
-                                        !controlsUnlocked || (button.target === 'playout' && playlistStore.ingestRuns)
-                                    "
-                                    class="btn btn-primary h-full w-full"
-                                    :class="[
-                                        button.class,
-                                        button.showRunning &&
-                                            playlistStore.playoutIsRunning &&
-                                            'shadow-glow shadow-lime-600',
-                                    ]"
-                                    @click="runControl(button)"
-                                >
-                                    <i
-                                        :class="[
-                                            button.icon,
-                                            (!controlsUnlocked ||
-                                                (button.target === 'playout' && playlistStore.ingestRuns)) &&
-                                                'opacity-40',
-                                        ]"
-                                    />
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="w-full px-2 pb-2" :title="!controlsUnlocked ? t('control.controlsLocked') : undefined">
-                        <div class="flex items-center gap-2">
-                            <button
-                                type="button"
-                                class="btn btn-ghost btn-xs shrink-0 flex items-center justify-center px-1 text-base"
-                                :class="controlsUnlocked && 'text-warning'"
-                                :title="t(controlsUnlocked ? 'control.lockControls' : 'control.unlockControls')"
-                                :aria-label="t(controlsUnlocked ? 'control.lockControls' : 'control.unlockControls')"
-                                :aria-pressed="controlsUnlocked"
-                                @click="controlsUnlocked = !controlsUnlocked"
-                            >
-                                <i
-                                    class="block leading-none before:align-baseline"
-                                    :class="controlsUnlocked ? 'bi-unlock' : 'bi-lock'"
+                                <span
+                                    v-if="ingestStatusReceived"
+                                    class="size-1.5 shrink-0 rounded-full"
+                                    :class="input.ready || isLiveOnAir(input.id) ? 'bg-success' : 'bg-error'"
                                     aria-hidden="true"
                                 />
+                                {{ liveButtonLabel(input) }}
+                            </span>
+                            <button
+                                v-else
+                                type="button"
+                                class="btn btn-xs h-auto min-h-7 max-w-full whitespace-normal wrap-anywhere py-1"
+                                :class="input.status?.selected ? 'btn-success' : 'btn-outline'"
+                                :disabled="
+                                    !controlsUnlocked ||
+                                    !playlistStore.playoutIsRunning ||
+                                    liveRequestPending ||
+                                    liveSwitching ||
+                                    (!input.status?.ready && !input.status?.selected)
+                                "
+                                :aria-pressed="!!input.status?.selected"
+                                @click="selectLiveInput(input)"
+                            >
+                                <span
+                                    v-if="ingestStatusReceived && !input.status?.selected"
+                                    class="size-1.5 shrink-0 rounded-full"
+                                    :class="input.status?.ready ? 'bg-success' : 'bg-error'"
+                                    aria-hidden="true"
+                                />
+                                {{ liveButtonLabel(input) }}
                             </button>
-                            <div v-if="liveInputs.length" class="flex flex-wrap gap-2 min-w-0">
-                                <div v-for="input in liveInputs" :key="input.id" class="min-w-0">
-                                    <span
-                                        v-if="input.auto_takeover"
-                                        class="badge badge-sm badge-outline h-auto min-h-7"
-                                    >
-                                        <span
-                                            v-if="ingestStatusReceived"
-                                            class="size-1.5 shrink-0 rounded-full"
-                                            :class="input.ready || isLiveOnAir(input.id) ? 'bg-success' : 'bg-error'"
-                                            aria-hidden="true"
-                                        />
-                                        {{ liveButtonLabel(input) }}
-                                    </span>
-                                    <button
-                                        v-else
-                                        type="button"
-                                        class="btn btn-xs h-auto min-h-7 py-1"
-                                        :class="input.status?.selected ? 'btn-success' : 'btn-outline'"
-                                        :disabled="
-                                            !controlsUnlocked ||
-                                            !playlistStore.playoutIsRunning ||
-                                            liveRequestPending ||
-                                            liveSwitching ||
-                                            (!input.status?.ready && !input.status?.selected)
-                                        "
-                                        :aria-pressed="!!input.status?.selected"
-                                        @click="selectLiveInput(input)"
-                                    >
-                                        <span
-                                            v-if="ingestStatusReceived && !input.status?.selected"
-                                            class="size-1.5 shrink-0 rounded-full"
-                                            :class="input.status?.ready ? 'bg-success' : 'bg-error'"
-                                            aria-hidden="true"
-                                        />
-                                        {{ liveButtonLabel(input) }}
-                                    </button>
-                                    <p v-if="input.last_error" class="mt-1 text-xs text-error">
-                                        {{ t(`control.liveListenerError.${input.last_error}`) }}
-                                    </p>
-                                </div>
-                            </div>
+                            <p v-if="input.last_error" class="mt-1 text-xs text-error">
+                                {{ t(`control.liveListenerError.${input.last_error}`) }}
+                            </p>
                         </div>
                     </div>
                 </div>
@@ -780,3 +720,98 @@ function runControl(button: PlayerControlButton) {
         </div>
     </div>
 </template>
+
+<style scoped>
+.player-controls {
+    grid-template-areas: 'monitor monitor' 'program program' 'volume transport';
+    grid-template-columns: 4.75rem minmax(0, 1fr);
+    &.copy-mode {
+        grid-template-areas: 'monitor' 'program' 'transport';
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+.monitor {
+    grid-area: monitor;
+}
+.program {
+    grid-area: program;
+}
+.volume {
+    grid-area: volume;
+}
+.transport {
+    grid-area: transport;
+}
+.clip-times {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(4.25rem, 1fr));
+    gap: 0.375rem;
+    & dt {
+        color: color-mix(in srgb, currentColor 70%, transparent);
+        font-size: 0.8125rem;
+        overflow-wrap: anywhere;
+    }
+}
+.clock {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    padding: 0.75rem 0.375rem;
+    container-type: inline-size;
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+    & > :first-child {
+        opacity: 0.75;
+    }
+    & time,
+    & .digits {
+        font-size: min(20cqi, 3rem);
+        font-weight: 500;
+        font-variant-numeric: tabular-nums;
+        line-height: 1.15;
+        letter-spacing: -0.035em;
+    }
+}
+.transport-key {
+    background: var(--color-base-100);
+    text-shadow: none;
+    &.running {
+        background: light-dark(#e2f5e7, #203e30);
+        border-color: light-dark(#88c89f, #387954);
+    }
+    &:disabled i {
+        opacity: 0.55;
+    }
+    &:enabled:hover {
+        background: var(--media-selection);
+    }
+}
+@media (width >= 48rem) {
+    .player-controls {
+        grid-template-areas: 'monitor volume transport' 'program program program';
+        grid-template-columns: minmax(0, 1.25fr) 4.75rem minmax(0, 1fr);
+        &.copy-mode {
+            grid-template-areas: 'monitor transport' 'program program';
+            grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+        }
+    }
+    .program {
+        grid-template-columns: 1fr 1fr 1.3fr 1.3fr;
+    }
+}
+@media (width >= 72rem) {
+    .player-controls {
+        grid-template-areas: 'monitor program volume transport';
+        grid-template-columns: min(35vw, 34rem) minmax(0, 1.15fr) 4.75rem minmax(0, 1fr);
+        &.copy-mode {
+            grid-template-areas: 'monitor program transport';
+            grid-template-columns: min(35vw, 34rem) minmax(0, 1.15fr) minmax(0, 1fr);
+        }
+    }
+    .program {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+</style>

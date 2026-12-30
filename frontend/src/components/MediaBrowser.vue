@@ -90,9 +90,9 @@ function dragFiles(name: string, event: DragEvent) {
         <div v-if="mediaStore.isLoading" class="h-full w-full absolute z-10 flex justify-center bg-base-100/70">
             <span class="loading loading-spinner loading-lg" />
         </div>
-        <div class="shrink-0 bg-base-100 border-b border-base-content/30">
+        <div class="shrink-0 bg-base-100 border-b border-(--media-line)">
             <div v-if="mediaStore.folderTree.parent && mediaStore.crumbs">
-                <nav class="breadcrumbs px-2 py-1.5 text-sm">
+                <nav class="breadcrumbs px-2 py-2 text-sm">
                     <ul>
                         <li v-for="(crumb, index) in mediaStore.crumbs" :key="index">
                             <button
@@ -100,13 +100,13 @@ function dragFiles(name: string, event: DragEvent) {
                                 class="flex items-center"
                                 @click="mediaStore.getTree(crumb.path)"
                             >
-                                <i class="bi-folder-fill" />
-                                <span class="text-xs font-bold text-base-content/70 leading-tight">
+                                <i class="bi-folder-fill text-(--media-blue)" />
+                                <span class="font-semibold text-base-content/70">
                                     {{ crumb.text }}
                                 </span>
                             </button>
                             <div v-else class="flex items-center">
-                                <span class="text-xs font-bold text-base-content/70">{{ crumb.text }}</span>
+                                <span class="font-semibold text-base-content/70">{{ crumb.text }}</span>
                             </div>
                         </li>
                     </ul>
@@ -132,15 +132,15 @@ function dragFiles(name: string, event: DragEvent) {
                 placeholder-class="opacity-40"
             >
                 <template #header>
-                    <ul class="border-b border-base-content/20 list-none text-sm">
+                    <ul class="border-b border-(--media-line) list-none text-sm">
                         <li
                             v-for="folder in mediaStore.folderTree.folders"
                             :key="folder.uid"
-                            class="grid grid-cols-[30px_auto] even:bg-base-200 py-1.5 items-center cursor-pointer"
+                            class="grid grid-cols-[30px_auto] even:bg-base-100/60 py-1.5 items-center hover:bg-base-content/5 cursor-pointer"
                             @click="mediaStore.getTree(`/${mediaStore.folderTree.source}/${folder.name}`)"
                         >
                             <div class="px-2">
-                                <i class="bi-folder-fill" />
+                                <i class="bi-folder-fill text-(--media-blue)" />
                             </div>
                             <div class="truncate pe-1">
                                 {{ folder.name }}
@@ -152,10 +152,12 @@ function dragFiles(name: string, event: DragEvent) {
                     <li
                         :id="`file-${index}`"
                         :key="item.name"
-                        class="grid grid-cols-[30px_auto_32px_62px] border-b border-base-content/20 py-1.5 items-center"
+                        class="grid grid-cols-[30px_auto_32px_62px] border-b border-(--media-line) py-1.5 items-center hover:bg-base-content/5"
                         :class="[
-                            mediaStore.folderTree.folders.length % 2 === 0 ? 'even:bg-base-200' : 'odd:bg-base-200',
-                            { 'bg-(--my-blue)/25!': fileSelection.keys.has(item.name) },
+                            mediaStore.folderTree.folders.length % 2 === 0
+                                ? 'even:bg-base-100/60'
+                                : 'odd:bg-base-100/60',
+                            { 'bg-(--media-selection)!': fileSelection.keys.has(item.name) },
                         ]"
                         :draggable="!touch && dragEnabled"
                         @dragstart="dragFiles(item.name, $event)"

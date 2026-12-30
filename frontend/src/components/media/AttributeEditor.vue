@@ -61,6 +61,7 @@ function payload(input: ReturnType<typeof emptyField>) {
 
 async function save() {
     if (saving.value) return
+    const origin = router.currentRoute.value
     const channel = props.channel
     const mode = kind.value
     saving.value = true
@@ -83,12 +84,12 @@ async function save() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
         })
-        if (props.channel === channel)
-            await router.push({
-                name: 'media-attribute',
-                params: { kind: mode, attribute: editing ?? result },
-                query: { channel },
-            })
+        if (router.currentRoute.value !== origin || props.channel !== channel) return
+        await router.push({
+            name: 'media-attribute',
+            params: { kind: mode, attribute: editing ?? result },
+            query: { channel },
+        })
     } catch (reason) {
         error.value = String(reason)
     } finally {
@@ -106,6 +107,7 @@ function removeField(index: number) {
 }
 
 async function deleteDefinition() {
+    const origin = router.currentRoute.value
     const id = props.definition?.id
     const channel = props.channel
     if (id == null || saving.value || !window.confirm(t('mediaLibrary.deleteDefinitionConfirm'))) return
@@ -113,7 +115,8 @@ async function deleteDefinition() {
     error.value = ''
     try {
         await authFetch(`/api/file/${channel}/catalog-attributes/${kind.value}/${id}`, { method: 'DELETE' })
-        if (props.channel === channel) await router.push({ name: 'media-attributes', query: { channel } })
+        if (router.currentRoute.value !== origin || props.channel !== channel) return
+        await router.push({ name: 'media-attributes', query: { channel } })
     } catch (reason) {
         error.value = String(reason)
     } finally {

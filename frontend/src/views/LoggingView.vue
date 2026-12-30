@@ -39,6 +39,8 @@ const authStore = useAuth()
 const configStore = useConfig()
 const channelId = computed(() => configStore.channels[configStore.i]?.id)
 const currentLog = ref('')
+const loading = ref(false)
+const failed = ref(false)
 const listDate = ref(dayjs().tz(configStore.timezone).format('YYYY-MM-DD'))
 let logRequest = 0
 const lang = ref()
@@ -82,6 +84,8 @@ watch(errorLevel, (newValue) => {
     localStorage.setItem('error_level', newValue)
 })
 
+const visibleLog = computed(() => filterLogsBySeverity(currentLog.value, errorLevel.value))
+
 function scrollTo() {
     const parent = document.getElementById('log-container')
     const child = document.getElementById('log-content')
@@ -116,6 +120,8 @@ async function getLog() {
     const zone = configStore.timezone
     let date = listDate.value
 
+    failed.value = false
+    loading.value = channel !== undefined
     if (channel === undefined) return
     if (date === dayjs().tz(zone).format('YYYY-MM-DD')) {
         date = ''
@@ -135,7 +141,12 @@ async function getLog() {
             })
         })
         .catch(() => {
-            if (request === logRequest) currentLog.value = ''
+            if (request !== logRequest) return
+            currentLog.value = ''
+            failed.value = true
+        })
+        .finally(() => {
+            if (request === logRequest) loading.value = false
         })
 }
 
@@ -177,16 +188,19 @@ async function downloadLog() {
 }
 </script>
 <template>
-    <div class="w-full flex flex-col">
-        <div class="flex justify-end p-3 h-14">
-            <div class="join">
-                <select v-model="errorLevel" class="join-item select select-sm w-24">
-                    <option
-                        v-for="(index, value) in indexStore.severityLevels"
-                        :key="index"
-                        :value="value"
-                        :selected="value === errorLevel"
-                    >
+    <div
+        class="media-ui workspace-controls flex h-[calc(100dvh-52px)] flex-col gap-4 bg-base-100 px-3 py-4 sm:px-6 md:py-6 lg:px-8"
+    >
+        <div class="flex flex-wrap items-center gap-2">
+            <h1 class="media-title me-auto">{{ t('button.logging') }}</h1>
+            <div class="order-last flex w-full items-center gap-2 sm:order-none sm:w-auto">
+                <select
+                    v-model="errorLevel"
+                    class="select select-sm w-24 border-(--media-line)"
+                    :aria-label="t('log.level')"
+                    :title="t('log.level')"
+                >
+                    <option v-for="(_, value) in indexStore.severityLevels" :key="value" :value="value">
                         {{ value }}
                     </option>
                 </select>
@@ -199,79 +213,88 @@ async function downloadLog() {
                     :time-config="{ enableTimePicker: false }"
                     model-type="yyyy-MM-dd"
                     auto-apply
-                    class="max-w-48 border border-base-content/30"
+                    class="min-w-0 sm:w-48!"
                     :locale="lang"
                     :dark="indexStore.darkMode"
-                    :ui="{ input: 'join-item input input-sm! max-w-48! text-right pe-3!' }"
+                    :ui="{ input: 'input input-sm! w-full! text-right pe-3!' }"
                     required
                 />
-                <button class="btn btn-sm btn-primary join-item" :title="t('log.reload')" @click="getLog()">
-                    <i class="bi-arrow-repeat" />
+            </div>
+            <div class="flex gap-2">
+                <button
+                    class="btn btn-sm btn-square btn-ghost text-base"
+                    :disabled="loading"
+                    :title="t('log.reload')"
+                    :aria-label="t('log.reload')"
+                    @click="getLog()"
+                >
+                    <i :class="loading ? 'loading loading-spinner loading-xs' : 'bi-arrow-clockwise'" />
                 </button>
-                <button class="btn btn-sm btn-primary join-item" :title="t('log.download')" @click="downloadLog">
+                <button
+                    class="btn btn-sm btn-square btn-primary text-base"
+                    :title="t('log.download')"
+                    :aria-label="t('log.download')"
+                    @click="downloadLog"
+                >
                     <i class="bi-download" />
                 </button>
             </div>
         </div>
-        <div class="px-3 inline-block h-[calc(100vh-140px)] text-[13px]">
-            <div id="log-container" class="bg-base-300 h-full font-mono overflow-auto p-3">
-                <div id="log-content" class="whitespace-pre" v-html="filterLogsBySeverity(currentLog, errorLevel)" />
-            </div>
+        <div id="log-container" class="media-panel min-h-0 flex-1 overflow-auto p-4" :aria-busy="loading">
+            <div
+                v-if="visibleLog"
+                id="log-content"
+                class="whitespace-pre-wrap wrap-anywhere sm:whitespace-pre font-mono text-[13px] leading-relaxed"
+                v-html="visibleLog"
+            />
+            <p
+                v-else
+                class="flex h-full flex-col items-center justify-center gap-2 text-sm text-base-content/70"
+                role="status"
+            >
+                <i
+                    class="text-xl"
+                    :class="failed ? 'bi-exclamation-triangle text-warning' : 'bi-journal-text text-(--media-blue)'"
+                />
+                {{ t(loading ? 'fileBrowser.loading' : failed ? 'log.failed' : 'log.empty') }}
+            </p>
         </div>
     </div>
 </template>
 <style>
-.log-gray {
-    color: #666864;
-}
-
-.log-number {
-    color: var(--my-yellow);
-}
-
-.log-addr {
-    color: var(--my-purple);
-    font-weight: 500;
-}
-
-.log-cmd {
-    color: var(--my-blue);
-}
-
-.level-info {
-    color: var(--my-green);
-}
-
-.level-warning {
-    color: var(--color-warning);
-}
-
-.level-error {
-    color: var(--color-error);
-}
-
-.level-fatal {
-    color: var(--color-error);
-    font-weight: 700;
-}
-
-.level-debug {
-    color: #6e99c7;
-}
-
-.log-decoder {
-    color: #56efff;
-}
-
-.log-encoder {
-    color: #45ccee;
-}
-
-.log-server {
-    color: #23cbdd;
-}
-
-.log-validate {
-    color: #23cbdd;
+#log-content {
+    & .log-gray {
+        color: light-dark(#60676f, #a5a9ae);
+    }
+    & .log-number {
+        color: light-dark(#835604, #e2c317);
+    }
+    & .log-addr {
+        color: light-dark(#83167e, #dda0da);
+        font-weight: 500;
+    }
+    & .log-cmd,
+    & .level-debug {
+        color: var(--media-blue);
+    }
+    & .level-info {
+        color: light-dark(#187139, #8ae234);
+    }
+    & .level-warning {
+        color: light-dark(#904b00, #ffae57);
+    }
+    & .level-error,
+    & .level-fatal {
+        color: light-dark(#b90202, #ff9087);
+    }
+    & .level-fatal {
+        font-weight: 700;
+    }
+    & .log-decoder,
+    & .log-encoder,
+    & .log-server,
+    & .log-validate {
+        color: light-dark(#00717b, #5cddeb);
+    }
 }
 </style>

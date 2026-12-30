@@ -26,8 +26,10 @@ const props = defineProps({
         type: Boolean,
         default: false,
     },
+    scrollable: Boolean,
+    destructive: Boolean,
+    confirmLabel: String,
     maxWidth: String,
-    panelWidth: String,
     hideButtons: {
         type: Boolean,
         default: false,
@@ -49,48 +51,54 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-    <div v-if="show" class="z-50 fixed inset-0 flex justify-center bg-black/30 overflow-auto py-5">
+    <div
+        v-if="show"
+        class="media-ui workspace-controls z-50 fixed inset-0 flex justify-center overflow-auto bg-black/30 backdrop-blur-xs p-3"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="title"
+    >
         <div
-            class="flex flex-col bg-base-100 w-auto rounded-md p-5 shadow-xl my-auto"
-            :class="maxWidth ? 'min-w-0' : 'min-w-82.5 max-w-[90%]'"
-            :style="{ maxWidth: maxWidth ? `min(90%, ${maxWidth})` : undefined, width: panelWidth }"
+            class="my-auto flex min-w-0 w-full flex-col rounded-2xl border border-(--media-line) bg-base-100 shadow-xl"
+            :class="{ 'max-h-full': scrollable }"
+            :style="{ maxWidth: maxWidth ?? '26rem' }"
         >
-            <div class="inline-block">
-                <div class="flex gap-2">
-                    <div class="font-bold text-lg truncate flex-1 w-0">{{ title }}</div>
-                    <button
-                        v-if="hideButtons"
-                        type="button"
-                        class="btn btn-sm w-8 h-8 rounded-full"
-                        @click="modalAction(false)"
-                    >
-                        <i class="bi bi-x-lg" />
-                    </button>
-                </div>
-
-                <div class="grow mt-3">
-                    <slot>
-                        <div class="whitespace-pre-line wrap-break-word">{{ text }}</div>
-                    </slot>
-                </div>
+            <div class="flex items-center gap-2 px-4 py-3 sm:px-5 border-b border-(--media-line)">
+                <h2 class="min-w-0 truncate flex-1 text-lg font-semibold tracking-tight" :title="title">
+                    {{ title }}
+                </h2>
+                <button
+                    v-if="hideButtons"
+                    type="button"
+                    class="btn btn-sm btn-circle btn-ghost"
+                    :aria-label="t('mediaLibrary.catalogClose')"
+                    @click="modalAction(false)"
+                >
+                    <i class="bi bi-x-lg" />
+                </button>
             </div>
-
-            <div v-if="!hideButtons" class="flex justify-end mt-3">
-                <div class="join">
-                    <button
-                        type="button"
-                        class="btn btn-sm bg-base-300 hover:bg-base-300/50 join-item"
-                        @click="modalAction(false)"
-                    >
+            <div class="min-w-0 p-4 sm:p-5" :class="{ 'min-h-0 overflow-y-auto overscroll-contain': scrollable }">
+                <slot>
+                    <div class="whitespace-pre-line wrap-break-word">{{ text }}</div>
+                </slot>
+            </div>
+            <div
+                v-if="!hideButtons"
+                class="flex flex-wrap items-center justify-end gap-3 border-t border-(--media-line) px-4 py-3 sm:px-5"
+            >
+                <slot name="options" />
+                <div class="flex gap-2">
+                    <button type="button" class="btn btn-sm btn-ghost" @click="modalAction(false)">
                         {{ t('cancel') }}
                     </button>
                     <button
                         type="button"
-                        class="btn btn-sm bg-base-300 hover:bg-base-300/50 join-item"
+                        class="btn btn-sm"
+                        :class="destructive ? 'btn-error' : 'btn-primary'"
                         :disabled="confirmDisabled"
                         @click="modalAction(true)"
                     >
-                        {{ t('ok') }}
+                        {{ confirmLabel ?? t('ok') }}
                     </button>
                 </div>
             </div>

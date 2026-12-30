@@ -513,7 +513,7 @@ onBeforeUnmount(() => {
     <div
         ref="editor"
         tabindex="-1"
-        class="relative flex h-full min-h-0 w-full flex-col rounded-e bg-base-300!"
+        class="relative flex h-full min-h-0 w-full flex-col tabular-nums"
         :class="configStore.playout.playlist.infinit ? '[--playlist-start-width:0px]' : '[--playlist-start-width:85px]'"
         @keydown="clipboardShortcut"
     >
@@ -523,7 +523,7 @@ onBeforeUnmount(() => {
 
         <div
             :class="playlistColumns"
-            class="shrink-0 overflow-hidden scrollbar-gutter-stable bg-base-100 border-b border-base-content/30 rounded-tr-lg py-2 text-sm font-bold text-base-content/70"
+            class="shrink-0 overflow-hidden scrollbar-gutter-stable bg-base-100 border-b border-(--media-line) py-2 text-sm font-semibold text-base-content/70"
         >
             <div v-if="!configStore.playout.playlist.infinit" class="col-start-1 px-3">
                 {{ t('player.start') }}
@@ -654,7 +654,7 @@ onBeforeUnmount(() => {
             >
                 <template #header>
                     <div v-if="playlistStore.playlist.length === 0" class="is-empty relative">
-                        <div class="absolute text-8xl text-base-content/40 text-center w-full mt-10">
+                        <div class="absolute text-5xl text-base-content/40 text-center w-full mt-10">
                             <i class="bi-box-arrow-in-down" />
                         </div>
                     </div>
@@ -665,14 +665,14 @@ onBeforeUnmount(() => {
                         :key="item.uid"
                         :data-playlist-index="index"
                         :draggable="!touch && width > 768 && !playlistStore.isLoading && playlistStore.canEdit"
-                        class="odd:bg-base-200 border-b border-base-content/20 py-2 select-none"
+                        class="odd:bg-base-100/60 hover:bg-base-content/5 border-b border-(--media-line) py-2 select-none"
                         :class="[
                             playlistColumns,
                             {
                                 'bg-lime-500/30!': index === activeRowIndex,
                                 'bg-amber-600/40!': item.overtime,
                                 'text-base-content/60': item.ad,
-                                'bg-(--my-blue)/25!':
+                                'bg-(--media-selection)!':
                                     selection.keys.has(item.uid) && index !== activeRowIndex && !item.overtime,
                                 'drop-before': dropGap === index,
                                 'drop-after': dropGap === index + 1 && index === playlistStore.playlist.length - 1,

@@ -180,119 +180,127 @@ async function deleteChannel() {
 }
 </script>
 <template>
-    <div v-if="channel" class="w-full max-w-200">
-        <h2 class="pt-3 text-3xl">{{ t('config.channelConf') }} ({{ channel.id }})</h2>
-        <div class="w-full flex justify-end my-4">
+    <div v-if="channel" class="grid min-w-0 gap-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <h1 class="media-title">
+                {{ t('config.channelConf') }}
+                <span class="text-base font-medium text-base-content/60">#{{ channel.id }}</span>
+            </h1>
+
             <button v-if="authStore.role === 'global_admin'" class="btn btn-sm btn-primary" @click="newChannel()">
-                {{ t('config.addChannel') }}
+                <i class="bi-plus-lg" />{{ t('config.addChannel') }}
             </button>
         </div>
-        <div class="w-full flex flex-col gap-1">
-            <fieldset class="fieldset">
+        <div class="media-panel settings-panel grid gap-x-4 gap-y-1 sm:grid-cols-2">
+            <fieldset class="fieldset" :class="{ 'sm:col-span-2': authStore.role !== 'global_admin' }">
                 <legend class="fieldset-legend">{{ t('config.name') }}</legend>
                 <input
                     v-model="channel.name"
                     type="text"
                     name="name"
                     :placeholder="t('config.typeHere')"
-                    class="input w-full focus:border-base-content/30 focus:outline-base-content/30"
+                    class="input input-sm w-full"
                     @keyup="isChanged"
                     :disabled="authStore.role === 'user'"
                 />
             </fieldset>
 
-            <fieldset class="fieldset">
+            <fieldset v-if="authStore.role === 'global_admin'" class="fieldset">
+                <legend class="fieldset-legend">{{ t('config.timezone') }}</legend>
+                <select v-model="channel.timezone" class="select select-sm w-full" @change="isChanged">
+                    <option v-for="zone in Intl.supportedValuesOf('timeZone')" :key="zone" :value="zone">
+                        {{ zone }}
+                    </option>
+                </select>
+            </fieldset>
+            <fieldset class="fieldset sm:col-span-2">
                 <legend class="fieldset-legend">{{ t('config.previewUrl') }}</legend>
                 <input
                     v-model="channel.preview_url"
                     type="text"
                     name="preview_url"
                     :placeholder="t('config.previewUrlAuto')"
-                    class="input w-full focus:border-base-content/30 focus:outline-base-content/30"
+                    class="input input-sm w-full"
                     @keyup="isChanged"
                     :disabled="authStore.role === 'user'"
                 />
             </fieldset>
 
-            <fieldset class="fieldset">
+            <fieldset class="fieldset sm:col-span-2">
                 <legend class="fieldset-legend">{{ t('config.extensions') }}</legend>
                 <input
                     v-model="channel.extra_extensions"
                     type="text"
                     name="extra_extensions"
-                    class="input w-full focus:border-base-content/30 focus:outline-base-content/30"
+                    class="input input-sm w-full"
                     @keyup="isChanged"
                     :disabled="authStore.role === 'user'"
                 />
             </fieldset>
-
-            <template v-if="authStore.role === 'global_admin'">
-                <div v-if="configStore.playout.storage.shared_storage" class="font-bold h-3 mt-3">
-                    <p>
-                        <SvgIcon name="warning" classes="inline mr-2" />
-                        <span>{{ t('config.sharedStorage') }}</span>
-                    </p>
-                </div>
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('config.publicPath') }}</legend>
-                    <input
-                        v-model="channel.public"
-                        type="text"
-                        name="public"
-                        class="input w-full focus:border-base-content/30 focus:outline-base-content/30"
-                        @keyup="isChanged"
-                    />
-                </fieldset>
-
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('config.playlistPath') }}</legend>
-                    <input
-                        v-model="channel.playlists"
-                        type="text"
-                        name="playlists"
-                        class="input w-full focus:border-base-content/30 focus:outline-base-content/30"
-                        @keyup="isChanged"
-                    />
-                </fieldset>
-
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('config.storagePath') }}</legend>
-                    <input
-                        v-model="channel.storage"
-                        type="text"
-                        name="storage"
-                        class="input w-full focus:border-base-content/30 focus:outline-base-content/30"
-                        @keyup="isChanged"
-                    />
-                </fieldset>
-
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('config.timezone') }}</legend>
-                    <select v-model="channel.timezone" class="select select-md w-full max-w-xs" @change="isChanged">
-                        <option v-for="zone in Intl.supportedValuesOf('timeZone')" :key="zone" :value="zone">
-                            {{ zone }}
-                        </option>
-                    </select>
-                </fieldset>
-            </template>
-
-            <div v-if="authStore.role !== 'user'" class="my-5 flex gap-1">
-                <button class="btn" :class="saved ? 'btn-primary' : 'btn-error'" @click="addUpdateChannel()">
-                    {{ t('config.save') }}
-                </button>
-                <button
-                    v-if="
-                        authStore.role === 'global_admin' && configStore.channels.length > 1 && channel.id > 1 && saved
-                    "
-                    class="btn btn-primary"
-                    @click="deleteChannel()"
-                >
-                    {{ t('config.delete') }}
-                </button>
-                <button v-if="!saved" class="btn btn-primary text-xl" @click="resetChannel()">
-                    <i class="bi-arrow-repeat" />
-                </button>
+        </div>
+        <section v-if="authStore.role === 'global_admin'" class="media-panel settings-panel grid gap-1">
+            <h2 class="settings-heading"><i class="bi-folder2" aria-hidden="true" />{{ t('config.storage') }}</h2>
+            <div v-if="configStore.playout.storage.shared_storage" class="text-sm font-semibold text-warning">
+                <p>
+                    <SvgIcon name="warning" classes="inline mr-2" />
+                    <span>{{ t('config.sharedStorage') }}</span>
+                </p>
             </div>
+            <fieldset class="fieldset">
+                <legend class="fieldset-legend">{{ t('config.publicPath') }}</legend>
+                <input
+                    v-model="channel.public"
+                    type="text"
+                    name="public"
+                    class="input input-sm w-full"
+                    @keyup="isChanged"
+                />
+            </fieldset>
+
+            <fieldset class="fieldset">
+                <legend class="fieldset-legend">{{ t('config.playlistPath') }}</legend>
+                <input
+                    v-model="channel.playlists"
+                    type="text"
+                    name="playlists"
+                    class="input input-sm w-full"
+                    @keyup="isChanged"
+                />
+            </fieldset>
+
+            <fieldset class="fieldset">
+                <legend class="fieldset-legend">{{ t('config.storagePath') }}</legend>
+                <input
+                    v-model="channel.storage"
+                    type="text"
+                    name="storage"
+                    class="input input-sm w-full"
+                    @keyup="isChanged"
+                />
+            </fieldset>
+        </section>
+
+        <div v-if="authStore.role !== 'user'" class="settings-actions">
+            <button class="btn btn-sm btn-primary" @click="addUpdateChannel()">
+                <i v-if="!saved" class="bi-circle-fill text-[8px]" aria-hidden="true" />
+                {{ t('config.save') }}
+            </button>
+            <button
+                v-if="authStore.role === 'global_admin' && configStore.channels.length > 1 && channel.id > 1 && saved"
+                class="btn btn-sm btn-ghost text-error ms-auto"
+                @click="deleteChannel()"
+            >
+                {{ t('config.delete') }}
+            </button>
+            <button
+                v-if="!saved"
+                class="btn btn-sm btn-square btn-ghost"
+                :title="t('graphicsPage.resetEdits')"
+                :aria-label="t('graphicsPage.resetEdits')"
+                @click="resetChannel()"
+            >
+                <i class="bi-arrow-repeat" />
+            </button>
         </div>
         <GenericModal
             :title="t('config.restartTile')"

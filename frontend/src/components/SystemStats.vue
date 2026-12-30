@@ -65,7 +65,9 @@ const { start: restartSampleTimeout } = useTimeoutFn(() => (sampleExpired.value 
 const stale = computed(() => latest.value !== undefined && sampleExpired.value)
 function formatSize(bytes: number | undefined) {
     if (bytes === undefined) return '—'
-    return Math.abs(bytes) < 1024 ? `${n(bytes, measurementFormat)} B` : fileSize(bytes)
+    return Math.abs(bytes) < 1024
+        ? `${n(bytes, measurementFormat)}\u00a0B`
+        : String(fileSize(bytes)).replace(' ', '\u00a0')
 }
 
 const loadMaximum = computed(() =>
@@ -114,39 +116,38 @@ watch(data, (sample) => {
 })
 </script>
 <template>
-    <div
-        class="grid grid-cols-1 xs:grid-cols-2 border-4 rounded-md border-primary text-left shadow-sm w-full max-w-3xl max-h-[80dvh] overflow-y-auto wrap-anywhere"
-    >
-        <p v-if="stale" class="xs:col-span-2 bg-warning px-4 py-2 text-sm text-warning-content" role="status">
+    <div class="grid gap-3 text-sm tabular-nums wrap-anywhere sm:grid-cols-2 sm:gap-4">
+        <p v-if="stale" class="rounded-lg bg-warning px-4 py-2 text-warning-content sm:col-span-2" role="status">
             {{ t('system.stale') }}
         </p>
-        <div class="px-4 py-2 bg-base-100">
-            <span class="text-2xl">{{ sysStat.system.name }} {{ sysStat.system.version }}</span>
-            <span v-if="sysStat.system.kernel">
-                <br />
-                {{ sysStat.system.kernel }}
+        <div class="media-panel flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 sm:col-span-2">
+            <i class="bi-pc-display text-lg text-(--media-blue)" aria-hidden="true" />
+            <div class="min-w-0">
+                <div class="text-base font-semibold">{{ sysStat.system.name }} {{ sysStat.system.version }}</div>
+                <div v-if="sysStat.system.kernel" class="text-base-content/70">{{ sysStat.system.kernel }}</div>
+            </div>
+            <span
+                v-if="sysStat.system.ffp_version"
+                class="ms-auto rounded-lg bg-(--media-selection) px-2.5 py-1 font-medium text-(--media-blue)"
+            >
+                ffplayout v{{ sysStat.system.ffp_version }}
             </span>
         </div>
-        <div class="px-4 py-2 bg-base-100 flex items-center">
-            <span v-if="sysStat.system.ffp_version">
-                <strong>ffplayout:</strong>
-                v{{ sysStat.system.ffp_version }}
-            </span>
-        </div>
-        <div class="px-4 py-2 border border-primary">
-            <div class="text-xl">{{ t('system.cpu') }}</div>
+        <section class="media-panel">
+            <h2><i class="bi-cpu" />{{ t('system.cpu') }}</h2>
             <div class="grid grid-cols-2 gap-2">
                 <div>
                     <strong>{{ t('system.cores') }}:</strong> {{ sysStat.cpu.cores }}
                 </div>
                 <div>
-                    <strong>{{ t('system.usage') }}:</strong> {{ n(sysStat.cpu.usage, measurementFormat) }}%
+                    <strong style="color: var(--system-chart-cpu)">{{ t('system.usage') }}:</strong>
+                    {{ n(sysStat.cpu.usage, measurementFormat) }}%
                 </div>
             </div>
             <SystemHistoryChart :history="history" :series="['cpu']" :maximum="100" :label="t('system.cpu')" />
-        </div>
-        <div class="px-4 py-2 border border-primary">
-            <div class="text-xl">{{ t('system.load') }}</div>
+        </section>
+        <section class="media-panel">
+            <h2><i class="bi-speedometer2" />{{ t('system.load') }}</h2>
             <div class="grid grid-cols-3 gap-2">
                 <div>
                     <strong style="color: var(--system-chart-load-1)">1 min:</strong>
@@ -167,9 +168,9 @@ watch(data, (sample) => {
                 :maximum="loadMaximum"
                 :label="t('system.load')"
             />
-        </div>
-        <div class="px-4 py-2 border border-primary">
-            <div class="text-xl">{{ t('system.memory') }}</div>
+        </section>
+        <section class="media-panel">
+            <h2><i class="bi-memory" />{{ t('system.memory') }}</h2>
             <div class="grid grid-cols-2 gap-2">
                 <div>
                     <strong>{{ t('system.total') }}:</strong> {{ formatSize(sysStat.memory.total) }}
@@ -189,34 +190,21 @@ watch(data, (sample) => {
                 :maximum="100"
                 :label="t('system.memory')"
             />
-        </div>
-        <div class="px-4 py-2 border border-primary">
-            <div class="text-xl">{{ t('system.swap') }}</div>
-            <div class="grid grid-cols-2 gap-2">
-                <div>
-                    <strong>{{ t('system.total') }}:</strong> {{ formatSize(sysStat.swap.total) }}
-                </div>
-                <div>
-                    <strong>{{ t('system.usage') }}:</strong> {{ formatSize(sysStat.swap.used) }}
-                </div>
-            </div>
-        </div>
-        <div class="px-4 py-2 border border-primary">
-            <div class="text-xl">
-                {{ t('system.network') }} <span v-if="sysStat.network" class="fs-6">{{ sysStat.network?.name }}</span>
-            </div>
+        </section>
+        <section class="media-panel">
+            <h2>
+                <i class="bi-arrow-down-up" />{{ t('system.network') }} <span>{{ sysStat.network?.name }}</span>
+            </h2>
             <div class="grid grid-cols-2 gap-2">
                 <div>
                     <strong style="color: var(--system-chart-received)">{{ t('system.in') }}:</strong>
-                    {{ ' ' }}
-                    <span class="whitespace-nowrap tabular-nums">
+                    <span class="ms-1 whitespace-nowrap">
                         {{ latest?.received == null ? '—' : `${formatSize(latest.received)}/s` }}
                     </span>
                 </div>
                 <div>
                     <strong style="color: var(--system-chart-sent)">{{ t('system.out') }}:</strong>
-                    {{ ' ' }}
-                    <span class="whitespace-nowrap tabular-nums">
+                    <span class="ms-1 whitespace-nowrap">
                         {{ latest?.sent == null ? '—' : `${formatSize(latest.sent)}/s` }}
                     </span>
                 </div>
@@ -229,22 +217,81 @@ watch(data, (sample) => {
                 :maximum="networkMaximum"
                 :label="t('system.network')"
             />
-        </div>
-        <div v-if="sysStat.storage?.path" class="px-4 py-2 border border-primary">
-            <div class="text-xl">{{ t('system.storage') }}</div>
-
-            <div v-if="sysStat.storage" class="grid grid-cols-2 gap-2">
-                <div v-if="sysStat.storage" class="col-span-2">
-                    <strong>{{ t('system.device') }}:</strong> {{ sysStat.storage?.path }}
+        </section>
+        <section v-if="sysStat.storage?.path" class="media-panel">
+            <h2>
+                <i class="bi-device-hdd" />{{ t('system.storage') }}
+                <span :title="t('system.device')">{{ sysStat.storage.path }}</span>
+            </h2>
+            <div class="grid grid-cols-2 gap-2">
+                <div>
+                    <strong>{{ t('system.size') }}:</strong> {{ formatSize(sysStat.storage.total) }}
                 </div>
                 <div>
-                    <strong>{{ t('system.size') }}:</strong> {{ formatSize(sysStat.storage?.total) }}
-                </div>
-                <div>
-                    <strong>{{ t('system.free') }}:</strong> {{ formatSize(sysStat.storage?.free) }}
+                    <strong>{{ t('system.free') }}:</strong> {{ formatSize(sysStat.storage.free) }}
                 </div>
             </div>
-        </div>
-        <div v-else class="px-4 py-2 border border-primary" />
+            <progress
+                v-if="sysStat.storage.total"
+                class="progress"
+                :aria-label="t('system.used')"
+                :max="sysStat.storage.total"
+                :value="sysStat.storage.total - sysStat.storage.free"
+            />
+        </section>
+        <section class="media-panel" :class="{ 'sm:col-span-2': !sysStat.storage?.path }">
+            <h2><i class="bi-arrow-left-right" />{{ t('system.swap') }}</h2>
+            <div class="grid grid-cols-2 gap-2">
+                <div>
+                    <strong>{{ t('system.total') }}:</strong> {{ formatSize(sysStat.swap.total) }}
+                </div>
+                <div>
+                    <strong>{{ t('system.usage') }}:</strong> {{ formatSize(sysStat.swap.used) }}
+                </div>
+            </div>
+            <progress
+                v-if="sysStat.swap.total"
+                class="progress"
+                :aria-label="t('system.usage')"
+                :max="sysStat.swap.total"
+                :value="sysStat.swap.used"
+            />
+        </section>
     </div>
 </template>
+
+<style scoped>
+section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+    padding: 1rem;
+}
+h2 {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 1.125rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    & i {
+        color: var(--media-blue);
+    }
+    & span {
+        margin-inline-start: auto;
+        font-size: var(--text-sm);
+        font-weight: 400;
+        opacity: 0.75;
+        letter-spacing: normal;
+    }
+}
+strong {
+    font-weight: 600;
+}
+.progress {
+    margin-top: auto;
+    height: 0.375rem;
+    color: var(--media-blue);
+}
+</style>

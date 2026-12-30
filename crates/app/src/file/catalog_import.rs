@@ -242,14 +242,14 @@ async fn run(request: ImportRequest, job: &ImportJob) -> Result<()> {
                     {
                         return None;
                     }
-                    let relative =
-                        Path::new(if folder == "." { "" } else { &folder }).join(filename);
+                    let relative = catalog_relative_path(&folder, &filename);
                     let path = root.join(&relative);
+
                     (path.starts_with(&scanned)
                         && !excluded_folder(relative.parent().unwrap_or(Path::new("")), &excluded)
                         && matches!(path.try_exists(), Ok(false))
                         && validate_path(&root, &path).is_ok())
-                    .then_some((id, relative))
+                    .then_some((id, folder, filename))
                 })
                 .collect::<Vec<_>>()
         })
@@ -289,17 +289,27 @@ async fn run(request: ImportRequest, job: &ImportJob) -> Result<()> {
             Err(error) => job.push("failed", String::new(), Some(error.to_string()), total),
         }
     }
-    for (id, relative) in missing {
+    for (id, folder, filename) in missing {
         if job.cancellation.is_cancelled() {
             break;
         }
+
+        let relative = catalog_relative_path(&folder, &filename);
         let path = request.root.join(&relative);
         let display = relative.display().to_string();
+
         if request.path.is_dir()
             && validate_path(&request.root, &path).is_ok()
             && matches!(path.try_exists(), Ok(false))
         {
-            match remove_catalog_file(&request.pool, Some(&request.root), request.channel, id).await
+            match remove_catalog_file(
+                &request.pool,
+                Some(&request.root),
+                request.channel,
+                id,
+                Some((&folder, &filename)),
+            )
+            .await
             {
                 Ok(true) => job.push("removed", display, None, total),
                 Ok(false) => job.push("exists", display, None, total),
@@ -310,6 +320,10 @@ async fn run(request: ImportRequest, job: &ImportJob) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn catalog_relative_path(folder: &str, filename: &str) -> PathBuf {
+    Path::new(if folder == "." { "" } else { folder }).join(filename)
 }
 
 fn excluded_folder(relative: &Path, excluded: &RegexSet) -> bool {
@@ -862,8 +876,9 @@ pub(crate) async fn remove_catalog_file(
     root: Option<&Path>,
     channel: i32,
     id: i64,
+    expected_path: Option<(&str, &str)>,
 ) -> storage::Result<bool> {
-    let Some(file) = media_catalog::delete_file(pool, channel, id).await? else {
+    let Some(file) = media_catalog::delete_file(pool, channel, id, expected_path).await? else {
         return Ok(false);
     };
 
@@ -994,6 +1009,39 @@ mod tests {
         job.push("finished", String::new(), None, None);
         assert!(imports.active(1, 2).is_none());
         assert_eq!(imports.latest(1, 2), Some(id));
+    }
+
+    #[tokio::test]
+    async fn catalog_pruning_checks_both_path_parts_before_deleting_a_reused_id() {
+        let pool = PoolOptions::new()
+            .max_connections(1)
+            .connect(":memory:")
+            .await
+            .unwrap();
+
+        db_migrate(&pool).await.unwrap();
+        storage::raw_sql(
+            "INSERT INTO media_sources (id, channel_id, path, name) VALUES (1, 1, 'New', 'New');
+             INSERT INTO media_files (id, source_id, filename, name, file_hash)
+             VALUES (7, 1, 'clip.mp4', 'New clip', 'hash');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        for stale in [("Old", "clip.mp4"), ("New", "old.mp4")] {
+            assert!(
+                !remove_catalog_file(&pool, None, 1, 7, Some(stale))
+                    .await
+                    .unwrap()
+            );
+        }
+
+        assert!(
+            remove_catalog_file(&pool, None, 1, 7, Some(("New", "clip.mp4")))
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -1358,7 +1406,11 @@ mod tests {
             media_preview::sprite_sheets(&vtt, file.summary.duration_ms.unwrap() as u64).collect();
 
         assert!(thumbnail.is_file() && vtt.is_file() && sheets.iter().all(|sheet| sheet.is_file()));
-        assert!(remove_catalog_file(&pool, Some(&root), 1, 1).await.unwrap());
+        assert!(
+            remove_catalog_file(&pool, Some(&root), 1, 1, None)
+                .await
+                .unwrap()
+        );
         assert!(first.is_file());
         assert!(!thumbnail.exists() && !vtt.exists() && sheets.iter().all(|sheet| !sheet.exists()));
     }

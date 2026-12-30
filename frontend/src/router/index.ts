@@ -25,7 +25,7 @@ const router = createRouter({
             path: '/',
             name: 'home',
             component: HomeView,
-            meta: { showHeader: false },
+            meta: { showHeader: true },
         },
         {
             path: '/verification',
@@ -180,7 +180,6 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
     const auth = useAuth()
-    const configStore = useConfig()
 
     if (to.name === 'home') {
         const setupResponse = await fetch('/api/setup').catch(() => undefined)
@@ -213,19 +212,20 @@ router.beforeEach(async (to) => {
         return { name: 'home' }
     }
 
-    if (!isPublicRoute) {
-        const channelQuery = Array.isArray(to.query.channel) ? to.query.channel[0] : to.query.channel
-        const channelId = channelQuery ? Number(channelQuery) : undefined
-        await configStore.configInit(Number.isSafeInteger(channelId) ? channelId : undefined)
-    }
-
     const allowedRoles = to.meta.roles as string[] | undefined
 
     if (allowedRoles && !allowedRoles.includes(auth.role)) {
         return { name: 'configure-channel' }
     }
+})
 
-    return
+// Keep the current channel and its drafts intact until component guards have agreed.
+router.beforeResolve(async (to) => {
+    if (to.meta.public) return
+
+    const channelQuery = Array.isArray(to.query.channel) ? to.query.channel[0] : to.query.channel
+    const channelId = channelQuery ? Number(channelQuery) : undefined
+    await useConfig().configInit(Number.isSafeInteger(channelId) ? channelId : undefined)
 })
 
 export default router

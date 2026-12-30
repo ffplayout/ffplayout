@@ -2,96 +2,64 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useHead } from '@unhead/vue'
-import { RouterLink, RouterView, useRoute } from 'vue-router'
-
+import { RouterView, useRoute, useRouter } from 'vue-router'
+import WorkspaceTabs from '@/components/utils/WorkspaceTabs.vue'
 import { useAuth } from '@/stores/auth'
 
 const { t } = useI18n()
 const authStore = useAuth()
 const route = useRoute()
+const router = useRouter()
+const sections = [
+    { name: 'configure-channel', label: 'config.channel', icon: 'bi-broadcast' },
+    { name: 'configure-general', label: 'config.settingsGeneral', icon: 'bi-sliders' },
+    { name: 'configure-ingest', label: 'config.ingest', icon: 'bi-box-arrow-in-down' },
+    { name: 'configure-audio', label: 'config.audio', icon: 'bi-soundwave' },
+    { name: 'configure-recording', label: 'config.recording', icon: 'bi-record-circle' },
+    { name: 'configure-outputs', label: 'config.outputs', icon: 'bi-box-arrow-up-right' },
+    { name: 'configure-user', label: 'config.user', icon: 'bi-person' },
+    { name: 'configure-global', label: 'config.global', icon: 'bi-globe2' },
+]
+const tabs = computed(() =>
+    sections.filter(({ name }) => {
+        const roles = router.resolve({ name }).meta.roles as string[] | undefined
+        return !roles || roles.includes(authStore.role)
+    }),
+)
+const active = computed(() => tabs.value.find((tab) => tab.name === route.name))
 
 useHead({
-    title: computed(() => t('button.configure')),
+    title: computed(() =>
+        active.value ? `${t('button.configure')} · ${t(active.value.label)}` : t('button.configure'),
+    ),
 })
-
-const isChannelRoute = computed(() => route.name === 'configure-channel')
-const isGeneralRoute = computed(() => route.name === 'configure-general')
-const isAudioRoute = computed(() => route.name === 'configure-audio')
-const isRecordingRoute = computed(() => route.name === 'configure-recording')
-const isUserRoute = computed(() => route.name === 'configure-user')
-const isGlobalRoute = computed(() => route.name === 'configure-global')
-const channelQuery = computed(() => ({ channel: route.query.channel }))
 </script>
 <template>
-    <div class="flex flex-wrap xs:flex-nowrap w-full xs:h-[calc(100vh-60px)] xs:max-h-[calc(100vh-60px)] ps-1">
-        <div class="xs:flex-none w-full xs:w-28 join join-horizontal xs:join-vertical me-1 pt-7">
-            <RouterLink
-                :to="{ name: 'configure-channel', query: channelQuery }"
-                class="join-item btn btn-sm btn-primary duration-500"
-                :class="isChannelRoute && 'bg-base-100/40'"
-            >
-                {{ t('config.channel') }}
-            </RouterLink>
-            <RouterLink
-                v-if="authStore.role !== 'user'"
-                :to="{ name: 'configure-general', query: channelQuery }"
-                class="join-item btn btn-sm btn-primary mt-1 duration-500"
-                :class="isGeneralRoute && 'bg-base-100/40'"
-            >
-                {{ t('config.settingsGeneral') }}
-            </RouterLink>
-            <RouterLink
-                v-if="authStore.role !== 'user'"
-                :to="{ name: 'configure-ingest', query: channelQuery }"
-                class="join-item btn btn-sm btn-primary mt-1 duration-500"
-                :class="route.name === 'configure-ingest' && 'bg-base-100/40'"
-                >{{ t('config.ingest') }}</RouterLink
-            >
-            <RouterLink
-                v-if="authStore.role !== 'user'"
-                :to="{ name: 'configure-audio', query: channelQuery }"
-                class="join-item btn btn-sm btn-primary mt-1 duration-500"
-                :class="isAudioRoute && 'bg-base-100/40'"
-            >
-                {{ t('config.audio') }}
-            </RouterLink>
-            <RouterLink
-                v-if="authStore.role !== 'user'"
-                :to="{ name: 'configure-recording', query: channelQuery }"
-                class="join-item btn btn-sm btn-primary mt-1 duration-500"
-                :class="isRecordingRoute && 'bg-base-100/40'"
-            >
-                {{ t('config.recording') }}
-            </RouterLink>
-            <RouterLink
-                v-if="authStore.role !== 'user'"
-                :to="{ name: 'configure-outputs', query: channelQuery }"
-                class="join-item btn btn-sm btn-primary mt-1 duration-500"
-                :class="route.name === 'configure-outputs' && 'bg-base-100/40'"
-                >{{ t('config.outputs') }}</RouterLink
-            >
-            <RouterLink
-                :to="{ name: 'configure-user', query: channelQuery }"
-                class="join-item btn btn-sm btn-primary mt-1 duration-500"
-                :class="isUserRoute && 'bg-base-100/40'"
-            >
-                {{ t('config.user') }}
-            </RouterLink>
-            <RouterLink
-                v-if="authStore.role === 'global_admin'"
-                :to="{ name: 'configure-global', query: channelQuery }"
-                class="join-item btn btn-sm btn-primary mt-1 duration-500"
-                :class="isGlobalRoute && 'bg-base-100/40'"
-            >
-                {{ t('config.global') }}
-            </RouterLink>
-        </div>
-        <div class="grow mt-6 px-3 xs:px-6 overflow-auto">
-            <div>
-                <div class="w-full flex justify-center">
-                    <RouterView />
-                </div>
+    <div class="media-ui workspace-controls flex h-[calc(100dvh-52px)] flex-col md:flex-row">
+        <WorkspaceTabs
+            :label="t('button.configure')"
+            :tabs="tabs"
+            :active="active?.name"
+            :query="{ channel: route.query.channel }"
+            :class="{ 'settings-tabs': tabs.length > 4 }"
+        />
+        <section
+            :key="route.name"
+            class="settings-ui min-h-0 min-w-0 flex-1 overflow-y-auto scroll-pb-16 border-base-content/10 bg-base-100 px-3 pt-4 sm:px-6 md:border-s md:pt-6 lg:px-8"
+        >
+            <div class="max-w-4xl">
+                <RouterView />
             </div>
-        </div>
+        </section>
     </div>
 </template>
+<style scoped>
+@media (width < 48rem) {
+    .settings-tabs {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        overflow-wrap: anywhere;
+        max-height: 36dvh;
+    }
+}
+</style>

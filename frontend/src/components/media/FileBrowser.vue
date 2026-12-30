@@ -711,6 +711,8 @@ async function uploadFiles(upl: boolean) {
         </div>
 
         <GenericModal
+            destructive
+            :confirm-label="t('media.delete')"
             :show="showDeleteModal"
             :title="`${t('media.delete')} ${
                 extensionsArr.some((suffix) => deleteName.endsWith(suffix)) ? t('media.file') : t('media.folder')
@@ -728,7 +730,7 @@ async function uploadFiles(upl: boolean) {
                 <div v-if="!extensionsArr.some((suffix) => deleteName.endsWith(suffix))" class="form-control mt-3">
                     <fieldset class="fieldset rounded-box w-full">
                         <label class="fieldset-label text-base-content">
-                            <input v-model="recursive" type="checkbox" class="checkbox checkbox-accent" />
+                            <input v-model="recursive" type="checkbox" class="checkbox checkbox-sm" />
                             {{ t('media.recursive') }}
                         </label>
                     </fieldset>
@@ -737,14 +739,15 @@ async function uploadFiles(upl: boolean) {
         </GenericModal>
 
         <GenericModal
+            max-width="66rem"
             :show="showPreviewModal"
             :title="`${t('media.preview')}: ${previewName}`"
             :modal-action="closePlayer"
             :hide-buttons="true"
         >
-            <div class="w-5xl max-w-full aspect-video">
+            <div class="aspect-video overflow-hidden rounded-xl bg-black flex items-center justify-center">
                 <VideoPlayer v-if="isVideo && previewSource" :src="previewSource.src" :type="previewSource.type" />
-                <img v-else :src="previewUrl" class="img-fluid" :alt="previewName" />
+                <img v-else :src="previewUrl" class="max-h-full object-contain" :alt="previewName" />
             </div>
         </GenericModal>
 
@@ -765,16 +768,18 @@ async function uploadFiles(upl: boolean) {
         </GenericModal>
 
         <GenericModal
+            max-width="46rem"
             :show="showUploadModal"
             :title="t('media.upload')"
-            :disabled="!configStore.permissions?.media.upload"
+            :confirm-disabled="!configStore.permissions?.media.upload"
+            :confirm-label="t('media.upload')"
             :modal-action="uploadFiles"
         >
-            <div class="w-175 max-w-full">
+            <div class="grid gap-2">
                 <input
                     ref="fileInputName"
                     type="file"
-                    class="file-input w-full"
+                    class="file-input file-input-sm w-full rounded-lg border-(--media-line)"
                     :accept="extensions"
                     multiple
                     @change="onFileChange"
@@ -782,14 +787,14 @@ async function uploadFiles(upl: boolean) {
 
                 <fieldset class="fieldset">
                     <legend class="fieldset-legend">{{ t('media.current') }}:</legend>
-                    <progress class="progress progress-accent" :value="currentProgress" max="100" />
+                    <progress class="progress text-(--media-blue)" :value="currentProgress" max="100" />
                 </fieldset>
 
                 <fieldset class="fieldset">
                     <legend class="fieldset-legend">
                         {{ t('media.overall') }} ({{ currentNumber }}/{{ inputFiles.length }}):
                     </legend>
-                    <progress class="progress progress-accent" :value="overallProgress" max="100" />
+                    <progress class="progress text-(--media-blue)" :value="overallProgress" max="100" />
                 </fieldset>
 
                 <fieldset class="fieldset">

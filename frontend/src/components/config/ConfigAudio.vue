@@ -616,9 +616,9 @@ async function confirmRestart(confirmed: boolean) {
 </script>
 
 <template>
-    <div class="w-full min-w-0 max-w-3xl xs:pe-8">
-        <div class="flex items-center justify-between gap-3 pt-3">
-            <h2 class="text-3xl">{{ t('audio.title') }}</h2>
+    <div class="grid min-w-0 gap-4 pb-4">
+        <div class="flex items-center justify-between gap-3">
+            <h1 class="media-title">{{ t('audio.title') }}</h1>
             <button
                 type="button"
                 class="btn btn-sm btn-circle btn-ghost text-xl leading-none"
@@ -629,9 +629,9 @@ async function confirmRestart(confirmed: boolean) {
                 <i class="bi-question-circle flex items-center leading-none before:align-[0]!" aria-hidden="true" />
             </button>
         </div>
-        <form v-if="edit" class="mx-auto mt-10 w-full max-w-3xl" @submit.prevent>
+        <form v-if="edit" class="grid min-w-0 gap-4" @submit.prevent>
             <section class="grid gap-4 sm:grid-cols-2" :aria-label="t('audio.metersLabel')">
-                <div class="min-w-0 rounded-box border border-base-300 bg-base-200 p-4">
+                <div class="media-panel settings-panel">
                     <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                         <h3 class="font-semibold">{{ t('audio.volumeMeter') }}</h3>
                         <span class="font-mono text-sm">{{ meterValue(audioLevel?.peak_db, 'dBFS') }}</span>
@@ -644,7 +644,7 @@ async function confirmRestart(confirmed: boolean) {
                     </div>
                     <p class="mt-2 text-sm text-base-content/70">RMS: {{ meterValue(audioLevel?.rms_db, 'dBFS') }}</p>
                 </div>
-                <div class="min-w-0 rounded-box border border-base-300 bg-base-200 p-4">
+                <div class="media-panel settings-panel">
                     <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                         <h3 class="font-semibold">{{ t('audio.loudnessMeter') }}</h3>
                         <span class="font-mono text-sm"
@@ -664,75 +664,75 @@ async function confirmRestart(confirmed: boolean) {
                     </p>
                 </div>
             </section>
-            <AudioSlider
-                v-if="!configStore.playout.processing.stream_copy || edit.draft.volume !== 1"
-                :model-value="edit.draft.volume"
-                @update:model-value="editNumber('volume', $event)"
-                class="mt-5"
-                :label="t('audio.volume')"
-                :min="0"
-                :max="1.5"
-                :step="0.01"
-                :input-step="0.001"
-                :default-value="1"
-                default-text="1"
-                :tick-count="4"
-            />
-            <label class="fieldset mt-5 max-w-30">
-                <span class="fieldset-legend">{{ t('audio.programLayout') }}</span>
-                <select class="select select-sm" v-model="programLayout" :disabled="applyingRestart">
-                    <option value="mono" :disabled="configStore.playout.processing.stream_copy">Mono</option>
-                    <option value="stereo">Stereo</option>
-                    <option value="5.1" :disabled="configStore.playout.processing.stream_copy">5.1</option>
-                </select>
-            </label>
-            <fieldset class="fieldset mt-5 rounded-box w-full">
-                <span class="fieldset-legend">{{ t('audio.normalizeScope') }}</span>
-                <div class="join" role="radiogroup" :aria-label="t('audio.normalizeScope')">
-                    <input
-                        v-for="scope in scopes"
-                        :key="scope.value"
-                        :checked="scope.value === (restartRequest?.loudness_scope ?? edit.draft.loudness_scope)"
-                        @change="restartRequest = { loudness_scope: scope.value }"
-                        type="radio"
-                        name="loudness-scope"
-                        class="join-item btn btn-sm"
-                        :value="scope.value"
-                        :disabled="configStore.playout.processing.stream_copy && scope.value !== 'off'"
-                        :aria-label="scope.label"
+            <div class="media-panel settings-panel grid items-start gap-4 sm:grid-cols-[1fr_auto]">
+                <AudioSlider
+                    v-if="!configStore.playout.processing.stream_copy || edit.draft.volume !== 1"
+                    :model-value="edit.draft.volume"
+                    @update:model-value="editNumber('volume', $event)"
+                    :label="t('audio.volume')"
+                    :min="0"
+                    :max="1.5"
+                    :step="0.01"
+                    :input-step="0.001"
+                    :default-value="1"
+                    default-text="1"
+                    :tick-count="4"
+                />
+                <label class="fieldset sm:w-44">
+                    <span class="fieldset-legend p-0">{{ t('audio.programLayout') }}</span>
+                    <select class="select select-sm" v-model="programLayout" :disabled="applyingRestart">
+                        <option value="mono" :disabled="configStore.playout.processing.stream_copy">Mono</option>
+                        <option value="stereo">Stereo</option>
+                        <option value="5.1" :disabled="configStore.playout.processing.stream_copy">5.1</option>
+                    </select>
+                </label>
+            </div>
+            <div class="media-panel settings-panel grid gap-4">
+                <fieldset class="fieldset">
+                    <span class="fieldset-legend">{{ t('audio.normalizeScope') }}</span>
+                    <div class="join max-w-full flex-wrap" role="radiogroup" :aria-label="t('audio.normalizeScope')">
+                        <input
+                            v-for="scope in scopes"
+                            :key="scope.value"
+                            :checked="scope.value === (restartRequest?.loudness_scope ?? edit.draft.loudness_scope)"
+                            @change="restartRequest = { loudness_scope: scope.value }"
+                            type="radio"
+                            name="loudness-scope"
+                            class="join-item btn btn-sm checked:bg-[#0965ca]! checked:text-white! checked:text-shadow-none"
+                            :value="scope.value"
+                            :disabled="configStore.playout.processing.stream_copy && scope.value !== 'off'"
+                            :aria-label="scope.label"
+                        />
+                    </div>
+                    <p class="fieldset-label items-baseline">
+                        {{ t('audio.scopeHelp') }}
+                    </p>
+                </fieldset>
+                <div v-if="edit.draft.loudness_scope !== 'off'" class="grid gap-x-6 gap-y-3 2md:grid-cols-2">
+                    <AudioSlider
+                        v-for="f in mainFields"
+                        :key="f.key"
+                        :model-value="edit.draft[f.key]"
+                        @update:model-value="editNumber(f.key, $event)"
+                        :label="f.label"
+                        :min="f.min"
+                        :max="f.max"
+                        :step="f.step"
+                        :input-step="f.inputStep"
+                        :unit="f.unit"
+                        :default-value="f.def"
+                        :default-text="f.defText"
+                        :input-min="f.inputMin"
+                        :input-max="f.inputMax"
+                        :tick-count="f.tickCount"
+                        :tick-values="f.tickValues"
                     />
                 </div>
-                <p class="fieldset-label items-baseline">
-                    {{ t('audio.scopeHelp') }}
-                </p>
-            </fieldset>
-            <div v-if="edit.draft.loudness_scope !== 'off'" class="grid gap-x-6 gap-y-3 sm:grid-cols-2">
-                <AudioSlider
-                    v-for="f in mainFields"
-                    :key="f.key"
-                    :model-value="edit.draft[f.key]"
-                    @update:model-value="editNumber(f.key, $event)"
-                    :label="f.label"
-                    :min="f.min"
-                    :max="f.max"
-                    :step="f.step"
-                    :input-step="f.inputStep"
-                    :unit="f.unit"
-                    :default-value="f.def"
-                    :default-text="f.defText"
-                    :input-min="f.inputMin"
-                    :input-max="f.inputMax"
-                    :tick-count="f.tickCount"
-                    :tick-values="f.tickValues"
-                />
             </div>
-            <details
-                v-if="edit.draft.loudness_scope !== 'off'"
-                class="collapse collapse-plus bg-base-100/40 border-2 border-base-100 mt-4"
-            >
+            <details v-if="edit.draft.loudness_scope !== 'off'" class="collapse collapse-plus media-panel">
                 <summary class="collapse-title font-semibold">{{ t('player.advanced') }}</summary>
                 <div class="collapse-content">
-                    <div class="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+                    <div class="grid gap-x-6 gap-y-3 2md:grid-cols-2">
                         <AudioSlider
                             v-for="f in advancedFields"
                             :key="f.key"
@@ -754,7 +754,7 @@ async function confirmRestart(confirmed: boolean) {
                     </div>
                 </div>
             </details>
-            <div class="mt-6 flex items-center gap-2 text-sm">
+            <div class="flex items-center gap-2 text-sm text-base-content/75">
                 <span role="status">{{ saveStatus }}</span>
                 <button v-if="edit.failed" class="btn btn-xs" type="button" @click="flushAudio(edit)">
                     {{ t('audio.retryAutosave') }}
@@ -762,8 +762,15 @@ async function confirmRestart(confirmed: boolean) {
             </div>
         </form>
     </div>
-    <GenericModal :title="t('audio.help.title')" :show="showHelp" hide-buttons :modal-action="() => (showHelp = false)">
-        <div class="w-[min(44rem,80vw)] space-y-4 text-sm">
+    <GenericModal
+        scrollable
+        max-width="46rem"
+        :title="t('audio.help.title')"
+        :show="showHelp"
+        hide-buttons
+        :modal-action="() => (showHelp = false)"
+    >
+        <div class="space-y-4 text-sm">
             <p>{{ t('audio.help.intro') }}</p>
             <dl class="space-y-3">
                 <div v-for="[key, name] in helpItems" :key="key">

@@ -61,29 +61,31 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="w-full max-w-5xl mx-auto">
-        <p class="mb-4">{{ t('graphicsPage.manualHelp') }}</p>
+    <div class="w-full">
+        <p class="mb-4 max-w-3xl text-sm leading-relaxed text-base-content/75">{{ t('graphicsPage.manualHelp') }}</p>
         <p v-if="error" role="alert" class="text-error my-2">{{ error }}</p>
         <p v-if="status && !status.running" class="text-warning mb-3">{{ t('graphicsPage.stopped') }}</p>
         <div class="flex flex-wrap gap-2 mb-4">
-            <button class="btn btn-sm" :disabled="busy || !status || status.layers.length >= 8" @click="addLayer">
-                {{ t('graphicsPage.addLayer') }}
+            <button
+                class="btn btn-sm btn-primary"
+                :disabled="busy || !status || status.layers.length >= 8"
+                @click="addLayer"
+            >
+                <i class="bi-plus-lg" />{{ t('graphicsPage.addLayer') }}
             </button>
             <button
-                class="btn btn-sm btn-outline btn-error"
+                class="btn btn-sm btn-ghost enabled:text-[light-dark(#be2929,#ff9087)]"
                 :disabled="busy || !status?.layers.length"
                 @click="command({ action: 'clear_all' })"
             >
-                {{ t('graphicsPage.clearAll') }}
+                <i class="bi-trash" />{{ t('graphicsPage.clearAll') }}
             </button>
         </div>
-        <details
-            v-if="adding || status?.layers.length === 0"
-            class="collapse collapse-arrow bg-base-200 border border-base-content/30 mb-4"
-            open
-        >
-            <summary class="collapse-title font-medium">{{ t('graphicsPage.newLayer') }}</summary>
-            <div class="collapse-content">
+        <details v-if="adding || status?.layers.length === 0" class="media-panel collapse collapse-arrow mb-4" open>
+            <summary class="collapse-title flex items-center gap-2 font-semibold">
+                <i class="bi-layers text-(--media-blue)" />{{ t('graphicsPage.newLayer') }}
+            </summary>
+            <div class="collapse-content border-t border-(--media-line) pt-3">
                 <fieldset :disabled="busy" class="min-w-0">
                     <label class="fieldset"
                         ><span>{{ t('graphicsPage.layerName') }}</span
@@ -99,7 +101,7 @@ onBeforeUnmount(() => {
                         manual
                         embedded
                     />
-                    <div class="flex flex-wrap gap-2 mt-3">
+                    <div class="flex flex-wrap gap-2 mt-4">
                         <button class="btn btn-sm btn-primary" :disabled="!valid || !status" @click="save('save')">
                             {{ t('graphicsPage.saveLayer') }}
                         </button>

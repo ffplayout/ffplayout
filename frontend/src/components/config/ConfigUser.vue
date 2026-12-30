@@ -188,108 +188,138 @@ async function onSubmitUser() {
 }
 </script>
 <template>
-    <div class="w-full max-w-200 xs:pe-8">
-        <h2 class="pt-3 text-3xl">{{ t('user.title') }}</h2>
-        <div v-if="authStore.role === 'global_admin'" class="w-full join max-w-md mt-10">
-            <select v-model="selected" class="join-item select w-full" @change="onChange($event)">
+    <div class="grid min-w-0 gap-4">
+        <h1 class="media-title">{{ t('user.title') }}</h1>
+        <div v-if="authStore.role === 'global_admin'" class="flex items-center gap-2 max-w-md">
+            <select
+                v-model="selected"
+                class="select select-sm w-full min-w-0"
+                :aria-label="t('config.user')"
+                @change="onChange($event)"
+            >
                 <option v-for="item in users" :key="item.username" :value="item.id">{{ item.username }}</option>
             </select>
-            <button class="join-item btn btn-primary" :title="t('user.add')" @click="showUserModal = true">
+            <button
+                class="btn btn-sm btn-square btn-primary"
+                :aria-label="t('user.add')"
+                :title="t('user.add')"
+                @click="showUserModal = true"
+            >
                 <i class="bi-plus-lg" />
             </button>
-            <button class="join-item btn btn-primary" :title="t('user.delete')" @click="askDeleteUser()">
-                <i class="bi-x-lg" />
+            <button
+                class="btn btn-sm btn-square btn-ghost text-error"
+                :aria-label="t('user.delete')"
+                :title="t('user.delete')"
+                @click="askDeleteUser()"
+            >
+                <i class="bi-trash" />
             </button>
         </div>
-        <form v-if="configStore.configUser" class="mt-5" @submit.prevent="onSubmitUser">
-            <fieldset class="fieldset">
-                <legend class="fieldset-legend">{{ t('user.name') }}</legend>
-                <input
-                    v-model="configStore.configUser.username"
-                    type="text"
-                    name="username"
-                    class="input w-full bg-base-100!"
-                    disabled
-                />
-            </fieldset>
+        <form v-if="configStore.configUser" class="grid gap-4" @submit.prevent="onSubmitUser">
+            <section class="media-panel settings-panel grid gap-x-4 gap-y-1 sm:grid-cols-2">
+                <fieldset class="fieldset">
+                    <legend class="fieldset-legend">{{ t('user.name') }}</legend>
+                    <input
+                        v-model="configStore.configUser.username"
+                        type="text"
+                        name="username"
+                        class="input input-sm w-full bg-base-100!"
+                        disabled
+                    />
+                </fieldset>
 
-            <fieldset class="fieldset">
-                <legend class="fieldset-legend">{{ t('user.mail') }}</legend>
-                <input v-model="configStore.configUser.mail" type="email" name="mail" class="input w-full" />
-            </fieldset>
-            <fieldset class="fieldset">
-                <legend class="fieldset-legend">{{ t('user.newPass') }}</legend>
-                <input v-model="newPass" type="password" name="password" class="input w-full" />
-            </fieldset>
-            <fieldset class="fieldset">
-                <legend class="fieldset-legend">{{ t('user.confirmPass') }}</legend>
-                <input v-model="confirmPass" type="password" name="password" class="input w-full" />
-            </fieldset>
-            <fieldset v-if="configStore.configUser.id === configStore.currentUser" class="fieldset">
-                <legend class="fieldset-legend">{{ t('user.currentPass') }}</legend>
-                <input
-                    v-model="currentPass"
-                    type="password"
-                    name="current-password"
-                    autocomplete="current-password"
-                    class="input w-full"
-                />
-                <p class="label whitespace-normal">{{ t('user.currentPassHelp') }}</p>
-            </fieldset>
+                <fieldset class="fieldset">
+                    <legend class="fieldset-legend">{{ t('user.mail') }}</legend>
+                    <input
+                        v-model="configStore.configUser.mail"
+                        type="email"
+                        name="mail"
+                        class="input input-sm w-full"
+                    />
+                </fieldset>
+                <fieldset class="fieldset">
+                    <legend class="fieldset-legend">{{ t('user.newPass') }}</legend>
+                    <input v-model="newPass" type="password" name="password" class="input input-sm w-full" />
+                </fieldset>
+                <fieldset class="fieldset">
+                    <legend class="fieldset-legend">{{ t('user.confirmPass') }}</legend>
+                    <input v-model="confirmPass" type="password" name="password" class="input input-sm w-full" />
+                </fieldset>
+                <fieldset v-if="configStore.configUser.id === configStore.currentUser" class="fieldset sm:col-span-2">
+                    <legend class="fieldset-legend">{{ t('user.currentPass') }}</legend>
+                    <input
+                        v-model="currentPass"
+                        type="password"
+                        name="current-password"
+                        autocomplete="current-password"
+                        class="input input-sm w-full"
+                    />
+                    <p class="label whitespace-normal">{{ t('user.currentPassHelp') }}</p>
+                </fieldset>
+            </section>
+            <section v-if="authStore.role === 'global_admin'" class="media-panel settings-panel grid gap-3">
+                <fieldset class="fieldset">
+                    <label class="fieldset-label text-base-content">
+                        <input
+                            v-model="configStore.configUser.two_factor"
+                            type="checkbox"
+                            class="checkbox checkbox-sm"
+                        />
+                        {{ t('user.twoFactor') }}
+                    </label>
+                </fieldset>
 
-            <fieldset v-if="authStore.role === 'global_admin'" class="fieldset mt-2 rounded-box w-full">
-                <label class="fieldset-label text-base-content">
-                    <input v-model="configStore.configUser.two_factor" type="checkbox" class="checkbox" />
-                    {{ t('user.twoFactor') }}
-                </label>
-            </fieldset>
-
-            <div v-if="authStore.role === 'global_admin'" class="form-control w-full max-w-md mt-5">
-                <Multiselect
-                    v-model="configStore.configUser.channel_ids"
-                    :options="configStore.channels"
-                    mode="tags"
-                    :close-on-select="true"
-                    :can-clear="false"
-                    label="name"
-                    value-prop="id"
-                    :classes="multiSelectClasses"
-                    :disabled="configStore.configUser.role_id === 1"
-                />
-            </div>
-
-            <div>
-                <button class="btn btn-primary mt-5" type="submit">{{ t('user.save') }}</button>
+                <div class="max-w-md">
+                    <div class="mb-1 text-sm font-semibold">{{ t('button.channels') }}</div>
+                    <Multiselect
+                        v-model="configStore.configUser.channel_ids"
+                        :options="configStore.channels"
+                        mode="tags"
+                        :close-on-select="true"
+                        :can-clear="false"
+                        label="name"
+                        value-prop="id"
+                        :classes="multiSelectClasses"
+                        :disabled="configStore.configUser.role_id === 1"
+                    />
+                </div>
+            </section>
+            <div class="settings-actions">
+                <button class="btn btn-sm btn-primary" type="submit">{{ t('user.save') }}</button>
             </div>
         </form>
     </div>
 
     <GenericModal
+        destructive
+        :confirm-label="t('user.delete')"
         :show="showDeleteModal"
         :title="t('user.delete')"
         :text="`${t('media.deleteQuestion')}:\n${configStore.configUser?.username ?? ''}`"
         :modal-action="deleteUser"
     />
     <GenericModal :show="showUserModal" :title="t('user.add')" :modal-action="addUser">
-        <div class="w-full max-w-125 h-110">
+        <div class="grid gap-1">
             <fieldset class="fieldset">
                 <legend class="fieldset-legend">{{ t('user.name') }}</legend>
-                <input v-model="user.username" type="text" name="username" class="input w-full" />
+                <input v-model="user.username" type="text" name="username" class="input input-sm w-full" />
             </fieldset>
             <fieldset class="fieldset">
                 <legend class="fieldset-legend">{{ t('user.mail') }}</legend>
-                <input v-model="user.mail" type="email" name="username" class="input w-full" />
+                <input v-model="user.mail" type="email" name="username" class="input input-sm w-full" />
             </fieldset>
             <fieldset class="fieldset">
                 <legend class="fieldset-legend">{{ t('user.password') }}</legend>
-                <input v-model="user.password" type="password" name="password" class="input w-full" />
+                <input v-model="user.password" type="password" name="password" class="input input-sm w-full" />
             </fieldset>
             <fieldset class="fieldset">
                 <legend class="fieldset-legend">{{ t('user.confirmPass') }}</legend>
-                <input v-model="user.confirm" type="password" name="password" class="input w-full" />
+                <input v-model="user.confirm" type="password" name="password" class="input input-sm w-full" />
             </fieldset>
 
-            <div class="form-control mt-5">
+            <div class="mt-2">
+                <div class="mb-1 text-sm font-semibold">{{ t('button.channels') }}</div>
                 <Multiselect
                     v-model="user.channel_ids"
                     :options="configStore.channels"
@@ -304,14 +334,14 @@ async function onSubmitUser() {
 
             <fieldset class="fieldset mt-2 rounded-box w-full">
                 <label class="fieldset-label text-base-content">
-                    <input v-model.number="user.admin" type="checkbox" class="checkbox" />
+                    <input v-model.number="user.admin" type="checkbox" class="checkbox checkbox-sm" />
                     {{ t('user.admin') }}
                 </label>
             </fieldset>
 
             <fieldset class="fieldset mt-2 rounded-box w-full">
                 <label class="fieldset-label text-base-content">
-                    <input v-model="user.two_factor" type="checkbox" class="checkbox" />
+                    <input v-model="user.two_factor" type="checkbox" class="checkbox checkbox-sm" />
                     {{ t('user.twoFactor') }}
                 </label>
             </fieldset>

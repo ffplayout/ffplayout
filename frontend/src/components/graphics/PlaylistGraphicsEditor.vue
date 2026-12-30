@@ -135,11 +135,14 @@ function source(path: string) {
 </script>
 
 <template>
-    <section :class="embedded ? 'pt-3' : 'mt-4 border-t border-base-content/30 pt-3'">
+    <section class="@container min-w-0" :class="{ 'pt-3': embedded }">
         <div v-if="!embedded" class="flex items-center justify-between gap-2">
-            <h4 class="font-bold">
+            <h4 class="flex flex-wrap items-center gap-2 font-semibold">
+                <i class="bi-layers text-(--media-blue)" />
                 {{ t('graphicsEditor.title') }}
-                <span class="badge badge-sm">{{ t('graphicsEditor.experimental') }}</span>
+                <span class="rounded-md bg-(--media-selection) px-2 py-0.5 text-xs font-medium text-(--media-blue)">{{
+                    t('graphicsEditor.experimental')
+                }}</span>
             </h4>
             <span v-if="events && !manual" class="text-sm">{{ events.length }}/256</span>
         </div>
@@ -158,8 +161,12 @@ function source(path: string) {
         <p v-if="!manual && !modified && canSave && (issues.length || events === undefined)" class="text-sm my-2">
             {{ t('graphicsEditor.preserve') }}
         </p>
-        <div v-for="(event, index) in events" :key="index" class="border border-base-content/30 rounded-sm mb-2">
-            <div v-if="!embedded" class="flex items-center gap-1 bg-base-200 p-2">
+        <div
+            v-for="(event, index) in events"
+            :key="index"
+            :class="embedded ? 'mb-2' : 'mb-2 rounded-xl border border-(--media-line) bg-base-100'"
+        >
+            <div v-if="!embedded" class="flex items-center gap-1 p-2">
                 <button
                     type="button"
                     class="text-start flex-1 min-w-0 text-sm font-semibold"
@@ -199,7 +206,11 @@ function source(path: string) {
                     <i class="bi-trash" />
                 </button>
             </div>
-            <div v-if="embedded || selected === index" class="p-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div
+                v-if="embedded || selected === index"
+                class="grid grid-cols-1 @xs:grid-cols-2 gap-x-4 gap-y-2"
+                :class="!embedded && 'border-t border-(--media-line) p-3'"
+            >
                 <label v-if="!manual" class="fieldset"
                     ><span>{{ t('graphicsEditor.at') }}</span
                     ><input
@@ -241,16 +252,16 @@ function source(path: string) {
                         @change="update(index, { visible: checked($event) })"
                     />{{ t('graphicsEditor.visible') }}</label
                 >
-                <label v-if="event.action === 'take'" class="fieldset sm:col-span-2">
+                <label v-if="event.action === 'take'" class="fieldset @xs:col-span-2">
                     <span>{{ t('graphicsEditor.source') }}</span>
-                    <span class="join w-full"
+                    <span class="flex w-full gap-2"
                         ><input
                             :value="event.source"
                             type="text"
-                            class="input input-sm join-item min-w-0 w-full"
+                            class="input input-sm min-w-0 flex-1"
                             @input="update(index, { source: text($event) })" /><button
                             type="button"
-                            class="btn btn-sm join-item"
+                            class="btn btn-sm btn-square text-(--media-blue)"
                             :aria-label="t('fileBrowser.title')"
                             @click="browsing = index"
                         >
@@ -258,7 +269,7 @@ function source(path: string) {
                     ></span>
                     <GraphicSourceInfo :info="mediaInfo" />
                 </label>
-                <div v-if="event.action === 'take'" class="fieldset sm:col-span-2">
+                <div v-if="event.action === 'take'" class="fieldset @xs:col-span-2">
                     <label class="flex gap-2 items-center">
                         <input
                             type="checkbox"
@@ -268,7 +279,7 @@ function source(path: string) {
                         />
                         {{ t('graphicsPage.highQuality') }}
                     </label>
-                    <p class="text-xs">{{ t('graphicsPage.qualityHelp') }}</p>
+                    <p class="text-xs text-base-content/70">{{ t('graphicsPage.qualityHelp') }}</p>
                 </div>
                 <GraphicPositionEditor
                     v-if="event.action === 'take' && event.source && canvas[0] > 0 && canvas[1] > 0"
@@ -284,7 +295,7 @@ function source(path: string) {
                     @layout="update(index, $event)"
                 />
                 <template v-if="event.action === 'take' || event.action === 'update'">
-                    <div class="fieldset sm:col-span-2">
+                    <div class="fieldset @xs:col-span-2">
                         <label v-if="event.action === 'update'" class="flex gap-2 items-center"
                             ><input
                                 type="checkbox"
@@ -340,7 +351,7 @@ function source(path: string) {
                     </div>
                 </template>
                 <template v-if="event.action === 'take'">
-                    <div class="fieldset sm:col-span-2">
+                    <div class="fieldset @xs:col-span-2">
                         <label class="flex items-center gap-2"
                             ><input
                                 type="checkbox"
@@ -425,7 +436,7 @@ function source(path: string) {
                             @input="update(index, { [field]: number($event) })"
                         />
                     </div>
-                    <label class="fieldset sm:col-span-2"
+                    <label class="fieldset @xs:col-span-2"
                         ><span>{{ t('graphicsEditor.source_end') }}</span
                         ><select
                             :value="event.source_end ?? 'hide'"
@@ -436,17 +447,17 @@ function source(path: string) {
                             <option value="hold_last">{{ t('graphicsEditor.holdLast') }}</option>
                         </select></label
                     >
-                    <p class="text-xs text-base-content/70 sm:col-span-2">
+                    <p class="text-xs text-base-content/70 @xs:col-span-2">
                         {{ t(manual ? 'graphicsPage.repeatHelp' : 'graphicsEditor.repeatHelp') }}
                     </p>
                 </template>
             </div>
         </div>
-        <div class="flex flex-wrap gap-2 my-2">
+        <div class="flex flex-wrap gap-2 my-2" v-if="!manual">
             <button
                 v-if="events && !manual"
                 type="button"
-                class="btn btn-sm"
+                class="btn btn-sm text-(--media-blue)"
                 :disabled="events.length >= 256"
                 @click="add"
             >

@@ -167,20 +167,12 @@ async function onSubmitPlayout() {
 }
 </script>
 <template>
-    <div class="max-w-300 xs:pe-8">
-        <h2 class="pt-3 text-3xl">{{ t('config.generalSettings') }}</h2>
-        <form
-            v-if="configStore.playout"
-            class="mt-10 grid md:grid-cols-[180px_auto] gap-5"
-            @submit.prevent="onSubmitPlayout"
-        >
-            <div class="text-xl pt-3 md:text-right">{{ t('config.general') }}:</div>
-            <div class="md:pt-4">
-                <label class="form-control mb-2">
-                    <div class="whitespace-pre-line">
-                        {{ t('config.generalHelp') }}
-                    </div>
-                </label>
+    <div class="grid min-w-0 gap-4">
+        <h1 class="media-title">{{ t('config.generalSettings') }}</h1>
+        <form v-if="configStore.playout" class="grid min-w-0 gap-4" @submit.prevent="onSubmitPlayout">
+            <section class="media-panel settings-panel">
+                <h2 class="settings-heading"><i class="bi-sliders" aria-hidden="true" />{{ t('config.general') }}</h2>
+                <p class="settings-help">{{ t('config.generalHelp') }}</p>
                 <fieldset class="fieldset">
                     <legend class="fieldset-legend">{{ t('config.stopThresholdLabel') }}</legend>
                     <input
@@ -193,16 +185,12 @@ async function onSubmitPlayout() {
                         {{ t('config.stopThreshold') }}
                     </p>
                 </fieldset>
-            </div>
+            </section>
 
-            <template v-if="configStore.playout.mail.show">
-                <div class="text-xl pt-3 md:text-right">{{ t('config.mail') }}:</div>
-                <div class="md:pt-4">
-                    <label class="form-control mb-2">
-                        <div class="whitespace-pre-line">
-                            {{ t('config.mailHelp') }}
-                        </div>
-                    </label>
+            <section v-if="configStore.playout.mail.show" class="media-panel settings-panel">
+                <h2 class="settings-heading"><i class="bi-envelope" aria-hidden="true" />{{ t('config.mail') }}</h2>
+                <p class="settings-help">{{ t('config.mailHelp') }}</p>
+                <div class="grid gap-x-4 sm:grid-cols-2">
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend">{{ t('config.mailSubject') }}</legend>
                         <input
@@ -223,7 +211,7 @@ async function onSubmitPlayout() {
                     </fieldset>
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend">{{ t('config.mailLevel') }}</legend>
-                        <select v-model="configStore.playout.mail.mail_level" class="select select-sm w-full max-w-xs">
+                        <select v-model="configStore.playout.mail.mail_level" class="select select-sm w-full">
                             <option v-for="level in logLevels" :key="level" :value="level">{{ level }}</option>
                         </select>
                     </fieldset>
@@ -234,52 +222,45 @@ async function onSubmitPlayout() {
                             type="number"
                             min="30"
                             step="10"
-                            class="input input-sm w-full max-w-36"
+                            class="input input-sm w-full"
                         />
                         <p class="fieldset-label items-baseline">{{ t('config.mailInterval') }}</p>
                     </fieldset>
                 </div>
-            </template>
+            </section>
 
-            <template v-if="configStore.playout.notification.show">
-                <div class="text-xl pt-3 md:text-right">{{ t('config.notification') }}:</div>
-                <div class="md:pt-4">
-                    <p class="mb-2 whitespace-pre-line">{{ t('config.notificationHelp') }}</p>
-                    <fieldset class="fieldset">
-                        <legend class="fieldset-legend">{{ t('config.notificationTopic') }}</legend>
-                        <input
-                            v-model="configStore.playout.notification.topic"
-                            type="text"
-                            class="input input-sm w-full max-w-lg"
-                        />
-                    </fieldset>
-                    <fieldset class="fieldset">
-                        <legend class="fieldset-legend">{{ t('config.notificationLevel') }}</legend>
-                        <select
-                            v-model="configStore.playout.notification.level"
-                            class="select select-sm w-full max-w-xs"
-                        >
-                            <option v-for="level in notificationLevels" :key="level" :value="level">{{ level }}</option>
-                        </select>
-                    </fieldset>
-                    <fieldset class="fieldset">
-                        <legend class="fieldset-legend">{{ t('config.notificationTags') }}</legend>
-                        <input
-                            v-model="configStore.playout.notification.tags"
-                            type="text"
-                            class="input input-sm w-full max-w-lg"
-                        />
-                    </fieldset>
-                </div>
-            </template>
+            <section v-if="configStore.playout.notification.show" class="media-panel settings-panel">
+                <h2 class="settings-heading"><i class="bi-bell" aria-hidden="true" />{{ t('config.notification') }}</h2>
+                <p class="settings-help">{{ t('config.notificationHelp') }}</p>
+                <fieldset class="fieldset">
+                    <legend class="fieldset-legend">{{ t('config.notificationTopic') }}</legend>
+                    <input
+                        v-model="configStore.playout.notification.topic"
+                        type="text"
+                        class="input input-sm w-full max-w-lg"
+                    />
+                </fieldset>
+                <fieldset class="fieldset">
+                    <legend class="fieldset-legend">{{ t('config.notificationLevel') }}</legend>
+                    <select v-model="configStore.playout.notification.level" class="select select-sm w-full max-w-xs">
+                        <option v-for="level in notificationLevels" :key="level" :value="level">{{ level }}</option>
+                    </select>
+                </fieldset>
+                <fieldset class="fieldset">
+                    <legend class="fieldset-legend">{{ t('config.notificationTags') }}</legend>
+                    <input
+                        v-model="configStore.playout.notification.tags"
+                        type="text"
+                        class="input input-sm w-full max-w-lg"
+                    />
+                </fieldset>
+            </section>
 
-            <div class="text-xl pt-3 md:text-right">{{ t('config.logging') }}:</div>
-            <div class="md:pt-4">
-                <label class="form-control mb-2">
-                    <div class="whitespace-pre-line">
-                        {{ t('config.logHelp') }}
-                    </div>
-                </label>
+            <section class="media-panel settings-panel">
+                <h2 class="settings-heading">
+                    <i class="bi-journal-text" aria-hidden="true" />{{ t('config.logging') }}
+                </h2>
+                <p class="settings-help">{{ t('config.logHelp') }}</p>
                 <fieldset class="fieldset">
                     <legend class="fieldset-legend">{{ t('config.ffmpegLevel') }}</legend>
                     <select v-model="configStore.playout.logging.ffmpeg_level" class="select select-sm w-full max-w-xs">
@@ -289,8 +270,12 @@ async function onSubmitPlayout() {
 
                 <fieldset class="fieldset mt-2 rounded-box w-full">
                     <label class="fieldset-label text-base-content">
-                        <input v-model="configStore.playout.logging.detect_silence" type="checkbox" class="checkbox" />
-                        Detect Silence
+                        <input
+                            v-model="configStore.playout.logging.detect_silence"
+                            type="checkbox"
+                            class="checkbox checkbox-sm"
+                        />
+                        {{ t('config.detectSilence') }}
                     </label>
                     <p class="fieldset-label items-baseline">{{ t('config.logDetect') }}</p>
                 </fieldset>
@@ -299,23 +284,22 @@ async function onSubmitPlayout() {
                     <input v-model="formatIgnoreLines" type="text" class="input input-sm w-full max-w-full truncate" />
                     <p class="fieldset-label items-baseline">{{ t('config.logIgnore') }}</p>
                 </fieldset>
-            </div>
+            </section>
 
-            <div class="text-xl pt-3 md:text-right">{{ t('config.input') }}:</div>
-            <SourceOptionsEditor
-                :key="configStore.channels[configStore.i]?.id"
-                v-model="configStore.playout.source"
-                class="md:pt-4"
-                @validity="sourceOptionsValid = $event"
-            />
+            <section class="media-panel settings-panel">
+                <h2 class="settings-heading">
+                    <i class="bi-box-arrow-in-down" aria-hidden="true" />{{ t('config.input') }}
+                </h2>
+                <SourceOptionsEditor
+                    :key="configStore.channels[configStore.i]?.id"
+                    v-model="configStore.playout.source"
+                    @validity="sourceOptionsValid = $event"
+                />
+            </section>
 
-            <div class="text-xl pt-3 md:text-right">{{ t('config.processing') }}:</div>
-            <div class="md:pt-4">
-                <label class="form-control mb-2">
-                    <div class="whitespace-pre-line">
-                        {{ t('config.processingHelp') }}
-                    </div>
-                </label>
+            <section class="media-panel settings-panel">
+                <h2 class="settings-heading"><i class="bi-cpu" aria-hidden="true" />{{ t('config.processing') }}</h2>
+                <p class="settings-help">{{ t('config.processingHelp') }}</p>
                 <fieldset
                     v-if="
                         configStore.playout.program &&
@@ -355,7 +339,7 @@ async function onSubmitPlayout() {
                                 configStore.playout.processing.stream_copy && !configStore.playout.processing.vtt_enable
                             "
                             type="checkbox"
-                            class="checkbox"
+                            class="checkbox checkbox-sm"
                         />
                         {{ t('config.enableVtt') }}
                     </label>
@@ -442,53 +426,51 @@ async function onSubmitPlayout() {
                         <input v-model="configStore.playout.processing.vtt_default" type="checkbox" class="toggle" />
                     </label>
                 </div>
-            </div>
+            </section>
 
-            <div class="text-xl pt-3 md:text-right">{{ t('config.playlist') }}:</div>
-            <div class="md:pt-4">
-                <label class="form-control mb-2">
-                    <div class="whitespace-pre-line">
-                        {{ t('config.playlistHelp') }}
-                    </div>
-                </label>
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('config.dayStart') }}</legend>
-                    <input
-                        v-model="configStore.playout.playlist.day_start"
-                        type="text"
-                        name="day_start"
-                        class="input input-sm w-full max-w-xs"
-                        pattern="(([01]?[0-9]|2[0-4]):[0-5][0-9]:[0-5][0-9]|now|none)"
-                    />
-                    <p class="fieldset-label items-baseline">{{ t('config.playlistDayStart') }}</p>
-                </fieldset>
-                <fieldset class="fieldset">
-                    <legend class="fieldset-legend">{{ t('config.playlistLengthLabel') }}</legend>
-                    <input
-                        v-model="configStore.playout.playlist.length"
-                        type="text"
-                        name="length"
-                        class="input input-sm w-full max-w-xs"
-                        pattern="([01]?[0-9]|2[0-4]):[0-5][0-9]:[0-5][0-9]"
-                    />
-                    <p class="fieldset-label items-baseline">{{ t('config.playlistLength') }}</p>
-                </fieldset>
+            <section class="media-panel settings-panel">
+                <h2 class="settings-heading"><i class="bi-list-ul" aria-hidden="true" />{{ t('config.playlist') }}</h2>
+                <p class="settings-help">{{ t('config.playlistHelp') }}</p>
+                <div class="grid gap-x-4 sm:grid-cols-2">
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend">{{ t('config.dayStart') }}</legend>
+                        <input
+                            v-model="configStore.playout.playlist.day_start"
+                            type="text"
+                            name="day_start"
+                            class="input input-sm w-full"
+                            pattern="(([01]?[0-9]|2[0-4]):[0-5][0-9]:[0-5][0-9]|now|none)"
+                        />
+                        <p class="fieldset-label items-baseline">{{ t('config.playlistDayStart') }}</p>
+                    </fieldset>
+                    <fieldset class="fieldset">
+                        <legend class="fieldset-legend">{{ t('config.playlistLengthLabel') }}</legend>
+                        <input
+                            v-model="configStore.playout.playlist.length"
+                            type="text"
+                            name="length"
+                            class="input input-sm w-full"
+                            pattern="([01]?[0-9]|2[0-4]):[0-5][0-9]:[0-5][0-9]"
+                        />
+                        <p class="fieldset-label items-baseline">{{ t('config.playlistLength') }}</p>
+                    </fieldset>
+                </div>
                 <fieldset class="fieldset mt-2 rounded-box w-full">
                     <label class="fieldset-label text-base-content">
-                        <input v-model="configStore.playout.playlist.infinit" type="checkbox" class="checkbox" />
-                        Infinit
+                        <input
+                            v-model="configStore.playout.playlist.infinit"
+                            type="checkbox"
+                            class="checkbox checkbox-sm"
+                        />
+                        {{ t('config.loopPlaylist') }}
                     </label>
                     <p class="fieldset-label items-baseline">{{ t('config.playlistInfinit') }}</p>
                 </fieldset>
-            </div>
+            </section>
 
-            <div class="text-xl pt-3 md:text-right">{{ t('config.storage') }}:</div>
-            <div class="md:pt-4">
-                <label class="form-control mb-2">
-                    <div class="whitespace-pre-line">
-                        {{ t('config.storageHelp') }}
-                    </div>
-                </label>
+            <section class="media-panel settings-panel">
+                <h2 class="settings-heading"><i class="bi-folder2" aria-hidden="true" />{{ t('config.storage') }}</h2>
+                <p class="settings-help">{{ t('config.storageHelp') }}</p>
                 <fieldset class="fieldset">
                     <legend class="fieldset-legend">{{ t('config.filler') }}</legend>
                     <div class="join w-full max-w-lg">
@@ -517,24 +499,24 @@ async function onSubmitPlayout() {
                 </fieldset>
                 <fieldset class="fieldset mt-2 rounded-box w-full">
                     <label class="fieldset-label text-base-content">
-                        <input v-model="configStore.playout.storage.shuffle" type="checkbox" class="checkbox" />
-                        Shuffle
+                        <input
+                            v-model="configStore.playout.storage.shuffle"
+                            type="checkbox"
+                            class="checkbox checkbox-sm"
+                        />
+                        {{ t('player.shuffle') }}
                     </label>
                     <p class="fieldset-label items-baseline">{{ t('config.storageShuffle') }}</p>
                 </fieldset>
-            </div>
+            </section>
 
-            <div class="text-xl pt-3 md:text-right">{{ t('config.task') }}:</div>
-            <div class="md:pt-4">
-                <label class="form-control mb-2">
-                    <div class="whitespace-pre-line">
-                        {{ t('config.taskHelp') }}
-                    </div>
-                </label>
+            <section class="media-panel settings-panel">
+                <h2 class="settings-heading"><i class="bi-terminal" aria-hidden="true" />{{ t('config.task') }}</h2>
+                <p class="settings-help">{{ t('config.taskHelp') }}</p>
 
                 <fieldset class="fieldset mt-2 rounded-box w-full">
                     <label class="fieldset-label text-base-content">
-                        <input v-model="configStore.playout.task.enable" type="checkbox" class="checkbox" />
+                        <input v-model="configStore.playout.task.enable" type="checkbox" class="checkbox checkbox-sm" />
                         {{ t('config.enable') }}
                     </label>
                 </fieldset>
@@ -560,10 +542,10 @@ async function onSubmitPlayout() {
                     </div>
                     <p class="fieldset-label items-baseline">{{ t('config.taskPath') }}</p>
                 </fieldset>
-            </div>
+            </section>
 
-            <div class="mt-5 mb-10">
-                <button class="btn btn-primary" type="submit" :disabled="!sourceOptionsValid">
+            <div class="settings-actions">
+                <button class="btn btn-sm btn-primary" type="submit" :disabled="!sourceOptionsValid">
                     {{ t('config.save') }}
                 </button>
             </div>
@@ -582,6 +564,7 @@ async function onSubmitPlayout() {
     />
 
     <GenericModal
+        scrollable
         v-if="copyConfirmation"
         :title="t('config.streamCopy')"
         max-width="800px"

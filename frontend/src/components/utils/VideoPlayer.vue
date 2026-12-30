@@ -91,6 +91,7 @@ onBeforeUnmount(() => {
         <component
             :is="audio ? 'audio-neutral-skin' : live ? 'live-video-neutral-skin' : 'video-neutral-skin'"
             class="block w-full"
+            :style="audio ? undefined : { '--media-border-radius': '0px' }"
             :class="{ 'aspect-video': !audio }"
         >
             <hlsjs-video

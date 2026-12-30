@@ -103,58 +103,63 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <form class="max-w-3xl mx-auto" @submit.prevent="save">
-        <p class="mb-4">{{ t('graphicsPage.logoHelp') }}</p>
+    <form class="max-w-3xl" @submit.prevent="save">
+        <p class="mb-4 text-sm leading-relaxed text-base-content/75">{{ t('graphicsPage.logoHelp') }}</p>
         <p v-if="error" role="alert" class="text-error">{{ error }}</p>
         <p v-if="saved" role="status" class="text-success">{{ t('config.updatePlayoutSuccess') }}</p>
-        <fieldset :disabled="busy || !loaded || auth.role === 'user'" class="grid gap-4">
-            <label class="flex gap-2 items-center"
-                ><input
-                    v-model="form.add_logo"
-                    :disabled="form.stream_copy && !form.add_logo"
-                    type="checkbox"
-                    class="toggle"
-                />{{ t('graphicsPage.enableLogo') }}</label
-            >
-            <label class="fieldset"
-                ><span>{{ t('graphicsEditor.source') }}</span>
-                <span class="join w-full"
-                    ><input v-model="form.logo" class="input input-sm join-item w-full" /><button
-                        type="button"
-                        class="btn btn-sm join-item"
-                        :aria-label="t('fileBrowser.title')"
-                        @click="browsing = true"
-                    >
-                        <i class="bi-folder2-open" /></button
-                ></span>
-                <GraphicSourceInfo :info="mediaInfo" />
-                <span class="text-xs">{{ t('config.processingLogoPath') }}</span>
-            </label>
-            <label class="fieldset"
-                ><span>{{ t('graphicsEditor.opacity') }}</span
-                ><input
-                    v-model.number="form.logo_opacity"
-                    type="number"
-                    min="0"
-                    max="1"
-                    step="0.01"
-                    required
-                    class="input input-sm w-36"
-            /></label>
-            <div class="fieldset">
-                <label class="flex gap-2 items-center">
-                    <input v-model="form.logo_high_quality" type="checkbox" class="toggle toggle-sm" />
-                    {{ t('graphicsPage.highQuality') }}
+        <fieldset :disabled="busy || !loaded || auth.role === 'user'" class="grid min-w-0 gap-4">
+            <div class="media-panel grid gap-2 p-4 sm:p-5">
+                <label class="flex gap-2 items-center font-semibold"
+                    ><input
+                        v-model="form.add_logo"
+                        :disabled="form.stream_copy && !form.add_logo"
+                        type="checkbox"
+                        class="toggle toggle-sm"
+                    />{{ t('graphicsPage.enableLogo') }}</label
+                >
+                <label class="fieldset"
+                    ><span>{{ t('graphicsEditor.source') }}</span>
+                    <span class="flex w-full gap-2"
+                        ><input v-model="form.logo" class="input input-sm min-w-0 flex-1" /><button
+                            type="button"
+                            class="btn btn-sm btn-square text-(--media-blue)"
+                            :aria-label="t('fileBrowser.title')"
+                            @click="browsing = true"
+                        >
+                            <i class="bi-folder2-open" /></button
+                    ></span>
+                    <GraphicSourceInfo :info="mediaInfo" />
+                    <span class="text-sm text-base-content/70">{{ t('config.processingLogoPath') }}</span>
                 </label>
-                <p class="text-xs">{{ t('graphicsPage.qualityHelp') }}</p>
+                <label class="fieldset"
+                    ><span>{{ t('graphicsEditor.opacity') }}</span
+                    ><input
+                        v-model.number="form.logo_opacity"
+                        type="number"
+                        min="0"
+                        max="1"
+                        step="0.01"
+                        required
+                        class="input input-sm w-36"
+                /></label>
+                <div class="fieldset">
+                    <label class="flex gap-2 items-center">
+                        <input v-model="form.logo_high_quality" type="checkbox" class="toggle toggle-sm" />
+                        {{ t('graphicsPage.highQuality') }}
+                    </label>
+                    <p class="text-sm text-base-content/70">{{ t('graphicsPage.qualityHelp') }}</p>
+                </div>
             </div>
-            <LogoSizeEditor v-model="form.logo_scale" />
-            <label class="fieldset"
-                ><span>{{ t('graphicsEditor.position') }}</span
-                ><input v-model="form.logo_position" class="input input-sm w-full" /><span class="text-xs">{{
-                    t('config.processingLogoPosition')
-                }}</span></label
-            >
+            <div class="media-panel grid min-w-0 gap-2 p-4 sm:p-5">
+                <LogoSizeEditor v-model="form.logo_scale" />
+                <label class="fieldset"
+                    ><span>{{ t('graphicsEditor.position') }}</span
+                    ><input v-model="form.logo_position" class="input input-sm w-full" /><span
+                        class="text-sm text-base-content/70"
+                        >{{ t('config.processingLogoPosition') }}</span
+                    ></label
+                >
+            </div>
             <button class="btn btn-sm btn-primary w-fit" type="submit">{{ t('config.save') }}</button>
         </fieldset>
         <GenericModal

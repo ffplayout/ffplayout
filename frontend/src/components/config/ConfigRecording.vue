@@ -163,22 +163,22 @@ async function saveRecording() {
 </script>
 
 <template>
-    <div class="max-w-300 xs:pe-8">
-        <h2 class="pt-3 text-3xl">{{ t('config.recording') }}</h2>
-        <form v-if="configStore.playout.recording" class="mt-10 max-w-3xl" @submit.prevent="saveRecording">
-            <fieldset class="fieldset rounded-box border border-base-300 p-4">
+    <div class="grid min-w-0 gap-4">
+        <h1 class="media-title">{{ t('config.recording') }}</h1>
+        <form v-if="configStore.playout.recording" class="grid gap-4" @submit.prevent="saveRecording">
+            <fieldset class="fieldset media-panel settings-panel">
                 <label class="fieldset-label text-base-content">
                     <input
                         v-model="configStore.playout.recording.enable"
                         :disabled="configStore.playout.processing.stream_copy && !configStore.playout.recording.enable"
                         type="checkbox"
-                        class="checkbox"
+                        class="checkbox checkbox-sm"
                     />
                     {{ t('config.recordingEnable') }}
                 </label>
             </fieldset>
 
-            <div class="mt-5 grid gap-4 sm:grid-cols-2">
+            <div class="media-panel settings-panel grid gap-x-4 gap-y-2 sm:grid-cols-2">
                 <label class="fieldset">
                     <span class="fieldset-legend">{{ t('config.recordingSource') }}</span>
                     <select
@@ -375,6 +375,11 @@ async function saveRecording() {
                         </div>
                     </fieldset>
                 </template>
+            </div>
+            <section class="media-panel settings-panel grid gap-x-4 gap-y-2 sm:grid-cols-2">
+                <div class="sm:col-span-2">
+                    <h2 class="settings-heading"><i class="bi-hdd" aria-hidden="true" />{{ t('config.storage') }}</h2>
+                </div>
                 <label class="fieldset sm:col-span-2">
                     <span class="fieldset-legend">{{ t('config.recordingPath') }}</span>
                     <input
@@ -414,8 +419,10 @@ async function saveRecording() {
                         class="input input-sm w-full"
                     />
                 </label>
+            </section>
+            <div class="settings-actions">
+                <button class="btn btn-sm btn-primary" type="submit">{{ t('config.save') }}</button>
             </div>
-            <button class="btn btn-primary mt-6" type="submit">{{ t('config.save') }}</button>
         </form>
     </div>
 

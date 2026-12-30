@@ -174,14 +174,21 @@ pub(crate) async fn delete_file(
     pool: &Pool,
     channel: i32,
     id: i64,
+    expected_path: Option<(&str, &str)>,
 ) -> storage::Result<Option<DeletedFile>> {
+    // A row ID from the directory scan may have been reused during the import.
+    let (folder, filename) = expected_path.unzip();
     let row = storage::query(
         "DELETE FROM media_files WHERE id = ?1
-         AND source_id IN (SELECT id FROM media_sources WHERE channel_id = ?2)
+         AND source_id IN (SELECT id FROM media_sources WHERE channel_id = ?2
+                           AND (?3 IS NULL OR path = ?3))
+         AND (?4 IS NULL OR filename = ?4)
          RETURNING thumbnail_path, sprite_vtt_path, duration_ms",
     )
     .bind(id)
     .bind(channel)
+    .bind(folder)
+    .bind(filename)
     .fetch_optional(pool)
     .await?;
 

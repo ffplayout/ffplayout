@@ -117,10 +117,88 @@
     }
 }
 
-/* daisyUI paints the current menu item with the dark neutral color, unreadable under dark text. */
-[data-theme='ffp-light'] .navbar .menu {
-    --menu-active-bg: var(--color-base-300);
-    --menu-active-fg: var(--color-base-content);
+.workspace-controls {
+    & .media-title {
+        font-size: 1.5rem;
+        font-weight: 600;
+        line-height: 1.3;
+        letter-spacing: -0.025em;
+    }
+
+    & .btn {
+        border-color: var(--media-line);
+        box-shadow: none;
+    }
+    & .btn-ghost {
+        border-color: transparent;
+    }
+    & .btn-primary:enabled,
+    & a.btn-primary {
+        background: #0965ca;
+        color: white;
+        text-shadow: none;
+        &:hover {
+            background: #0756ac;
+        }
+    }
+
+    & :is(.input, .textarea, .select) {
+        border-radius: 0.5rem;
+        box-shadow: none;
+        &:focus-within {
+            outline-color: var(--media-blue);
+        }
+    }
+    & .label {
+        color: color-mix(in srgb, var(--color-base-content) 80%, transparent);
+        white-space: normal;
+    }
+}
+
+.settings-ui {
+    & .settings-panel {
+        @apply min-w-0 p-4 sm:p-5;
+    }
+    & .settings-heading {
+        @apply mb-2 flex items-center gap-2 text-base font-semibold;
+        & i {
+            color: var(--media-blue);
+        }
+    }
+    & .settings-actions {
+        @apply sticky bottom-0 z-1 flex flex-wrap items-center gap-2 border-t bg-base-100 py-3;
+        border-color: var(--media-line);
+    }
+    & .settings-help {
+        @apply mb-3 whitespace-pre-line text-sm leading-relaxed text-base-content/75;
+    }
+    & .fieldset {
+        min-width: 0;
+    }
+    & .fieldset-legend {
+        white-space: normal;
+        font-size: 0.875rem;
+    }
+    & :is(p, span).fieldset-label {
+        @apply text-[13px] leading-relaxed text-base-content/75;
+    }
+    & label.fieldset-label {
+        @apply flex items-center gap-2 text-sm;
+    }
+    & :is(.input, .select, .textarea, .collapse) {
+        border-color: var(--media-line);
+    }
+    & .checkbox:checked {
+        background-color: #0965ca;
+        border-color: #0965ca;
+        color: white;
+    }
+    & .toggle:checked {
+        color: var(--media-blue);
+    }
+    & .collapse-title {
+        @apply text-sm font-semibold;
+    }
 }
 
 [data-theme='ffp-light'] .text-warning {
@@ -147,30 +225,30 @@
 }
 
 .alert-info {
-    @apply text-info-content border-info;
-    --alert-color: var(--color-info);
+    --alert-color: light-dark(#095fbb, #83bfff);
 }
 
 .alert-success {
-    @apply text-success-content border-success;
-    --alert-color: var(--color-success);
+    --alert-color: light-dark(#187139, #8ae234);
 }
 
 .alert-warning {
-    @apply text-warning-content border-warning;
-    --alert-color: var(--color-warning);
+    --alert-color: light-dark(#904b00, #ffae57);
 }
 
 .alert-error {
-    @apply text-error-content border-error;
-    --alert-color: var(--color-error);
+    --alert-color: light-dark(#b90202, #ff9087);
 }
 
-@font-face {
-    font-family: 'DigitalNumbers';
-    src: url('@/assets/fonts/DigitalNumbers-Regular.woff') format('woff');
-    font-weight: normal;
-    font-style: normal;
+.alert:is(.alert-info, .alert-success, .alert-warning, .alert-error) {
+    background: color-mix(in srgb, var(--alert-color) 7%, var(--color-base-100));
+    color: var(--color-base-content);
+    border-color: color-mix(in srgb, var(--alert-color) 30%, var(--color-base-100));
+    border-radius: 0.875rem;
+    overflow-wrap: anywhere;
+    & > :is(i, svg) {
+        color: var(--alert-color);
+    }
 }
 
 .btn {
@@ -187,8 +265,8 @@
 
 .splitpanes--vertical > .splitpanes__splitter {
     position: relative;
-    border-left: 1px solid var(--color-base-content);
-    border-right: 1px solid var(--color-base-content);
+    border-left: 1px solid color-mix(in srgb, var(--color-base-content) 30%, transparent);
+    border-right: 1px solid color-mix(in srgb, var(--color-base-content) 30%, transparent);
     opacity: 0.4;
     width: 6px !important;
 }

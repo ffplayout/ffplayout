@@ -858,7 +858,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
         </label>
         <fieldset v-if="editedOutput.mode === 'desktop'" class="fieldset mt-2 rounded-box w-full">
             <label class="fieldset-label text-base-content">
-                <input v-model="editedOutput.desktop_fullscreen" type="checkbox" class="checkbox" />
+                <input v-model="editedOutput.desktop_fullscreen" type="checkbox" class="checkbox checkbox-sm" />
                 {{ t('config.fullscreen') }}
             </label>
         </fieldset>
@@ -1092,7 +1092,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                 <details
                     v-for="layout in trackLayouts"
                     :key="layout"
-                    class="collapse collapse-plus bg-base-100/40 border-2 border-base-100"
+                    class="collapse collapse-plus bg-base-100/60 border"
                 >
                     <summary class="collapse-title font-semibold">
                         {{ layout === 'stereo' ? 'Stereo' : '5.1' }}
@@ -1150,7 +1150,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                             </label>
                         </div>
                         <div class="mt-2 grid gap-2">
-                            <details class="collapse collapse-arrow border border-base-100">
+                            <details class="collapse collapse-arrow border">
                                 <summary class="collapse-title py-2 text-sm font-medium">
                                     {{ t('config.audioChannelMap') }}
                                 </summary>
@@ -1187,7 +1187,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                                     </button>
                                 </div>
                             </details>
-                            <details class="collapse collapse-arrow border border-base-100">
+                            <details class="collapse collapse-arrow border">
                                 <summary class="collapse-title py-2 text-sm font-medium">
                                     {{ t('config.audioEncoderOptions') }}
                                 </summary>
@@ -1251,7 +1251,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
 
         <div
             v-if="output === 'hls' || output === 'stream' || output === 'moq'"
-            class="collapse collapse-plus bg-base-100/40 border-2 border-base-100 my-4"
+            class="collapse collapse-plus bg-base-100/60 border my-4"
         >
             <input
                 type="checkbox"
@@ -1484,8 +1484,8 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             </div>
         </div>
 
-        <fieldset v-if="output === 'hls'" class="fieldset">
-            <legend class="fieldset-legend">{{ t('config.hlsSettings') }}</legend>
+        <fieldset v-if="output === 'hls'" class="fieldset mt-4">
+            <legend class="settings-heading"><i class="bi-collection-play" />{{ t('config.hlsSettings') }}</legend>
             <label class="fieldset">
                 <span class="fieldset-legend">{{ t('config.hlsPackager') }}</span>
                 <select v-model="hlsPackager" class="select select-sm w-full">
@@ -1582,7 +1582,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             </label>
             <details
                 v-if="(fixedCopyLadder && hlsSharedAudio) || hlsCopyAudio.length"
-                class="collapse collapse-plus bg-base-100/40 border-2 border-base-100"
+                class="collapse collapse-plus bg-base-100/60 border"
             >
                 <summary class="collapse-title font-semibold">{{ t('config.hlsCopyAudioRenditions') }}</summary>
                 <div class="collapse-content">
@@ -1644,10 +1644,7 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                     </button>
                 </div>
             </details>
-            <details
-                v-if="hlsPackager === 'native'"
-                class="collapse collapse-plus bg-base-100/40 border-2 border-base-100"
-            >
+            <details v-if="hlsPackager === 'native'" class="collapse collapse-plus bg-base-100/60 border">
                 <summary class="collapse-title font-semibold">{{ t('config.hlsHttpUpload') }}</summary>
                 <div class="collapse-content">
                     <label class="fieldset">

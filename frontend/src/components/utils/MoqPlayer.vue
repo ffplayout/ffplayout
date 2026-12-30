@@ -63,6 +63,7 @@ onMounted(async () => {
         // The library renders this button inside its shadow root without a CSS part.
         const buttonStyle = document.createElement('style')
         buttonStyle.textContent = `
+            .player { border-radius: 0; }
             .watch-ui__offline-indicator { display: none !important; }
             .center-play {
                 width: 3.5rem;

@@ -192,7 +192,7 @@ function fit() {
 </script>
 
 <template>
-    <div class="sm:col-span-2 min-w-0">
+    <div class="@xs:col-span-2 min-w-0">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
             <p class="text-sm font-semibold">{{ t('graphicsCanvas.title') }} · {{ canvas[0] }} × {{ canvas[1] }}</p>
             <button type="button" class="btn btn-xs" :disabled="!canFit" @click="fit">
@@ -201,7 +201,7 @@ function fit() {
         </div>
         <div
             ref="surface"
-            class="relative overflow-hidden bg-base-300 border border-base-content/30 rounded-sm touch-none"
+            class="relative overflow-hidden bg-base-300 border border-(--media-line) rounded-lg touch-none"
             :style="{
                 aspectRatio: `${canvas[0]} / ${canvas[1]}`,
                 backgroundImage:
@@ -239,7 +239,7 @@ function fit() {
             <button
                 v-if="source && dimensions"
                 type="button"
-                class="absolute border border-info cursor-move p-0 bg-transparent"
+                class="absolute border border-(--media-blue) cursor-move p-0 bg-transparent"
                 :class="{ 'border-dashed': selection?.compact }"
                 :style="selectionStyle"
                 :aria-label="t('graphicsCanvas.move')"
@@ -248,12 +248,12 @@ function fit() {
             />
             <div
                 v-if="guides[0]"
-                class="absolute inset-y-0 left-1/2 border-l border-info pointer-events-none z-20"
+                class="absolute inset-y-0 left-1/2 border-l border-(--media-blue) pointer-events-none z-20"
                 aria-hidden="true"
             />
             <div
                 v-if="guides[1]"
-                class="absolute inset-x-0 top-1/2 border-t border-info pointer-events-none z-20"
+                class="absolute inset-x-0 top-1/2 border-t border-(--media-blue) pointer-events-none z-20"
                 aria-hidden="true"
             />
             <template v-if="source && canResize">
@@ -261,7 +261,7 @@ function fit() {
                     v-for="corner in resizeCorners"
                     :key="corner"
                     type="button"
-                    class="absolute z-10 w-4 h-4 border border-info bg-base-100 cursor-nwse-resize flex items-center justify-center"
+                    class="absolute z-10 w-4 h-4 border border-(--media-blue) bg-base-100 cursor-nwse-resize flex items-center justify-center"
                     :class="{ '-translate-x-full -translate-y-full': corner === 'resize' }"
                     :style="corner === 'resize' ? resizeStyle : { left: style.left, top: style.top }"
                     :aria-label="t('graphicsCanvas.resize')"

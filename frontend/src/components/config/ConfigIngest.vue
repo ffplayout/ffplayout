@@ -182,32 +182,34 @@ async function onSubmitPlayout() {
 }
 </script>
 <template>
-    <div class="w-full max-w-4xl pb-10">
-        <h2 class="pt-3 text-3xl">{{ t('config.ingest') }}</h2>
-        <form class="mt-6" @submit.prevent="onSubmitPlayout">
-            <div class="md:pt-4">
-                <label class="form-control mb-2">
-                    <div class="whitespace-pre-line">
-                        {{ t('config.ingestHelp') }}
-                    </div>
-                </label>
+    <div class="grid min-w-0 gap-4">
+        <h1 class="media-title">{{ t('config.ingest') }}</h1>
+        <form class="grid min-w-0 gap-4" @submit.prevent="onSubmitPlayout">
+            <div class="space-y-4 min-w-0">
+                <p class="settings-help">{{ t('config.ingestHelp') }}</p>
 
                 <div
                     v-for="(listener, index) in configStore.playout.ingest.listeners"
                     :key="listener.id || `new-${index}`"
-                    class="rounded-box border border-base-300 p-3 mb-3"
+                    class="media-panel settings-panel"
                 >
-                    <div class="flex items-center justify-between gap-3">
+                    <div
+                        class="flex flex-wrap items-center justify-between gap-3 mb-3 pb-3 border-b border-(--media-line)"
+                    >
                         <label class="fieldset-label text-base-content">
                             <input
                                 v-model="listener.enabled"
                                 :disabled="configStore.playout.processing.stream_copy && !listener.enabled"
                                 type="checkbox"
-                                class="checkbox"
+                                class="checkbox checkbox-sm"
                             />
                             {{ t('config.liveListenerEnabled') }}
                         </label>
-                        <button type="button" class="btn btn-ghost btn-sm" @click="removeLiveListener(index)">
+                        <button
+                            type="button"
+                            class="btn btn-ghost btn-sm text-error"
+                            @click="removeLiveListener(index)"
+                        >
                             {{ t('config.liveListenerRemove') }}
                         </button>
                     </div>
@@ -221,7 +223,7 @@ async function onSubmitPlayout() {
                                 query: $route.query,
                                 hash: output.id > 0 ? `#output-${output.id}` : '',
                             }"
-                            class="link link-primary"
+                            class="link text-(--media-blue)"
                         >
                             {{ output.label || t('config.outputs') + ' #' + output.id }}
                         </RouterLink>
@@ -309,7 +311,7 @@ async function onSubmitPlayout() {
                             />
                         </label>
                     </div>
-                    <div class="collapse collapse-plus bg-base-100/40 border-2 border-base-100 mt-4">
+                    <div class="collapse collapse-plus bg-base-100/60 border mt-4">
                         <input
                             type="checkbox"
                             :checked="
@@ -428,8 +430,8 @@ async function onSubmitPlayout() {
                         </div>
                     </div>
                 </div>
-                <button type="button" class="btn btn-sm btn-outline" @click="addLiveListener">
-                    {{ t('config.liveListenerAdd') }}
+                <button type="button" class="btn btn-sm" @click="addLiveListener">
+                    <i class="bi-plus-lg" />{{ t('config.liveListenerAdd') }}
                 </button>
             </div>
 
@@ -439,7 +441,9 @@ async function onSubmitPlayout() {
                     <option v-for="level in logLevels" :key="level" :value="level">{{ level }}</option>
                 </select>
             </fieldset>
-            <button class="btn btn-primary mt-5" type="submit">{{ t('config.save') }}</button>
+            <div class="settings-actions">
+                <button class="btn btn-sm btn-primary" type="submit">{{ t('config.save') }}</button>
+            </div>
         </form>
     </div>
 </template>

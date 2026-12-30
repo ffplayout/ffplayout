@@ -198,6 +198,8 @@ export default {
         verificationSent: 'Um código de verificação foi enviado para seu e-mail.',
     },
     button: {
+        menu: 'Menu',
+        theme: 'Alternar tema',
         login: 'Entrar',
         home: 'Início',
         player: 'Player',
@@ -222,6 +224,8 @@ export default {
         wrongCode: 'Código de verificação incorreto!',
     },
     system: {
+        title: 'Status do sistema',
+        language: 'Idioma',
         stale: 'Sem dados recentes do sistema. Exibindo os últimos valores recebidos.',
         cpu: 'CPU',
         cores: 'Núcleos',
@@ -241,6 +245,7 @@ export default {
         free: 'Livre',
     },
     control: {
+        remaining: 'Tempo restante',
         noClip: 'Nenhum clipe está sendo reproduzido',
         ingest: 'Ingestão ao Vivo',
         liveReady: 'Pronto',
@@ -336,7 +341,8 @@ export default {
         cuts: 'Cortes',
     },
     mediaLibrary: {
-        exclusionSaveFailed: 'Regras de nome de arquivo salvas. Não foi possível salvar as exclusões de pastas. {error}',
+        exclusionSaveFailed:
+            'Regras de nome de arquivo salvas. Não foi possível salvar as exclusões de pastas. {error}',
         discardChanges: 'Descartar alterações não salvas?',
         fileDate: 'Data do arquivo',
         editFile: 'Editar item do catálogo',
@@ -437,6 +443,9 @@ export default {
         recursive: 'Recursivo',
     },
     message: {
+        preset: 'Predefinição',
+        useFilename: 'Usar nome do arquivo do clipe',
+        repeatHelp: '−1 para repetir continuamente, 0 para uma vez',
         font: 'Fonte',
         weight: 'Peso',
         weightNormal: 'Normal',
@@ -476,6 +485,9 @@ export default {
         sendFailed: 'O envio falhou...',
     },
     log: {
+        level: 'Nível de registro',
+        empty: 'Nenhum registro correspondente',
+        failed: 'Não foi possível carregar o registro.',
         download: 'Baixar arquivo de registro',
         reload: 'Recarregar',
     },
@@ -731,6 +743,7 @@ export default {
         mailInterval:
             'O intervalo se refere ao número de segundos até o envio de um novo e-mail; o valor deve ser em incrementos de 10 e não inferior a 30 segundos.',
         logHelp: 'Ajuste o comportamento de log.',
+        detectSilence: 'Detectar silêncio',
         logDetect: 'Registra um erro se nenhum sinal de áudio for detectado por 15 segundos durante a validação.',
         logIgnore:
             'Ignora linhas do log que contenham qualquer uma destas sequências de texto. Separe as sequências com ponto e vírgula.',
@@ -780,6 +793,7 @@ export default {
         playlistDayStart:
             'A que horas a playlist deve começar; deixe em branco se a playlist sempre começar do início.',
         playlistLength: 'Duração alvo da playlist; quando estiver em branco, o comprimento real não será considerado.',
+        loopPlaylist: 'Repetir playlist',
         playlistInfinit: 'Reproduza infinitamente um único arquivo de playlist.',
         storageHelp: 'Configurações de armazenamento, os locais são relativos ao armazenamento do canal.',
         storageFiller:

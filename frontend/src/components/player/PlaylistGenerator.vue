@@ -7,6 +7,7 @@ import { useI18n } from 'vue-i18n'
 import { useWindowSize } from '@vueuse/core'
 import { isEqual } from 'es-toolkit/predicate'
 
+import GenericModal from '@/components/utils/GenericModal.vue'
 import { authFetch } from '@/composables/authFetch'
 import { playlistOperations } from '@/composables/helper'
 import { useAuth } from '@/stores/auth'
@@ -28,7 +29,7 @@ const { processPlaylist } = playlistOperations()
 const genGroup = ref({ name: 'genGroup', pull: 'clone', put: false })
 const targetGroup = ref({ name: 'genGroup', pull: true, put: true })
 
-defineProps({
+const props = defineProps({
     close: {
         type: Function,
         default() {
@@ -164,288 +165,270 @@ async function generatePlaylist() {
     playlistStore.scrollToItem = true
     playlistStore.isLoading = false
 }
+
+function finish(generate: boolean) {
+    if (generate) void generatePlaylist()
+    props.close()
+}
 </script>
 <template>
-    <div class="z-50 fixed inset-0 flex justify-center bg-black/30 overflow-auto py-5">
-        <div
-            class="relative flex flex-col bg-base-100 w-200 min-w-75 max-w-[90vw] h-170 my-auto rounded-md p-5 shadow-xl"
-        >
-            <div class="font-bold text-lg">{{ t('player.generateProgram') }}</div>
-
-            <div class="h-[calc(100%-95px)] mt-3">
-                <div role="tablist" class="tabs tabs-border">
-                    <input
-                        type="radio"
-                        name="my_tabs_2"
-                        role="tab"
-                        class="tab"
-                        :aria-label="t('player.simple')"
-                        checked
-                        @change="advancedGenerator = false"
-                    />
-                    <div role="tabpanel" class="tab-content w-full pt-3">
-                        <div class="w-full">
-                            <div class="grid">
-                                <nav class="breadcrumbs px-3 pt-0">
-                                    <ul>
-                                        <li v-for="(crumb, index) in mediaStore.folderCrumbs" :key="index">
-                                            <button
-                                                v-if="
-                                                    mediaStore.folderCrumbs.length > 1 &&
-                                                    mediaStore.folderCrumbs.length - 1 > index
-                                                "
-                                                @click="mediaStore.getTree(crumb.path, true)"
-                                            >
-                                                <i class="bi-folder-fill me-1" />
-                                                {{ crumb.text }}
-                                            </button>
-                                            <span v-else><i class="bi-folder-fill me-1" />{{ crumb.text }}</span>
-                                        </li>
-                                    </ul>
-                                </nav>
-                            </div>
-
-                            <ul
-                                class="h-118.75 border border-base-content/30 rounded-sm overflow-auto bg-base-300 m-1 py-1"
-                            >
-                                <li
-                                    v-for="folder in mediaStore.folderList.folders"
-                                    :key="folder.uid"
-                                    class="even:bg-base-200 px-2 w-full"
-                                >
-                                    <div class="grid grid-cols-[auto_24px]">
-                                        <button
-                                            class="truncate text-left"
-                                            @click="
-                                                ;[
-                                                    (selectedFolders = []),
-                                                    mediaStore.getTree(
-                                                        `/${mediaStore.folderList.source}/${folder.name}`.replace(
-                                                            /\/[/]+/g,
-                                                            '/',
-                                                        ),
-                                                        true,
-                                                    ),
-                                                ]
-                                            "
-                                        >
-                                            <i class="bi-folder-fill" />
-                                            {{ folder.name }}
-                                        </button>
-                                        <div v-if="!generateFromAll" class="text-center">
-                                            <input
-                                                class="checkbox checkbox-xs rounded"
-                                                type="checkbox"
-                                                @change="
-                                                    setSelectedFolder(
-                                                        $event,
-                                                        `/${mediaStore.folderList.source}/${folder.name}`.replace(
-                                                            /\/[/]+/g,
-                                                            '/',
-                                                        ),
-                                                    )
-                                                "
-                                            />
-                                        </div>
-                                    </div>
+    <GenericModal show :title="t('player.generateProgram')" max-width="54rem" :modal-action="finish">
+        <div role="tablist" class="tabs gap-1">
+            <input
+                type="radio"
+                name="my_tabs_2"
+                role="tab"
+                class="tab"
+                :aria-label="t('player.simple')"
+                checked
+                @change="advancedGenerator = false"
+            />
+            <div role="tabpanel" class="tab-content min-w-0 w-full pt-3">
+                <div class="w-full">
+                    <div class="grid">
+                        <nav class="breadcrumbs px-3 pt-0">
+                            <ul>
+                                <li v-for="(crumb, index) in mediaStore.folderCrumbs" :key="index">
+                                    <button
+                                        v-if="
+                                            mediaStore.folderCrumbs.length > 1 &&
+                                            mediaStore.folderCrumbs.length - 1 > index
+                                        "
+                                        @click="mediaStore.getTree(crumb.path, true)"
+                                    >
+                                        <i class="bi-folder-fill me-1" />
+                                        {{ crumb.text }}
+                                    </button>
+                                    <span v-else><i class="bi-folder-fill me-1" />{{ crumb.text }}</span>
                                 </li>
                             </ul>
-                        </div>
+                        </nav>
                     </div>
 
-                    <input
-                        type="radio"
-                        name="my_tabs_2"
-                        role="tab"
-                        class="tab"
-                        :aria-label="t('player.advanced')"
-                        @change=";((advancedGenerator = true), resetCheckboxes())"
-                    />
-                    <div role="tabpanel" class="tab-content pt-3">
-                        <div class="w-full">
-                            <div class="grid grid-cols-[auto_48px] px-3 pt-0">
-                                <nav class="breadcrumbs pt-0">
-                                    <ul>
-                                        <li v-for="(crumb, index) in mediaStore.folderCrumbs" :key="index">
-                                            <button
-                                                v-if="
-                                                    mediaStore.folderCrumbs.length > 1 &&
-                                                    mediaStore.folderCrumbs.length - 1 > index
-                                                "
-                                                @click="mediaStore.getTree(crumb.path, true)"
-                                            >
-                                                <i class="bi-folder-fill me-1" />
-                                                {{ crumb.text }}
-                                            </button>
-                                            <span v-else><i class="bi-folder-fill me-1" />{{ crumb.text }}</span>
-                                        </li>
-                                    </ul>
-                                </nav>
-                                <div class="flex justify-end">
-                                    <button
-                                        type="button"
-                                        class="btn btn-sm btn-primary"
-                                        :title="t('player.addBlock')"
-                                        @click="addTemplate()"
-                                    >
-                                        <i class="bi bi-folder-plus" />
-                                    </button>
+                    <ul class="media-panel h-[clamp(12rem,50dvh,30rem)] overflow-auto py-1">
+                        <li
+                            v-for="folder in mediaStore.folderList.folders"
+                            :key="folder.uid"
+                            class="even:bg-base-100/60 hover:bg-(--media-selection) px-3 py-1.5 w-full"
+                        >
+                            <div class="grid grid-cols-[auto_24px]">
+                                <button
+                                    class="truncate text-left"
+                                    @click="
+                                        ;[
+                                            (selectedFolders = []),
+                                            mediaStore.getTree(
+                                                `/${mediaStore.folderList.source}/${folder.name}`.replace(
+                                                    /\/[/]+/g,
+                                                    '/',
+                                                ),
+                                                true,
+                                            ),
+                                        ]
+                                    "
+                                >
+                                    <i class="bi-folder-fill" />
+                                    {{ folder.name }}
+                                </button>
+                                <div v-if="!generateFromAll" class="text-center">
+                                    <input
+                                        class="checkbox checkbox-xs rounded"
+                                        type="checkbox"
+                                        @change="
+                                            setSelectedFolder(
+                                                $event,
+                                                `/${mediaStore.folderList.source}/${folder.name}`.replace(
+                                                    /\/[/]+/g,
+                                                    '/',
+                                                ),
+                                            )
+                                        "
+                                    />
                                 </div>
                             </div>
-                            <div
-                                class="h-118.75 border border-base-content/30 rounded-sm grid bg-base-300 m-1"
-                                :class="width < 740 ? 'grid-cols-1' : 'grid-cols-[300px_auto]'"
+                        </li>
+                    </ul>
+                </div>
+            </div>
+
+            <input
+                type="radio"
+                name="my_tabs_2"
+                role="tab"
+                class="tab"
+                :aria-label="t('player.advanced')"
+                @change=";((advancedGenerator = true), resetCheckboxes())"
+            />
+            <div role="tabpanel" class="tab-content min-w-0 w-full pt-3">
+                <div class="w-full">
+                    <div class="grid grid-cols-[auto_48px] px-3 pt-0">
+                        <nav class="breadcrumbs pt-0">
+                            <ul>
+                                <li v-for="(crumb, index) in mediaStore.folderCrumbs" :key="index">
+                                    <button
+                                        v-if="
+                                            mediaStore.folderCrumbs.length > 1 &&
+                                            mediaStore.folderCrumbs.length - 1 > index
+                                        "
+                                        @click="mediaStore.getTree(crumb.path, true)"
+                                    >
+                                        <i class="bi-folder-fill me-1" />
+                                        {{ crumb.text }}
+                                    </button>
+                                    <span v-else><i class="bi-folder-fill me-1" />{{ crumb.text }}</span>
+                                </li>
+                            </ul>
+                        </nav>
+                        <div class="flex justify-end">
+                            <button
+                                type="button"
+                                class="btn btn-sm btn-primary"
+                                :title="t('player.addBlock')"
+                                @click="addTemplate()"
                             >
+                                <i class="bi bi-folder-plus" />
+                            </button>
+                        </div>
+                    </div>
+                    <div
+                        class="media-panel grid h-[clamp(18rem,50dvh,30rem)] overflow-hidden"
+                        :class="width < 740 ? 'grid-cols-1 grid-rows-2' : 'grid-cols-[34%_minmax(0,1fr)]'"
+                    >
+                        <VirtualList
+                            id="genSource"
+                            v-model="mediaStore.folderList.folders"
+                            class="h-full min-h-0 py-1 border-(--media-line)"
+                            :group="genGroup"
+                            :data-key="'uid'"
+                            :class="width < 740 ? 'border-b' : 'border-e'"
+                            chosen-class="cursor-grabbing"
+                            wrap-tag="ul"
+                            :sortable="false"
+                        >
+                            <template #item="{ item }">
+                                <li
+                                    :id="`folder-${item.uid}`"
+                                    :key="item.uid"
+                                    class="even:bg-base-100/60 hover:bg-(--media-selection) cursor-grab px-3 py-1 w-full"
+                                >
+                                    <button
+                                        class="w-full truncate text-left"
+                                        @click="
+                                            ;[
+                                                (selectedFolders = []),
+                                                mediaStore.getTree(
+                                                    `/${mediaStore.folderList.source}/${item.name}`.replace(
+                                                        /\/[/]+/g,
+                                                        '/',
+                                                    ),
+                                                    true,
+                                                ),
+                                            ]
+                                        "
+                                    >
+                                        <i class="bi-folder-fill" />
+                                        {{ item.name }}
+                                    </button>
+                                </li>
+                            </template>
+                        </VirtualList>
+                        <ul class="overflow-auto px-1 pb-1">
+                            <li
+                                v-for="item in template.sources"
+                                :key="item.start"
+                                class="flex flex-col gap-1 justify-center items-center border border-(--media-line) rounded-xl mt-1 p-2 bg-base-100"
+                            >
+                                <div class="flex w-full flex-wrap items-end gap-2">
+                                    <label class="fieldset min-w-24 flex-1"
+                                        >{{ t('player.start') }}
+                                        <input
+                                            v-model="item.start"
+                                            type="text"
+                                            class="input input-sm w-full tabular-nums"
+                                        />
+                                    </label>
+                                    <label class="fieldset min-w-24 flex-1"
+                                        >{{ t('player.duration') }}
+                                        <input
+                                            v-model="item.duration"
+                                            type="text"
+                                            class="input input-sm w-full tabular-nums"
+                                        />
+                                    </label>
+                                    <label class="flex items-center gap-2 py-2 text-sm">
+                                        <input
+                                            v-model="item.shuffle"
+                                            type="checkbox"
+                                            class="checkbox checkbox-xs rounded"
+                                        />
+                                        {{ t('player.shuffle') }}
+                                    </label>
+                                </div>
                                 <VirtualList
-                                    id="genSource"
-                                    v-model="mediaStore.folderList.folders"
-                                    class="h-full py-1 border-base-content/30"
-                                    :group="genGroup"
+                                    v-model="item.paths"
+                                    :group="targetGroup"
                                     :data-key="'uid'"
-                                    :class="width < 740 ? 'h-60 border-b' : 'border-e'"
-                                    chosen-class="cursor-grabbing"
+                                    class="w-full border border-base-content/30 rounded"
+                                    :style="`height: ${item.paths ? item.paths.length * 23 + 31 : 300}px`"
                                     wrap-tag="ul"
-                                    :sortable="false"
+                                    @drop="addFolderToTemplate"
                                 >
                                     <template #item="{ item }">
-                                        <li
-                                            :id="`folder-${item.uid}`"
-                                            :key="item.uid"
-                                            class="even:bg-base-200 cursor-grabbing px-2 w-full"
-                                        >
-                                            <button
-                                                class="w-full truncate text-left"
-                                                @click="
-                                                    ;[
-                                                        (selectedFolders = []),
-                                                        mediaStore.getTree(
-                                                            `/${mediaStore.folderList.source}/${item.name}`.replace(
-                                                                /\/[/]+/g,
-                                                                '/',
-                                                            ),
-                                                            true,
-                                                        ),
-                                                    ]
-                                                "
-                                            >
-                                                <i class="bi-folder-fill" />
-                                                {{ item.name }}
-                                            </button>
+                                        <li :id="`path-${item.uid}`" :key="item.uid" class="py-0 even:bg-base-200 px-2">
+                                            <i class="bi-folder-fill" />
+                                            {{ item.name }}
                                         </li>
                                     </template>
                                 </VirtualList>
-                                <ul class="overflow-auto px-1 pb-1">
-                                    <li
-                                        v-for="item in template.sources"
-                                        :key="item.start"
-                                        class="flex flex-col gap-1 justify-center items-center border border-base-content/30 rounded-sm mt-1 p-1"
+
+                                <div class="w-full flex justify-end">
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm btn-ghost text-error"
+                                        :title="t('player.delete')"
+                                        @click="removeTemplate(item)"
                                     >
-                                        <div
-                                            class="w-full flex flex-wrap xs:grid xs:grid-cols-[58px_64px_67px_64px_minmax(90px,1fr)] xs:join"
-                                        >
-                                            <div
-                                                class="input input-sm join-item px-1 text-center bg-base-200 leading-7"
-                                            >
-                                                {{ t('player.start') }}:
-                                            </div>
-                                            <input
-                                                v-model="item.start"
-                                                type="text"
-                                                class="input input-sm join-item px-1 text-center"
-                                            />
-                                            <div
-                                                class="input input-sm join-item px-1 text-center bg-base-200 leading-7"
-                                            >
-                                                {{ t('player.duration') }}:
-                                            </div>
-                                            <input
-                                                v-model="item.duration"
-                                                type="text"
-                                                class="input input-sm join-item px-1 text-center"
-                                            />
-                                            <label
-                                                class="h-8 join-item px-2 flex items-center justify-start gap-2 bg-base-200 border border-base-content/20 cursor-pointer"
-                                            >
-                                                <input
-                                                    v-model="item.shuffle"
-                                                    type="checkbox"
-                                                    class="checkbox checkbox-xs rounded"
-                                                />
-                                                <span>{{ t('player.shuffle') }}</span>
-                                            </label>
-                                        </div>
-
-                                        <VirtualList
-                                            v-model="item.paths"
-                                            :group="targetGroup"
-                                            :data-key="'uid'"
-                                            class="w-full border border-base-content/30 rounded"
-                                            :style="`height: ${item.paths ? item.paths.length * 23 + 31 : 300}px`"
-                                            wrap-tag="ul"
-                                            @drop="addFolderToTemplate"
-                                        >
-                                            <template #item="{ item }">
-                                                <li
-                                                    :id="`path-${item.uid}`"
-                                                    :key="item.uid"
-                                                    class="py-0 even:bg-base-200 px-2"
-                                                >
-                                                    <i class="bi-folder-fill" />
-                                                    {{ item.name }}
-                                                </li>
-                                            </template>
-                                        </VirtualList>
-
-                                        <div class="w-full flex justify-end">
-                                            <button
-                                                type="button"
-                                                class="btn btn-sm bg-base-100"
-                                                @click="removeTemplate(item)"
-                                            >
-                                                <i class="bi-trash" />
-                                            </button>
-                                        </div>
-                                    </li>
-                                </ul>
-                            </div>
-                        </div>
+                                        <i class="bi-trash" />
+                                    </button>
+                                </div>
+                            </li>
+                        </ul>
                     </div>
                 </div>
             </div>
-
-            <div class="flex h-14 pt-6 justify-end items-center">
-                <div v-if="!advancedGenerator" class="flex gap-4">
-                    <label class="label cursor-pointer gap-2">
-                        <span class="label-text">{{ t('player.all') }}</span>
-                        <input
-                            v-model="generateFromAll"
-                            type="checkbox"
-                            class="checkbox checkbox-xs rounded"
-                            @change="resetCheckboxes()"
-                        />
-                    </label>
-                    <label class="label cursor-pointer gap-2">
-                        <span class="label-text">{{ t('player.shuffle') }}</span>
-                        <input v-model="simpleShuffle" type="checkbox" class="checkbox checkbox-xs rounded" />
-                    </label>
-                </div>
-                <div class="join ms-2">
-                    <button
-                        type="button"
-                        class="btn btn-sm btn-primary join-item"
-                        @click="(resetCheckboxes(), resetTemplate(), (simpleShuffle = false), close())"
-                    >
-                        {{ t('cancel') }}
-                    </button>
-                    <button
-                        type="button"
-                        class="btn btn-sm btn-primary join-item"
-                        @click="(generatePlaylist(), close())"
-                    >
-                        {{ t('ok') }}
-                    </button>
-                </div>
-            </div>
         </div>
-    </div>
+        <template #options>
+            <div v-if="!advancedGenerator" class="me-auto flex flex-wrap gap-3">
+                <label class="label cursor-pointer gap-2">
+                    <span class="label-text">{{ t('player.all') }}</span>
+                    <input
+                        v-model="generateFromAll"
+                        type="checkbox"
+                        class="checkbox checkbox-xs rounded"
+                        @change="resetCheckboxes()"
+                    />
+                </label>
+                <label class="label cursor-pointer gap-2">
+                    <span class="label-text">{{ t('player.shuffle') }}</span>
+                    <input v-model="simpleShuffle" type="checkbox" class="checkbox checkbox-xs rounded" />
+                </label>
+            </div>
+        </template>
+    </GenericModal>
 </template>
+
+<style scoped>
+.tab {
+    height: 2rem;
+    padding-inline: 0.875rem;
+    border-radius: 0.5rem;
+    font-weight: 500;
+    &:checked {
+        color: var(--media-blue);
+        background: var(--media-selection);
+    }
+}
+.bi-folder-fill {
+    color: var(--media-blue);
+}
+</style>

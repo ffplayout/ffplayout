@@ -598,21 +598,23 @@ async function deletePlaylist(del: boolean) {
 }
 </script>
 <template>
-    <div class="h-full">
-        <PlayerControl />
-        <div class="flex justify-end p-1">
-            <div class="h-8 flex">
-                <div class="text-warning flex-none flex justify-end p-2">
-                    <div
-                        v-if="firstLoad && beforeDayStart"
-                        class="tooltip tooltip-right tooltip-warning"
-                        :data-tip="t('player.dateYesterday')"
-                    >
+    <div
+        class="media-ui workspace-controls flex min-h-[calc(100dvh-52px)] flex-col gap-4 bg-base-100 p-3 md:p-4 xl:p-5"
+    >
+        <PlayerControl class="shrink-0" />
+        <div
+            v-if="configStore.playout.processing.mode === 'playlist'"
+            class="flex flex-wrap items-center justify-between gap-2"
+        >
+            <div class="flex flex-wrap items-center gap-2">
+                <h1 class="text-lg font-semibold tracking-tight">{{ t('config.playlist') }}</h1>
+                <div v-if="firstLoad && beforeDayStart" class="text-warning flex-none flex justify-end">
+                    <div class="tooltip tooltip-right tooltip-warning" :data-tip="t('player.dateYesterday')">
                         <SvgIcon name="warning" />
                     </div>
                 </div>
                 <VueDatePicker
-                    v-if="!configStore.playout.playlist.infinit && configStore.playout.processing.mode !== 'folder'"
+                    v-if="!configStore.playout.playlist.infinit"
                     v-model="listDate"
                     :hide-navigation="['time']"
                     :action-row="{ showCancel: false, showSelect: false, showPreview: false }"
@@ -620,7 +622,7 @@ async function deletePlaylist(del: boolean) {
                     :time-config="{ enableTimePicker: false }"
                     model-type="yyyy-MM-dd"
                     auto-apply
-                    class="rounded border border-base-content/30"
+                    class="w-60! max-w-full"
                     :locale="lang"
                     :dark="indexStore.darkMode"
                     :ui="{ input: 'input input-sm text-right pe-3!' }"
@@ -628,19 +630,79 @@ async function deletePlaylist(del: boolean) {
                     @update:model-value=";((beforeDayStart = false), (firstLoad = false))"
                 />
             </div>
+            <fieldset :disabled="playlistStore.isLoading" class="flex min-w-0 flex-wrap gap-1 [&_i]:text-base">
+                <button
+                    class="btn btn-sm btn-square btn-ghost"
+                    :title="t('player.copy')"
+                    :disabled="!(configStore.permissions?.playlists.write || configStore.permissions?.playlists.update)"
+                    @click="showCopyModal = true"
+                >
+                    <i class="bi-files" />
+                </button>
+                <button
+                    v-if="!configStore.playout.playlist.infinit"
+                    class="btn btn-sm btn-square btn-ghost"
+                    :title="t('player.loop')"
+                    :disabled="!playlistStore.canEdit"
+                    @click="loopClips()"
+                >
+                    <i class="bi-view-stacked" />
+                </button>
+                <button
+                    class="btn btn-sm btn-square btn-ghost"
+                    :title="t('player.remote')"
+                    :disabled="!playlistStore.canEdit"
+                    @click="showSourceModal = true"
+                >
+                    <i class="bi-file-earmark-plus" />
+                </button>
+                <button
+                    class="btn btn-sm btn-square btn-ghost"
+                    :title="t('player.import')"
+                    :disabled="!playlistStore.canEdit"
+                    @click="showImportModal = true"
+                >
+                    <i class="bi-file-text" />
+                </button>
+                <button
+                    class="btn btn-sm btn-square btn-ghost"
+                    :title="t('player.generate')"
+                    :disabled="!configStore.permissions?.playlists.write"
+                    @click="(mediaStore.getTree('', true), (showPlaylistGenerator = true))"
+                >
+                    <i class="bi-sort-down-alt" />
+                </button>
+                <button
+                    class="btn btn-sm btn-square btn-ghost"
+                    :title="t('player.reset')"
+                    @click="playlistTable.getPlaylist(true)"
+                >
+                    <i class="bi-arrow-counterclockwise" />
+                </button>
+                <button
+                    class="btn btn-sm btn-square btn-primary"
+                    :title="t('player.save')"
+                    :disabled="!playlistStore.canEdit"
+                    @click=";((targetDate = listDate), savePlaylist(true))"
+                >
+                    <i class="bi-download" />
+                </button>
+                <button
+                    class="btn btn-sm btn-square btn-ghost enabled:text-[light-dark(#be2929,#ff9087)]"
+                    :title="t('player.deletePlaylist')"
+                    :disabled="!configStore.permissions?.playlists.delete"
+                    @click="showDeleteModal = true"
+                >
+                    <i class="bi-trash" />
+                </button>
+            </fieldset>
         </div>
-        <div class="p-1 min-h-65 h-[calc(100vh-800px)] xl:h-[calc(100vh-480px)]">
+        <div class="relative min-h-65 flex-1">
             <Splitpanes
                 v-if="configStore.playout.processing.mode === 'playlist'"
-                class="border border-base-content/30 rounded-sm shadow"
+                class="media-panel absolute! inset-0 overflow-hidden"
             >
-                <Pane
-                    v-if="width > 739"
-                    class="relative h-full bg-base-300! rounded-s"
-                    min-size="0"
-                    max-size="80"
-                    size="20"
-                >
+                <Pane v-if="width > 739" class="relative h-full" min-size="0" max-size="80" size="20">
                     <MediaBrowser :preview="previewBrowserFile" />
                 </Pane>
                 <pane>
@@ -652,91 +714,21 @@ async function deletePlaylist(del: boolean) {
                     />
                 </pane>
             </Splitpanes>
-            <div v-else class="h-full border border-b-2 border-base-content/30 rounded-sm shadow">
+            <div v-else class="media-panel absolute inset-0 overflow-hidden">
                 <MediaBrowser :preview="previewBrowserFile" />
             </div>
         </div>
 
-        <fieldset
-            v-if="configStore.playout.processing.mode === 'playlist'"
-            :disabled="playlistStore.isLoading"
-            class="h-16 join flex justify-end p-3"
-        >
-            <button
-                class="btn btn-sm btn-primary join-item"
-                :title="t('player.copy')"
-                :disabled="!(configStore.permissions?.playlists.write || configStore.permissions?.playlists.update)"
-                @click="showCopyModal = true"
-            >
-                <i class="bi-files" />
-            </button>
-            <button
-                v-if="!configStore.playout.playlist.infinit"
-                class="btn btn-sm btn-primary join-item"
-                :title="t('player.loop')"
-                :disabled="!playlistStore.canEdit"
-                @click="loopClips()"
-            >
-                <i class="bi-view-stacked" />
-            </button>
-            <button
-                class="btn btn-sm btn-primary join-item"
-                :title="t('player.remote')"
-                :disabled="!playlistStore.canEdit"
-                @click="showSourceModal = true"
-            >
-                <i class="bi-file-earmark-plus" />
-            </button>
-            <button
-                class="btn btn-sm btn-primary join-item"
-                :title="t('player.import')"
-                :disabled="!playlistStore.canEdit"
-                @click="showImportModal = true"
-            >
-                <i class="bi-file-text" />
-            </button>
-            <button
-                class="btn btn-sm btn-primary join-item"
-                :title="t('player.generate')"
-                :disabled="!configStore.permissions?.playlists.write"
-                @click="(mediaStore.getTree('', true), (showPlaylistGenerator = true))"
-            >
-                <i class="bi-sort-down-alt" />
-            </button>
-            <button
-                class="btn btn-sm btn-primary join-item"
-                :title="t('player.reset')"
-                @click="playlistTable.getPlaylist(true)"
-            >
-                <i class="bi-arrow-counterclockwise" />
-            </button>
-            <button
-                class="btn btn-sm btn-primary join-item"
-                :title="t('player.save')"
-                :disabled="!playlistStore.canEdit"
-                @click=";((targetDate = listDate), savePlaylist(true))"
-            >
-                <i class="bi-download" />
-            </button>
-            <button
-                class="btn btn-sm btn-primary join-item"
-                :title="t('player.deletePlaylist')"
-                :disabled="!configStore.permissions?.playlists.delete"
-                @click="showDeleteModal = true"
-            >
-                <i class="bi-trash" />
-            </button>
-        </fieldset>
-
         <GenericModal
+            max-width="66rem"
             :show="showPreviewModal"
             :title="`${t('media.preview')}: ${previewName}`"
             :hide-buttons="true"
             :modal-action="closePlayer"
         >
-            <div class="w-5xl max-w-full aspect-video">
+            <div class="aspect-video overflow-hidden rounded-xl bg-black flex items-center justify-center">
                 <VideoPlayer v-if="isVideo && previewSource" :src="previewSource.src" :type="previewSource.type" />
-                <img v-else :src="previewUrl" class="img-fluid" :alt="previewName" />
+                <img v-else :src="previewUrl" class="max-h-full object-contain" :alt="previewName" />
             </div>
         </GenericModal>
 
@@ -750,7 +742,7 @@ async function deletePlaylist(del: boolean) {
                 :time-config="{ enableTimePicker: false }"
                 model-type="yyyy-MM-dd"
                 auto-apply
-                class="rounded border border-base-content/30"
+                class="w-full"
                 :locale="lang"
                 :dark="indexStore.darkMode"
                 :ui="{ input: 'input input-sm w-full text-right pe-3' }"
@@ -759,6 +751,8 @@ async function deletePlaylist(del: boolean) {
         </GenericModal>
 
         <GenericModal
+            max-width="62rem"
+            scrollable
             :show="showSourceModal"
             :title="t('player.addEdit')"
             :modal-action="processSource"
@@ -771,12 +765,12 @@ async function deletePlaylist(del: boolean) {
                 (splitCount > 0 && hasGraphics)
             "
         >
-            <div class="w-full md:w-[min(56rem,80vw)]">
+            <div class="w-full">
                 <div v-if="inspectingSource" role="status" class="flex justify-center py-2">
                     <span class="loading loading-spinner loading-sm" :aria-label="t('fileBrowser.loading')" />
                 </div>
-                <fieldset :disabled="inspectingSource" class="grid gap-5 md:grid-cols-2">
-                    <div>
+                <fieldset :disabled="inspectingSource" class="grid min-w-0 items-start gap-4 md:grid-cols-2">
+                    <div class="media-panel min-w-0 p-3 sm:p-4">
                         <ClipTrimPreview
                             v-if="showSourceModal && !inspectingSource && !sourceBrowserField"
                             v-model:in-point="newSource.in"
@@ -790,29 +784,17 @@ async function deletePlaylist(del: boolean) {
                             <input v-model="newSource.title" type="text" name="source" class="input input-sm w-full" />
                         </fieldset>
                         <fieldset class="fieldset">
-                            <legend class="fieldset-legend">{{ t('player.duration') }}</legend>
-                            <TimePicker v-model="newSource.duration" />
-                        </fieldset>
-                        <fieldset class="fieldset">
-                            <legend class="fieldset-legend">{{ t('player.in') }}</legend>
-                            <TimePicker v-model="newSource.in" />
-                        </fieldset>
-                        <fieldset class="fieldset">
-                            <legend class="fieldset-legend">{{ t('player.out') }}</legend>
-                            <TimePicker v-model="newSource.out" />
-                        </fieldset>
-                        <fieldset class="fieldset">
                             <legend class="fieldset-legend">{{ t('player.file') }}</legend>
-                            <div class="join w-full">
+                            <div class="flex gap-2 w-full">
                                 <input
                                     v-model="newSource.source"
                                     type="text"
                                     name="source"
-                                    class="input input-sm join-item w-full min-w-0"
+                                    class="input input-sm min-w-0 flex-1"
                                 />
                                 <button
                                     type="button"
-                                    class="btn btn-sm join-item"
+                                    class="btn btn-sm btn-square text-(--media-blue)"
                                     :title="t('fileBrowser.title')"
                                     :aria-label="t('fileBrowser.title')"
                                     @click="sourceBrowserField = 'source'"
@@ -823,17 +805,17 @@ async function deletePlaylist(del: boolean) {
                         </fieldset>
                         <fieldset class="fieldset">
                             <legend class="fieldset-legend">{{ t('player.audio') }}</legend>
-                            <div class="join w-full">
+                            <div class="flex gap-2 w-full">
                                 <input
                                     v-model="newSource.audio"
                                     type="text"
                                     name="audio"
-                                    class="input input-sm join-item w-full min-w-0"
+                                    class="input input-sm min-w-0 flex-1"
                                     :placeholder="t('player.audioSourcePlaceholder')"
                                 />
                                 <button
                                     type="button"
-                                    class="btn btn-sm join-item"
+                                    class="btn btn-sm btn-square text-(--media-blue)"
                                     :title="t('fileBrowser.title')"
                                     :aria-label="t('fileBrowser.title')"
                                     @click="sourceBrowserField = 'audio'"
@@ -862,56 +844,75 @@ async function deletePlaylist(del: boolean) {
                             class="mt-3"
                         />
                         <fieldset class="fieldset mt-2 rounded-box w-full">
-                            <label class="fieldset-label text-base-content">
-                                <input v-model="newSource.ad" type="checkbox" class="checkbox" />
+                            <label class="flex gap-2 items-center text-sm">
+                                <input v-model="newSource.ad" type="checkbox" class="checkbox checkbox-sm" />
                                 {{ t('player.ad') }}
                             </label>
                         </fieldset>
+                    </div>
+                    <div class="grid min-w-0 gap-4">
+                        <div class="media-panel min-w-0 p-3 sm:p-4">
+                            <div class="grid grid-cols-1 gap-x-3 xs:grid-cols-2">
+                                <fieldset class="fieldset col-span-full min-w-0 [&>.input]:w-full">
+                                    <legend class="fieldset-legend">{{ t('player.duration') }}</legend>
+                                    <TimePicker v-model="newSource.duration" />
+                                </fieldset>
+                                <fieldset class="fieldset min-w-0 [&>.input]:w-full">
+                                    <legend class="fieldset-legend">{{ t('player.in') }}</legend>
+                                    <TimePicker v-model="newSource.in" />
+                                </fieldset>
+                                <fieldset class="fieldset min-w-0 [&>.input]:w-full">
+                                    <legend class="fieldset-legend">{{ t('player.out') }}</legend>
+                                    <TimePicker v-model="newSource.out" />
+                                </fieldset>
+                            </div>
+                            <div class="mt-3 border-t border-(--media-line) pt-3">
+                                <h4 class="flex items-center gap-2 font-semibold">
+                                    <i class="bi-scissors text-(--media-blue)" />{{ t('player.splitVideo') }}
+                                </h4>
 
-                        <hr class="h-px my-2 bg-base-content/20 border-0" />
+                                <fieldset class="fieldset">
+                                    <legend class="fieldset-legend">{{ t('player.cuts') }}</legend>
+                                    <input
+                                        v-model="splitCount"
+                                        :disabled="hasGraphics"
+                                        type="number"
+                                        min="0"
+                                        :max="maxClipCuts"
+                                        step="1"
+                                        class="input input-sm w-full"
+                                        @change="splitClip"
+                                    />
+                                </fieldset>
 
-                        <h4 class="font-bold">{{ t('player.splitVideo') }}</h4>
-
-                        <fieldset class="fieldset">
-                            <legend class="fieldset-legend">{{ t('player.cuts') }}</legend>
-                            <input
-                                v-model="splitCount"
-                                :disabled="hasGraphics"
-                                type="number"
-                                min="0"
-                                :max="maxClipCuts"
-                                step="1"
-                                class="input input-sm w-full"
-                                @change="splitClip"
+                                <p v-if="hasGraphics" class="text-sm text-base-content/70">
+                                    {{ t('graphicsEditor.splitHelp') }}
+                                </p>
+                                <div v-for="time in splitTimes" :key="time.id" class="form-control mt-2">
+                                    <TimePicker v-model="time.val" />
+                                </div>
+                                <p v-if="splitCount > maxClipCuts" role="alert" class="mt-2 text-sm text-error">
+                                    {{ t('player.tooManyCuts', { max: maxClipCuts }) }}
+                                </p>
+                                <p v-else-if="!validSplit" role="alert" class="mt-2 text-sm text-error">
+                                    {{ t('player.invalidSplitPoints') }}
+                                </p>
+                            </div>
+                        </div>
+                        <fieldset :disabled="splitCount > 0" class="media-panel min-w-0 p-3 sm:p-4">
+                            <p v-if="splitCount > 0" class="text-sm text-base-content/70">
+                                {{ t('graphicsEditor.splitHelp') }}
+                            </p>
+                            <PlaylistGraphicsEditor
+                                v-if="showSourceModal"
+                                v-model="newSource.graphics"
+                                :duration="Math.max(0, newSource.out - newSource.in)"
+                                :load="loadSourcePaths"
+                                :channel="configStore.channels[configStore.i]?.id"
+                                @validity="graphicsValid = $event"
                             />
                         </fieldset>
-
-                        <p v-if="hasGraphics" class="text-sm text-base-content/70">
-                            {{ t('graphicsEditor.splitHelp') }}
-                        </p>
-                        <div v-for="time in splitTimes" :key="time.id" class="form-control mt-2">
-                            <TimePicker v-model="time.val" />
-                        </div>
-                        <p v-if="splitCount > maxClipCuts" role="alert" class="mt-2 text-sm text-error">
-                            {{ t('player.tooManyCuts', { max: maxClipCuts }) }}
-                        </p>
-                        <p v-else-if="!validSplit" role="alert" class="mt-2 text-sm text-error">
-                            {{ t('player.invalidSplitPoints') }}
-                        </p>
                     </div>
-                    <fieldset :disabled="splitCount > 0" class="min-w-0">
-                        <p v-if="splitCount > 0" class="text-sm text-base-content/70">
-                            {{ t('graphicsEditor.splitHelp') }}
-                        </p>
-                        <PlaylistGraphicsEditor
-                            v-if="showSourceModal"
-                            v-model="newSource.graphics"
-                            :duration="Math.max(0, newSource.out - newSource.in)"
-                            :load="loadSourcePaths"
-                            :channel="configStore.channels[configStore.i]?.id"
-                            @validity="graphicsValid = $event"
-                        />
-                    </fieldset>
                 </fieldset>
             </div>
         </GenericModal>
@@ -927,10 +928,21 @@ async function deletePlaylist(del: boolean) {
         />
 
         <GenericModal :show="showImportModal" :title="t('player.import')" :modal-action="importPlaylist">
-            <input type="file" class="file-input file-input-sm w-full" multiple @change="onFileChange" />
+            <input
+                type="file"
+                class="file-input file-input-sm w-full rounded-lg border-(--media-line)"
+                multiple
+                @change="onFileChange"
+            />
         </GenericModal>
 
-        <GenericModal :show="showDeleteModal" :title="t('player.deletePlaylist')" :modal-action="deletePlaylist">
+        <GenericModal
+            destructive
+            :confirm-label="t('player.delete')"
+            :show="showDeleteModal"
+            :title="t('player.deletePlaylist')"
+            :modal-action="deletePlaylist"
+        >
             <span>
                 {{ t('player.deleteFrom') }} <strong>{{ listDate }}</strong>
             </span>
