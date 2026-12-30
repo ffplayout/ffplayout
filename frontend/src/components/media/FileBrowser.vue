@@ -64,12 +64,12 @@ watch(
     },
     { immediate: true },
 )
-function importCatalog(name?: string, randomThumbnail = false) {
+function importCatalog(name?: string, randomThumbnail = false, force = false) {
     const channel = configStore.channels[configStore.i]?.id
     if (channel == null || !canImportCatalog.value) return
     notifications.value?.clear()
     const source = [mediaStore.folderTree.source, name].filter(Boolean).join('/')
-    void startCatalogImport(channel, source, randomThumbnail)
+    void startCatalogImport(channel, source, randomThumbnail, force)
 }
 
 const horizontal = computed(() => width.value < 640)
@@ -430,6 +430,17 @@ async function uploadFiles(upl: boolean) {
                             @click="importCatalog()"
                         >
                             <i class="bi-database-add" />
+                        </button>
+                        <button
+                            v-if="canImportCatalog"
+                            type="button"
+                            class="btn btn-sm btn-square"
+                            :title="t('mediaLibrary.forceRescan')"
+                            :aria-label="t('mediaLibrary.forceRescan')"
+                            :disabled="catalogImportActive"
+                            @click="importCatalog(undefined, false, true)"
+                        >
+                            <i class="bi-arrow-repeat" />
                         </button>
                         <button
                             class="btn btn-sm btn-square"

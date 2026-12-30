@@ -89,6 +89,40 @@ fn fill_legacy_fields(dump: &mut ConfigDump) {
     }
 }
 
+// A deleted selector target is absent from the dump, but its ID is still reserved by the template.
+async fn reserve_template_ids(connection: &mut Connection) -> Result<(), ProcessError> {
+    for (kind, table) in [("series", "media_series"), ("category", "media_categories")] {
+        let highest: Option<i64> = storage::query_scalar(
+            "SELECT MAX(json_extract(slot.value, '$.selector.id'))
+             FROM schedule_templates t, json_each(t.slots) slot
+             WHERE json_extract(slot.value, '$.selector.kind') = ?1",
+        )
+        .bind(kind)
+        .fetch_one(&mut *connection)
+        .await?;
+
+        let Some(highest) = highest else {
+            continue;
+        };
+        let updated =
+            storage::query("UPDATE sqlite_sequence SET seq = MAX(seq, ?1) WHERE name = ?2")
+                .bind(highest)
+                .bind(table)
+                .execute(&mut *connection)
+                .await?;
+
+        if updated.rows_affected() == 0 {
+            storage::query("INSERT INTO sqlite_sequence (name, seq) VALUES (?1, ?2)")
+                .bind(table)
+                .bind(highest)
+                .execute(&mut *connection)
+                .await?;
+        }
+    }
+
+    Ok(())
+}
+
 /// Restore only into an untouched, migrated database. Every write is transactional.
 pub async fn restore(pool: &Pool, mut dump: ConfigDump) -> Result<(), ProcessError> {
     let baseline = storage::PoolOptions::new()
@@ -114,9 +148,43 @@ pub async fn restore(pool: &Pool, mut dump: ConfigDump) -> Result<(), ProcessErr
         }
     }
 
+    dump.tables.entry("media_series".into()).or_default();
+    dump.tables.entry("media_categories".into()).or_default();
+    for name in [
+        "playlists",
+        "playlist_blocks",
+        "playlist_items",
+        "schedule_templates",
+        "playout_airings",
+    ] {
+        dump.tables.entry(name.into()).or_default();
+    }
+    if let Some(rows) = dump.tables.get_mut("config_playlist") {
+        for row in rows {
+            row.entry("database".into()).or_insert(Value::from(0));
+        }
+    }
+    if let Some(attributes) = dump.tables.get_mut("media_file_attributes") {
+        for attribute in attributes {
+            attribute.entry("manual".into()).or_insert(Value::from(0));
+        }
+    }
     if let Some(files) = dump.tables.get_mut("media_files") {
         for file in files {
-            file.entry("created_at".into()).or_insert(Value::Null);
+            for key in [
+                "created_at",
+                "modified_at",
+                "updated_at",
+                "missing_since",
+                "series_id",
+                "category_id",
+                "season",
+                "episode",
+            ] {
+                file.entry(key.into()).or_insert(Value::Null);
+            }
+            file.entry("validation_status".into())
+                .or_insert_with(|| Value::from("unknown"));
 
             if let Some(digest) = file
                 .get("file_hash")
@@ -165,6 +233,10 @@ pub async fn restore(pool: &Pool, mut dump: ConfigDump) -> Result<(), ProcessErr
 
     for &table in tables::TABLES {
         insert_rows(&mut transaction, table, &dump.tables[table]).await?;
+    }
+
+    if !dump.tables["schedule_templates"].is_empty() {
+        reserve_template_ids(&mut transaction).await?;
     }
 
     let broken = storage::query("PRAGMA foreign_key_check")

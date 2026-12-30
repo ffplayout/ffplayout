@@ -157,6 +157,7 @@ CREATE TABLE config_playlist (
     day_start TEXT NOT NULL DEFAULT '05:59:25',
     length TEXT NOT NULL DEFAULT '24:00:00',
     infinit INTEGER NOT NULL DEFAULT 0,
+    database INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
@@ -596,6 +597,24 @@ CREATE TABLE media_sources (
     UNIQUE (channel_id, path)
 );
 
+-- Weekly template selectors retain series and category IDs after deletion.
+CREATE TABLE media_series (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id INTEGER NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    name_key TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    UNIQUE (channel_id, name_key)
+);
+
+CREATE TABLE media_categories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id INTEGER NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    name TEXT NOT NULL COLLATE NOCASE,
+    ui_color TEXT NOT NULL,
+    UNIQUE (channel_id, name)
+);
+
 CREATE TABLE media_files (
     id INTEGER PRIMARY KEY,
     source_id INTEGER NOT NULL REFERENCES media_sources (id) ON DELETE CASCADE,
@@ -614,8 +633,89 @@ CREATE TABLE media_files (
     ),
     description TEXT NOT NULL DEFAULT '',
     created_at INTEGER,
+    modified_at INTEGER,
+    updated_at INTEGER,
+    missing_since INTEGER,
+    validation_status TEXT NOT NULL DEFAULT 'unknown' CHECK (validation_status IN ('unknown', 'valid', 'issues')),
+    series_id INTEGER REFERENCES media_series (id) ON DELETE SET NULL,
+    category_id INTEGER REFERENCES media_categories (id) ON DELETE SET NULL,
+    season INTEGER CHECK (season >= 0),
+    episode INTEGER CHECK (episode >= 0),
     UNIQUE (source_id, filename)
 );
+
+CREATE INDEX idx_media_files_fingerprint ON media_files (file_hash, size_bytes);
+
+CREATE INDEX idx_media_files_series ON media_files (series_id, season, episode);
+
+CREATE INDEX idx_media_files_category ON media_files (category_id);
+
+CREATE TABLE playlists (
+    id INTEGER PRIMARY KEY,
+    channel_id INTEGER NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    date TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (channel_id, date)
+);
+
+CREATE TABLE schedule_templates (
+    id INTEGER PRIMARY KEY,
+    channel_id INTEGER NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    name TEXT NOT NULL COLLATE NOCASE,
+    revision TEXT NOT NULL,
+    slots TEXT NOT NULL CHECK (json_valid (slots)),
+    UNIQUE (channel_id, name)
+);
+
+CREATE TABLE playout_airings (
+    id TEXT PRIMARY KEY NOT NULL,
+    channel_id INTEGER NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    broadcast_date TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    media_file_id INTEGER REFERENCES media_files (id) ON DELETE SET NULL,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    outcome TEXT
+);
+
+CREATE INDEX idx_airings_recent ON playout_airings (channel_id, broadcast_date, outcome);
+
+CREATE TABLE playlist_blocks (
+    playlist_id INTEGER NOT NULL REFERENCES playlists (id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    PRIMARY KEY (playlist_id, id)
+);
+
+CREATE TABLE playlist_items (
+    playlist_id INTEGER NOT NULL REFERENCES playlists (id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    block_id TEXT,
+    media_file_id INTEGER REFERENCES media_files (id) ON DELETE SET NULL,
+    audio_file_id INTEGER REFERENCES media_files (id) ON DELETE SET NULL,
+    clip TEXT NOT NULL CHECK (json_valid (clip)),
+    PRIMARY KEY (playlist_id, id),
+    UNIQUE (playlist_id, position),
+    FOREIGN KEY (playlist_id, block_id) REFERENCES playlist_blocks (playlist_id, id)
+);
+
+CREATE INDEX idx_playlist_items_media ON playlist_items (media_file_id);
+CREATE INDEX idx_playlist_items_audio ON playlist_items (audio_file_id);
+
+CREATE TRIGGER playlist_catalog_move
+AFTER UPDATE OF source_id, filename ON media_files
+WHEN old.source_id <> new.source_id OR old.filename <> new.filename
+BEGIN
+    UPDATE playlists
+    SET revision = lower(hex(randomblob(16)))
+    WHERE id IN (
+        SELECT playlist_id FROM playlist_items WHERE media_file_id = new.id OR audio_file_id = new.id
+    );
+END;
+
 
 CREATE TABLE media_attributes (
     id INTEGER PRIMARY KEY,
@@ -657,6 +757,7 @@ CREATE TABLE media_file_attributes (
     file_id INTEGER NOT NULL REFERENCES media_files (id) ON DELETE CASCADE,
     attribute_id INTEGER NOT NULL REFERENCES media_attributes (id) ON DELETE CASCADE,
     value TEXT NOT NULL DEFAULT 'null' CHECK (json_valid (value)),
+    manual INTEGER NOT NULL DEFAULT 0,
     UNIQUE (file_id, attribute_id)
 );
 

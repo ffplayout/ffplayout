@@ -19,6 +19,24 @@ export interface CatalogFile {
     duration_ms: number | null
     thumbnail: string | null
     validation_issues: string[] | null
+    validation_status: 'unknown' | 'valid' | 'issues'
+    missing_since: number | null
+    series_id: number | null
+    category_id: number | null
+    season: number | null
+    episode: number | null
+}
+
+export interface MediaCategory {
+    id: number
+    name: string
+    ui_color: string
+}
+
+export interface MediaSeries {
+    id: number
+    name: string
+    description: string
 }
 
 export interface AttributeType {
@@ -35,6 +53,11 @@ export interface CatalogEntry {
     id: number
     definition: AttributeType
     values: Record<string, unknown>
+}
+
+export interface CatalogEntryRecord extends CatalogEntry {
+    position: number
+    usage_count: number
 }
 
 export interface CatalogFileDetail extends CatalogFile {
@@ -68,16 +91,17 @@ export function useMediaChannel() {
     })
 }
 
-export function useMediaCatalog<T>(resource: Ref<string>) {
+export function useMediaCatalog<T>(resource: Ref<string>, keepDataOnReload = false) {
     const channel = useMediaChannel()
     const data = shallowRef<T>()
     const loading = ref(false)
     const error = ref('')
+    const revision = ref(0)
 
     watch(
-        [channel, resource],
-        async ([id, path], _, onCleanup) => {
-            data.value = undefined
+        [channel, resource, revision],
+        async ([id, path], [previousId, previousPath], onCleanup) => {
+            if (!keepDataOnReload || id !== previousId || path !== previousPath) data.value = undefined
             error.value = ''
             loading.value = false
             if (id == null || !path) return
@@ -98,7 +122,7 @@ export function useMediaCatalog<T>(resource: Ref<string>) {
         { immediate: true },
     )
 
-    return { channel, data, loading, error }
+    return { channel, data, loading, error, reload: () => revision.value++ }
 }
 
 export function catalogValue(value: unknown): string {

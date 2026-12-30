@@ -6,6 +6,7 @@ import { RouterLink, useRoute } from 'vue-router'
 import AttributeEditor from '@/components/media/AttributeEditor.vue'
 import { useAuth } from '@/stores/auth'
 import CatalogPageNav from '@/components/media/CatalogPageNav.vue'
+import CatalogSharedEntries from '@/components/media/CatalogSharedEntries.vue'
 import {
     catalogValue,
     useCatalogPage,
@@ -82,28 +83,31 @@ const { channel, data, loading, error } = useMediaCatalog<FieldDetail | TypeDeta
                     </li>
                 </ul>
                 <p v-else>{{ t('mediaLibrary.noAttributes') }}</p>
-                <h2 class="text-lg font-semibold mt-6 mb-3">{{ t('mediaLibrary.entries') }}</h2>
-                <div v-if="data.entries.items.length" class="media-panel overflow-x-auto">
-                    <table class="table table-zebra">
-                        <thead>
-                            <tr>
-                                <th v-for="field in data.fields" :key="field.key">{{ field.name || field.key }}</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr v-for="entry in data.entries.items" :key="entry.id">
-                                <td v-for="field in data.fields" :key="field.key">
-                                    {{ catalogValue(entry.values[field.key]) }}
-                                </td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
-                <p v-else>{{ t('mediaLibrary.noEntries') }}</p>
-                <CatalogPageNav
-                    :previous-offset="data.entries.previous_offset"
-                    :next-offset="data.entries.next_offset"
-                />
+                <CatalogSharedEntries v-if="auth.role === 'global_admin'" :key="data.id" :kind="data.id" />
+                <template v-else>
+                    <h2 class="text-lg font-semibold mt-6 mb-3">{{ t('mediaLibrary.entries') }}</h2>
+                    <div v-if="data.entries.items.length" class="media-panel overflow-x-auto">
+                        <table class="table table-zebra">
+                            <thead>
+                                <tr>
+                                    <th v-for="field in data.fields" :key="field.key">{{ field.name || field.key }}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="entry in data.entries.items" :key="entry.id">
+                                    <td v-for="field in data.fields" :key="field.key">
+                                        {{ catalogValue(entry.values[field.key]) }}
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <p v-else>{{ t('mediaLibrary.noEntries') }}</p>
+                    <CatalogPageNav
+                        :previous-offset="data.entries.previous_offset"
+                        :next-offset="data.entries.next_offset"
+                    />
+                </template>
             </template>
             <template v-else-if="Object.keys(data.options).length">
                 <h2 class="text-lg font-semibold mt-6 mb-3">{{ t('mediaLibrary.options') }}</h2>

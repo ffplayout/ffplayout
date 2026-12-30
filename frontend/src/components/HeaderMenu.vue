@@ -25,6 +25,7 @@ onClickOutside(menuDropdown, () => {
 const menuItems = [
     { icon: 'bi-house', label: 'button.home', link: '/' },
     { icon: 'bi-play-circle', label: 'button.player', link: '/player' },
+    { icon: 'bi-calendar-week', label: 'schedule.title', link: '/schedule' },
     { icon: 'bi-folder2', label: 'button.media', link: '/media' },
     { icon: 'bi-layers', label: 'graphicsPage.title', link: '/graphics' },
     { icon: 'bi-journal-text', label: 'button.logging', link: '/logging' },

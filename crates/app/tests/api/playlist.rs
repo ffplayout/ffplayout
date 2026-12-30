@@ -1007,3 +1007,425 @@ async fn global_admin_cannot_remove_playlist_protection_through_channel_settings
 
     assert!(original.is_dir());
 }
+
+#[tokio::test]
+#[serial]
+async fn database_json_import_links_catalog_paths_and_preserves_planned_repetitions() {
+    let fixture = security_fixture().await;
+    let token = access_token(&fixture.state, 1).await;
+    let manager = fixture.state.controller.read().await.get(1).unwrap();
+
+    manager.config.write().await.playlist.database = true;
+    storage::raw_sql(
+        "INSERT INTO media_sources (id, channel_id, path, name) VALUES
+            (800, 1, 'shows', 'Shows'), (801, 1, '.', 'Root'), (802, 2, 'shows', 'Other');
+         INSERT INTO media_files (id, source_id, filename, name, file_hash) VALUES
+            (810, 800, 'start.mp4', 'Start', 'start'), (811, 801, 'voice.wav', 'Voice', 'voice'),
+            (812, 801, 'start.mp4', 'Root', 'root'), (813, 802, 'other.mp4', 'Other', 'other');",
+    )
+    .execute(&fixture.state.pool)
+    .await
+    .unwrap();
+
+    let upload = |content: &str| {
+        let request = Request::put("/api/file/1/import?file=day.json&date=2026-11-16")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "multipart/form-data; boundary=example")
+            .body(Body::from(format!(
+                "--example\r\nContent-Disposition: form-data; name=\"day.json\"; filename=\"day.json\"\r\n\
+                 Content-Type: application/json\r\n\r\n{content}\r\n--example--\r\n"
+            )))
+            .unwrap();
+
+        fixture.app.clone().oneshot(request)
+    };
+    let read = || async {
+        let request = json_request(
+            "GET",
+            "/api/playlist/1?date=2026-11-16",
+            Some(&token),
+            json!(null),
+        );
+        let response = fixture.app.clone().oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice::<serde_json::Value>(
+            &to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap()
+    };
+    let clip = json!({
+        "source":"shows/start.mp4","audio":"voice.wav","title":"Intro",
+        "in":0.125,"out":4.5,"duration":10.0,"ad":true,
+        "graphics":[{"name":"Logo"}],
+        "input_options":{"protocol_options":{},"demuxer_options":{"probesize":"1000000"}}
+    });
+    let mut playlist = json!({"channel":"Other","date":"2026-01-01","program":[clip,clip]});
+    playlist["program"][0]["source"] = json!(fixture.root.join("storage/shows/start.mp4"));
+    playlist["program"][1]["audio"] = json!("./voice.wav");
+    let file = playlist.to_string();
+
+    let response = upload(&file).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+
+    let first = read().await;
+    let item = &first["program"][0];
+
+    assert_eq!(first["date"], "2026-11-16");
+    assert!(item["item_id"].is_string());
+    assert_eq!(first["program"].as_array().unwrap().len(), 2);
+    assert_ne!(first["program"][1]["item_id"], item["item_id"]);
+
+    for imported in first["program"].as_array().unwrap() {
+        assert_eq!(imported["media_file_id"], 810);
+        assert_eq!(imported["audio_file_id"], 811);
+    }
+
+    for (field, value) in clip.as_object().unwrap() {
+        assert_eq!(&item[field], value, "{field}");
+    }
+
+    assert_eq!(upload(&file).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(read().await, first);
+
+    let mut extended = playlist.clone();
+    let mut cut = clip.clone();
+    cut["in"] = json!(1.5);
+    extended["program"].as_array_mut().unwrap().push(cut);
+
+    assert_eq!(
+        upload(&extended.to_string()).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let appended = read().await;
+
+    assert_ne!(appended["revision"], first["revision"]);
+    assert_eq!(appended["program"].as_array().unwrap().len(), 3);
+    assert_eq!(appended["program"][0], *item);
+    assert_eq!(appended["program"][1], first["program"][1]);
+    assert_eq!(appended["program"][2]["in"], 1.5);
+    assert_eq!(appended["program"][2]["media_file_id"], 810);
+    assert_eq!(upload(&file).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(read().await, appended);
+    assert_eq!(upload("{").await.unwrap().status(), StatusCode::BAD_REQUEST);
+
+    playlist["program"][0]["input_options"]["demuxer_options"]["probesize"] = json!(1000000);
+
+    assert_eq!(
+        upload(&playlist.to_string()).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(read().await, appended);
+
+    let block = "b00e2d17-9eea-4be3-95aa-34ed138c821d";
+    let mut grouped = appended.clone();
+    grouped["blocks"] = json!([{"id":block,"title":"Intro"}]);
+    grouped["program"][0]["block_id"] = json!(block);
+    grouped["program"][1]["block_id"] = json!(block);
+    let save = json_request("POST", "/api/playlist/1", Some(&token), grouped);
+
+    assert_eq!(
+        fixture.app.clone().oneshot(save).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let before = read().await;
+
+    assert_eq!(upload(&file).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(read().await, before);
+
+    let mut paths = json!({"date":"2026-11-16", "program":[]});
+
+    for source in [
+        "shows/other.mp4",
+        "https://example.org/shows/start.mp4",
+        "../shows/start.mp4",
+        "new.mp4",
+    ] {
+        paths["program"].as_array_mut().unwrap().push(json!({
+            "source":source, "in":0, "out":5, "duration":5
+        }));
+    }
+    let extra = paths.to_string();
+
+    assert_eq!(upload(&extra).await.unwrap().status(), StatusCode::OK);
+
+    let unlinked = read().await;
+
+    assert_eq!(unlinked["blocks"], before["blocks"]);
+    assert_eq!(unlinked["program"][0], before["program"][0]);
+
+    for (index, original) in paths["program"].as_array().unwrap().iter().enumerate() {
+        let imported = &unlinked["program"][3 + index];
+
+        assert_eq!(imported["source"], original["source"]);
+        assert!(imported.get("media_file_id").is_none());
+    }
+
+    storage::query(
+        "INSERT INTO media_files (id, source_id, filename, name, file_hash) VALUES
+        (814, 801, 'new.mp4', 'New', 'new')",
+    )
+    .execute(&fixture.state.pool)
+    .await
+    .unwrap();
+
+    assert_eq!(upload(&extra).await.unwrap().status(), StatusCode::OK);
+
+    let linked = read().await;
+
+    assert_eq!(linked["program"].as_array().unwrap().len(), 7);
+    assert_eq!(
+        linked["program"][6]["item_id"],
+        unlinked["program"][6]["item_id"]
+    );
+    assert_eq!(linked["program"][6]["media_file_id"], 814);
+    assert_eq!(upload(&extra).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(read().await, linked);
+    assert!(
+        !fixture
+            .root
+            .join("playlists/2026/11/2026-11-16.json")
+            .exists()
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn database_playlists_keep_references_order_and_revision_checks() {
+    let fixture = security_fixture().await;
+    let token = access_token(&fixture.state, 1).await;
+    let manager = fixture.state.controller.read().await.get(1).unwrap();
+    manager.config.write().await.playlist.database = true;
+
+    storage::raw_sql(
+        "INSERT INTO media_sources (id, channel_id, path, name) VALUES
+            (800, 1, 'shows', 'Shows'), (801, 2, 'private', 'Private');
+         INSERT INTO media_files (id, source_id, filename, name, file_hash) VALUES
+            (810, 800, 'start.mp4', 'Start', 'start'), (811, 801, 'private.mp4', 'Private', 'private');
+         UPDATE media_files SET duration_ms = 4999 WHERE id = 810;",
+    )
+    .execute(&fixture.state.pool)
+    .await
+    .unwrap();
+
+    let endpoint = "/api/playlist/1";
+    let query = "/api/playlist/1?date=2026-11-16";
+    let request = |method: &str, path: &str, body: serde_json::Value| {
+        let app = fixture.app.clone();
+        let request = json_request(method, path, Some(&token), body);
+
+        async move { app.oneshot(request).await.unwrap() }
+    };
+    let block = "b00e2d17-9eea-4be3-95aa-34ed138c821d";
+    let original = json!({
+        "date": "2026-11-16",
+        "blocks": [{"id":block,"title":"Feature"}],
+        "program":[
+            {"block_id":block,"media_file_id":810,"source":"","in":0.125,"out":2.25,"duration":15},
+            {"block_id":block,"source":"credits.mp4","in":0,"out":6,"duration":6,"ad":true},
+            {"source":"closing.mp4","audio_file_id":810,"in":2,"out":5,"duration":5}
+        ]
+    });
+    let response = request("POST", endpoint, original.clone()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = request("POST", endpoint, original).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+
+    let response = request("GET", query, json!(null)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let document: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let revision = document["revision"].as_str().unwrap();
+    let item_id = document["program"][0]["item_id"].clone();
+
+    assert_eq!(document["program"][0]["source"], "shows/start.mp4");
+    assert_eq!(document["program"][0]["in"], 0.125);
+    assert_eq!(document["program"][1]["source"], "credits.mp4");
+    assert_eq!(document["program"][2]["source"], "closing.mp4");
+    assert_eq!(document["program"][2]["audio"], "shows/start.mp4");
+    assert!(document["program"][2].get("warnings").is_none());
+
+    let mut invalid = document.clone();
+    invalid["program"][0]["media_file_id"] = json!(811);
+    let response = request("POST", endpoint, invalid).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let mut invalid = document.clone();
+    invalid["program"].as_array_mut().unwrap().swap(1, 2);
+    let response = request("POST", endpoint, invalid).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let mut edited = document.clone();
+    edited["program"][0]["out"] = json!(3.0);
+    let response = request("POST", endpoint, edited).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    storage::query(
+        "UPDATE media_files SET filename = 'renamed.mp4', duration_ms = 4500 WHERE id = 810",
+    )
+    .execute(&fixture.state.pool)
+    .await
+    .unwrap();
+
+    let response = request("GET", query, json!(null)).await;
+    let renamed: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+
+    assert_eq!(renamed["program"][0]["source"], "shows/renamed.mp4");
+    assert_eq!(renamed["program"][0]["out"], 3.0);
+    assert_eq!(renamed["program"][0]["item_id"], item_id);
+    assert!(renamed["program"][0].get("warnings").is_none());
+    assert_eq!(renamed["program"][2]["audio"], "shows/renamed.mp4");
+    assert_eq!(renamed["program"][2]["warnings"], json!(["trim_too_long"]));
+    assert_eq!(renamed["program"][2]["out"], 5.0);
+    assert_eq!(renamed["blocks"][0]["title"], "Feature");
+
+    let response = request("GET", "/api/file/1/catalog/810/usage", json!(null)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let usage: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+
+    assert_eq!(usage["scheduled"][1]["offset"], 8.875);
+    assert_eq!(usage["scheduled"][1]["as_audio"], true);
+
+    let response = request("GET", &format!("{query}&portable=true"), json!(null)).await;
+    let portable: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+
+    assert!(portable.get("blocks").is_none());
+    assert!(portable["program"][0].get("media_file_id").is_none());
+    assert_eq!(portable["program"][0]["source"], "shows/renamed.mp4");
+    assert!(
+        !fixture
+            .root
+            .join("playlists/2026/11/2026-11-16.json")
+            .exists()
+    );
+
+    let delete = "/api/playlist/1/2026-11-16";
+    let response = request(
+        "DELETE",
+        &format!("{delete}?revision={revision}"),
+        json!(null),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let revision = renamed["revision"].as_str().unwrap();
+    let response = request(
+        "DELETE",
+        &format!("{delete}?revision={revision}"),
+        json!(null),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+#[serial]
+async fn weekly_template_previews_fixed_starts_and_dst_without_writing_the_draft() {
+    use ffplayout::db::storage;
+
+    let fixture = security_fixture().await;
+    let token = access_token(&fixture.state, 1).await;
+    let manager = fixture.state.controller.read().await.get(1).unwrap();
+    {
+        let mut config = manager.config.write().await;
+        config.channel.timezone = Some(jiff::tz::TimeZone::get("Europe/Berlin").unwrap());
+        config.playlist.start_sec = Some(21_600.0);
+    }
+
+    storage::raw_sql(
+        "INSERT INTO media_sources (id, channel_id, path, name) VALUES (910, 1, 'shows', 'Shows');
+         INSERT INTO media_series (id, channel_id, name, name_key) VALUES (920, 1, 'Show', 'show');
+         INSERT INTO media_files (id, source_id, filename, name, file_hash, duration_ms, validation_status, series_id, season, episode) VALUES
+            (930, 910, 'a.mp4', 'Episode 1', 'a', 45000, 'valid', 920, 1, 1),
+            (931, 910, 'b.mp4', 'Episode 2', 'b', 45000, 'valid', 920, 1, 2),
+            (932, 910, 'c.mp4', 'Episode 3', 'c', 45000, 'issues', 920, 1, 3);",
+    )
+    .execute(&fixture.state.pool)
+    .await
+    .unwrap();
+
+    let request = |method: &str, path: &str, body: serde_json::Value| {
+        let app = fixture.app.clone();
+        let request = json_request(method, path, Some(&token), body);
+
+        async move { app.oneshot(request).await.unwrap() }
+    };
+    let endpoint = "/api/schedule/1/templates";
+    let response = request("PUT", endpoint, json!({
+        "id": 0, "name": "Weekly", "revision": "",
+        "slots": [
+            {"weekday":1,"title":"Episode","fixed_start":"06:02","minutes":1,"selector":{"kind":"series","id":920}},
+            {"weekday":1,"title":"Too early","fixed_start":"06:01","minutes":1,"selector":{"kind":"series","id":920}},
+            {"weekday":6,"title":"Clock change","fixed_start":"02:30","minutes":1,"selector":{"kind":"series","id":920}}
+        ]
+    })).await;
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+    let template: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let mut stale = template.clone();
+    stale["revision"] = json!("stale");
+
+    assert_eq!(
+        request("PUT", endpoint, stale).await.status(),
+        StatusCode::CONFLICT
+    );
+
+    let preview = "/api/schedule/1/preview";
+    let response = request(
+        "POST",
+        preview,
+        json!({
+            "name":"Weekly","date":"2026-03-30","slots":template["slots"],
+            "program":[{"source":"shows/a.mp4","media_file_id":930,"in":0,"out":45,"duration":45}]
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let plan: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+
+    assert_eq!(plan["program"][0]["source"], "");
+    assert_eq!(plan["program"][0]["out"], 75.0);
+    assert_eq!(plan["program"][1]["media_file_id"], 931);
+    assert_eq!(plan["blocks"][0]["title"], "Episode");
+    assert_eq!(plan["notices"][0]["code"], "short_slot");
+    assert_eq!(plan["notices"][1]["code"], "overlap");
+    assert!(
+        !fixture
+            .root
+            .join("playlists/2026/03/2026-03-30.json")
+            .exists()
+    );
+
+    // A broadcast day beginning on Saturday includes early Sunday morning.
+    for date in ["2026-03-28", "2026-10-24"] {
+        let response = request(
+            "POST",
+            preview,
+            json!({"name":"Weekly","date":date,"slots":template["slots"]}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let plan: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+
+        assert_eq!(plan["program"], json!([]));
+        assert_eq!(plan["notices"][0]["code"], "local_time");
+    }
+}

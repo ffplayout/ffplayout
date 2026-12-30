@@ -41,7 +41,7 @@ use ffplayout::{
         host_config::{LiveHostConfig, LiveHostSettings},
         logging::{Target, host_log_level, init_logging, log_middleware},
         mail::{self, MailQueue},
-        playlist::generate_playlist,
+        playlist::{generate_playlist, read_database_playlist_for_validation},
         setup::setup_token,
         system::SystemStat,
         time_machine::set_mock_time,
@@ -317,34 +317,38 @@ async fn async_main() -> Result<(), ProcessError> {
 
                 manager.foreground_start(index).await?;
             } else if ARGS.generate.is_some() {
-                // Run a simple playlist generator and save it to disk.
+                // Generate playlists in the selected backend.
                 generate_playlist(manager, None, ARGS.host.permissions.playlists).await?;
             } else if ARGS.validate {
-                let mut playlist_path = config.channel.playlists.clone();
                 let start_sec = config.playlist.start_sec.unwrap_or_default();
                 let date = get_date(false, start_sec, false, &config.channel.timezone);
+                let playlist = if config.playlist.database {
+                    read_database_playlist_for_validation(&pool, &config, date).await?
+                } else {
+                    let mut playlist_path = config.channel.playlists.clone();
 
-                if playlist_path.is_dir() || is_remote(&playlist_path.to_string_lossy()) {
-                    let d: Vec<&str> = date.split('-').collect();
-                    playlist_path = playlist_path
-                        .join(d[0])
-                        .join(d[1])
-                        .join(date.clone())
-                        .with_extension("json");
-                }
+                    if playlist_path.is_dir() || is_remote(&playlist_path.to_string_lossy()) {
+                        let d: Vec<&str> = date.split('-').collect();
+                        playlist_path = playlist_path
+                            .join(d[0])
+                            .join(d[1])
+                            .join(date.clone())
+                            .with_extension("json");
+                    }
 
-                debug!("Read: <span class=\"log-addr\">{playlist_path:?}</span>");
+                    debug!("Read: <span class=\"log-addr\">{playlist_path:?}</span>");
 
-                let mut f = File::options()
-                    .read(true)
-                    .write(false)
-                    .open(&playlist_path)
-                    .await?;
+                    let mut f = File::options()
+                        .read(true)
+                        .write(false)
+                        .open(&playlist_path)
+                        .await?;
 
-                let mut contents = String::new();
-                f.read_to_string(&mut contents).await?;
+                    let mut contents = String::new();
+                    f.read_to_string(&mut contents).await?;
 
-                let playlist: JsonPlaylist = serde_json::from_str(&contents)?;
+                    serde_json::from_str::<JsonPlaylist>(&contents)?
+                };
 
                 validate_playlist(
                     config,

@@ -11,6 +11,7 @@ use rand::{RngExt, rng, seq::SliceRandom};
 use tokio_stream::StreamExt;
 
 use crate::{
+    db::handles::playlists as database_playlists,
     player::{
         controller::ChannelManager,
         input::folder::FolderSource,
@@ -223,7 +224,7 @@ pub async fn playlist_generator(
     let mut date_range = vec![];
     let mut from_template = false;
 
-    if !playlist_root.is_dir() {
+    if !config.playlist.database && !playlist_root.is_dir() {
         error!(
             target: Target::All.as_str(), channel = id;
             "Playlist folder <span class=\"log-addr\">{:?}</span> not exists!",
@@ -241,7 +242,15 @@ pub async fn playlist_generator(
 
     let targets = date_range
         .into_iter()
-        .map(|date| playlist_path(&config, &date).map(|path| (date, path)))
+        .map(|date| {
+            let path = if config.playlist.database {
+                database_playlists::validate_date(&date)?;
+                None
+            } else {
+                Some(playlist_path(&config, &date)?)
+            };
+            Ok::<_, ServiceError>((date, path))
+        })
         .collect::<Result<Vec<_>, _>>()?;
 
     // gives an iterator with infinit length
@@ -259,11 +268,18 @@ pub async fn playlist_generator(
         let mut length = 0.0;
         let mut round = 0;
 
-        if playlist_file.is_file() {
+        let exists = match &playlist_file {
+            Some(path) => path.is_file(),
+            None => database_playlists::revision(&manager.db_pool, id, &date)
+                .await?
+                .is_some(),
+        };
+
+        if exists {
             warn!(
                 target: Target::All.as_str(), channel = id;
                 "Playlist exists, skip: <span class=\"log-addr\">{}</span>",
-                playlist_file.display()
+                playlist_file.as_deref().map_or_else(|| format!("database:{date}"), |path| path.display().to_string())
             );
 
             continue;
@@ -272,7 +288,7 @@ pub async fn playlist_generator(
         info!(
             target: Target::All.as_str(), channel = id;
             "Generate playlist: <span class=\"log-addr\">{}</span>",
-            playlist_file.display()
+            playlist_file.as_deref().map_or_else(|| format!("database:{date}"), |path| path.display().to_string())
         );
 
         let mut playlist = JsonPlaylist {
@@ -313,16 +329,26 @@ pub async fn playlist_generator(
             }
         }
 
-        match crate::player::utils::write_playlist_file(
-            &playlist_file,
-            playlist.clone(),
-            permissions,
-            true,
-        )
-        .await
-        {
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            result => result?,
+        if let Some(path) = playlist_file {
+            match crate::player::utils::write_playlist_file(
+                &path,
+                playlist.clone(),
+                permissions,
+                true,
+            )
+            .await
+            {
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                result => result?,
+            }
+        } else {
+            database_playlists::save(
+                &manager.db_pool,
+                &config,
+                playlist.clone().into(),
+                permissions,
+            )
+            .await?;
         }
 
         playlists.push(playlist);

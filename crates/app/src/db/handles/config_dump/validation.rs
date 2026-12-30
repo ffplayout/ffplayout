@@ -126,14 +126,154 @@ fn validate_media_paths(dump: &ConfigDump) -> Result<(), ProcessError> {
         }
     }
 
+    let sources: BTreeMap<_, _> = dump.tables["media_sources"]
+        .iter()
+        .filter_map(|row| Some((row["id"].as_i64()?, row["channel_id"].as_i64()?)))
+        .collect();
+    let series: BTreeMap<_, _> = dump.tables["media_series"]
+        .iter()
+        .filter_map(|row| Some((row["id"].as_i64()?, row["channel_id"].as_i64()?)))
+        .collect();
+
+    let categories: BTreeMap<_, _> = dump.tables["media_categories"]
+        .iter()
+        .filter_map(|row| Some((row["id"].as_i64()?, row["channel_id"].as_i64()?)))
+        .collect();
+
+    let files: BTreeMap<_, _> = dump.tables["media_files"]
+        .iter()
+        .filter_map(|row| {
+            Some((
+                row["id"].as_i64()?,
+                *sources.get(&row["source_id"].as_i64()?)?,
+            ))
+        })
+        .collect();
+    use crate::db::handles::playlists::{
+        ProgramBlock, Schedule, ScheduledClip, validate_blocks, validate_date,
+    };
+
+    for row in &dump.tables["schedule_templates"] {
+        let slots =
+            serde_json::from_str::<Vec<crate::db::models::schedule_templates::TemplateSlot>>(
+                row["slots"].as_str().unwrap_or_default(),
+            )
+            .map_err(|error| invalid(format!("Invalid weekly template: {error}")))?;
+        crate::db::handles::schedule_templates::validate(
+            row["name"].as_str().unwrap_or_default(),
+            &slots,
+        )
+        .map_err(|error| invalid(error.to_string()))?;
+    }
+
+    for row in &dump.tables["playout_airings"] {
+        if let Some(file) = row["media_file_id"].as_i64()
+            && files.get(&file).copied() != row["channel_id"].as_i64()
+        {
+            return Err(invalid("Airing media must belong to the same channel"));
+        }
+    }
+
+    let mut schedules = BTreeMap::new();
+
+    for row in &dump.tables["playlists"] {
+        let date = row["date"].as_str().unwrap_or_default();
+        validate_date(date).map_err(|error| invalid(error.to_string()))?;
+        if let (Some(id), Some(channel)) = (row["id"].as_i64(), row["channel_id"].as_i64()) {
+            schedules.insert(id, (channel, Schedule::default(), Vec::new()));
+        }
+    }
+
+    for row in &dump.tables["playlist_blocks"] {
+        let Some((_, schedule, _)) = row["playlist_id"]
+            .as_i64()
+            .and_then(|id| schedules.get_mut(&id))
+        else {
+            return Err(invalid("Program block is missing its playlist"));
+        };
+        schedule.blocks.push(ProgramBlock {
+            id: row["id"].as_str().unwrap_or_default().into(),
+            title: row["title"].as_str().unwrap_or_default().into(),
+        });
+    }
+
+    for row in &dump.tables["playlist_items"] {
+        let Some((channel, _, items)) = row["playlist_id"]
+            .as_i64()
+            .and_then(|id| schedules.get_mut(&id))
+        else {
+            return Err(invalid("Playlist item is missing its playlist"));
+        };
+        let media_file_id = row["media_file_id"].as_i64();
+        let audio_file_id = row["audio_file_id"].as_i64();
+        for file in [media_file_id, audio_file_id].into_iter().flatten() {
+            if files.get(&file) != Some(channel) {
+                return Err(invalid(
+                    "Playlist media must belong to the same channel as the playlist",
+                ));
+            }
+        }
+
+        let position = row["position"]
+            .as_i64()
+            .filter(|position| *position >= 0)
+            .ok_or_else(|| invalid("Invalid playlist item position"))?;
+        let item_id = row["id"]
+            .as_str()
+            .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+            .ok_or_else(|| invalid("Invalid playlist item ID"))?;
+        let clip = serde_json::from_str(row["clip"].as_str().unwrap_or_default())
+            .map_err(|error| invalid(format!("Invalid playlist clip: {error}")))?;
+
+        items.push((
+            position,
+            ScheduledClip {
+                item_id: Some(item_id.to_owned()),
+                block_id: row["block_id"].as_str().map(str::to_owned),
+                media_file_id,
+                audio_file_id,
+                warnings: Vec::new(),
+                clip,
+            },
+        ));
+    }
+
+    for (_, mut schedule, mut items) in schedules.into_values() {
+        items.sort_unstable_by_key(|(position, _)| *position);
+        schedule.program = items.into_iter().map(|(_, item)| item).collect();
+        if schedule.program.is_empty() {
+            return Err(invalid("Database playlist has no clips"));
+        }
+        validate_blocks(&schedule).map_err(|error| invalid(error.to_string()))?;
+    }
+
     for file in &dump.tables["media_files"] {
+        if let Some(id) = file["category_id"].as_i64()
+            && (!categories.contains_key(&id)
+                || categories.get(&id)
+                    != file["source_id"].as_i64().and_then(|id| sources.get(&id)))
+        {
+            return Err(invalid(
+                "Media category must belong to the same channel as its source",
+            ));
+        }
         if !file["filename"].as_str().is_some_and(valid_filename) {
             return Err(invalid("Invalid media filename"));
         }
-        if let Some(date) = file["created_at"].as_i64()
-            && jiff::Timestamp::from_millisecond(date).is_err()
+        for field in ["created_at", "modified_at", "updated_at", "missing_since"] {
+            if let Some(date) = file[field].as_i64()
+                && jiff::Timestamp::from_millisecond(date).is_err()
+            {
+                return Err(invalid(format!("Invalid media timestamp in {field}")));
+            }
+        }
+        if let Some(id) = file["series_id"].as_i64()
+            && (!series.contains_key(&id)
+                || series.get(&id) != file["source_id"].as_i64().and_then(|id| sources.get(&id)))
         {
-            return Err(invalid("Invalid media creation date"));
+            return Err(invalid(
+                "Media series must belong to the same channel as its source",
+            ));
         }
         for (field, dir) in [
             ("thumbnail_path", "00-thumbnails/"),

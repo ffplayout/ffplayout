@@ -336,6 +336,7 @@ async fn play_stream_copy(
             .is_file()
             .then(|| config.storage.filler_path.to_string_lossy().into_owned()),
     );
+    let history = start_airing_history(&manager, config).await;
     let mut sources = source_generator_with_config(manager.clone(), config).await;
     let mut playback_result = Ok(());
     let folder = config.processing.mode == ProcessMode::Folder;
@@ -394,6 +395,13 @@ async fn play_stream_copy(
             node.effective_input_options.clone()
         };
 
+        let occurrence = if unavailable || node.is_placeholder {
+            None
+        } else {
+            node.occurrence.clone()
+        };
+        let mut airing = None;
+
         let display_path = crate::player::utils::media_path_for_log(&source);
         let report_start = async |started, mode: Option<&str>| {
             *manager.current_media.lock().await = Some((node, started));
@@ -423,13 +431,23 @@ async fn play_stream_copy(
                     copy.play_folder_clip_with_mode(&source, &options, duration, on_start)
                 } else {
                     copy.play_clip_with_mode(&source, &options, seek, duration, on_start)
-                        .map(|_| FolderClipResult::Played)
+                        .map(|completed| {
+                            if completed {
+                                FolderClipResult::Played
+                            } else {
+                                FolderClipResult::Interrupted
+                            }
+                        })
                 };
 
                 (copy, result, source)
             });
 
             if let Ok((started, encoded)) = rx.await {
+                if let (Some(history), Some(occurrence)) = (&history, &occurrence) {
+                    airing = history.start(occurrence);
+                }
+
                 let mode = if encoded {
                     "Stream encode"
                 } else {
@@ -445,6 +463,22 @@ async fn play_stream_copy(
         let (returned, result, source) = playback.await.map_err(engine_error)?;
 
         copy = returned;
+
+        if let (Some(history), Some(airing)) = (&history, airing) {
+            let outcome = match &result {
+                Ok(FolderClipResult::Played)
+                    if occurrence
+                        .as_ref()
+                        .is_some_and(|item| seek - item.planned_in > 0.1) =>
+                {
+                    "partial"
+                }
+                Ok(FolderClipResult::Played) => "played",
+                Ok(FolderClipResult::Skipped(_)) => "skipped",
+                Ok(FolderClipResult::Interrupted) | Err(_) => "interrupted",
+            };
+            history.end(airing, outcome);
+        }
 
         match result {
             Ok(FolderClipResult::Skipped(error)) => {
@@ -615,6 +649,24 @@ async fn hls_watchdog(
     Ok(())
 }
 
+async fn start_airing_history(
+    manager: &ChannelManager,
+    config: &PlayoutConfig,
+) -> Option<crate::db::handles::airings::History> {
+    if config.playlist.database && config.processing.mode == ProcessMode::Playlist {
+        Some(
+            crate::db::handles::airings::History::new(
+                manager.db_pool.clone(),
+                config.general.channel_id,
+                manager.airing_writer.clone(),
+            )
+            .await,
+        )
+    } else {
+        None
+    }
+}
+
 async fn play_loop(
     manager: ChannelManager,
     config: &PlayoutConfig,
@@ -626,6 +678,7 @@ async fn play_loop(
     let diagnostics = crate::ARGS
         .process_diagnostics
         .then(|| ProcessDiagnostics::new(manager.id, playout.playback_control()));
+    let history = start_airing_history(&manager, config).await;
     let mut node_sources = source_generator(manager.clone()).await;
     manager.graphics.resume();
     manual::begin_restore(&manager).await;
@@ -682,7 +735,15 @@ async fn play_loop(
 
         let duration = playout_duration(&node);
         let is_ad = node.ad;
-        match playout
+        let airing = match (&history, &node.occurrence) {
+            (Some(history), Some(occurrence))
+                if !node.is_placeholder && !node.source.is_empty() =>
+            {
+                history.start(occurrence)
+            }
+            _ => None,
+        };
+        let result = playout
             .play_clip(
                 node.source.clone(),
                 ClipPlaybackOptions {
@@ -705,9 +766,28 @@ async fn play_loop(
                     ),
                 },
             )
-            .await
-            .map_err(engine_error)?
-        {
+            .await;
+
+        if let (Some(history), Some(airing)) = (&history, airing) {
+            let outcome = match &result {
+                Ok(ClipResult::Played)
+                    if node
+                        .occurrence
+                        .as_ref()
+                        .is_some_and(|item| node.seek - item.planned_in > 0.1) =>
+                {
+                    "partial"
+                }
+                Ok(ClipResult::Played) => "played",
+                Ok(ClipResult::Skipped) => "skipped",
+                Ok(ClipResult::LiveEnded) => "live",
+                Ok(ClipResult::Fallback { .. }) => "fallback",
+                Ok(ClipResult::Stopped) | Err(_) => "interrupted",
+            };
+            history.end(airing, outcome);
+        }
+
+        match result.map_err(engine_error)? {
             ClipResult::LiveEnded => {
                 info!(channel = id;
                     "Live input ended; reinitialize playlist at current time"
@@ -1167,6 +1247,180 @@ mod tests {
     use crate::utils::config::{EncodingSource, OutputMode, PlayoutConfig};
 
     use super::{engine_output_config, playout_duration, recording_config, request_shutdown};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "opens a local RTMP listener and requires the ffmpeg CLI"]
+    async fn rtmp_live_takeover_resumes_the_updated_database_playlist() {
+        use std::{net::TcpListener, path::Path, sync::atomic::Ordering, time::Duration};
+
+        use crate::{
+            db::handles::playlists,
+            player::utils::{get_date, time_in_seconds},
+            test_support::channel_manager,
+            utils::config::{LiveInput, ProcessMode},
+        };
+
+        let (manager, pool) = channel_manager().await;
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let url = format!("rtmp://127.0.0.1:{port}/live/program");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests_assets/storage/media_sorted/DarkGray_00-00-10.mp4");
+        let (date, config) = {
+            let mut config = manager.config.write().await;
+            config.channel.timezone = Some(jiff::tz::TimeZone::UTC);
+            config.processing.mode = ProcessMode::Playlist;
+            config.general.skip_validation = true;
+            config.playlist.database = true;
+            config.playlist.start_sec = Some(
+                (time_in_seconds(&config.channel.timezone) - 1.0)
+                    .max(0.0)
+                    .floor(),
+            );
+            config.output.mode = OutputMode::HLS;
+            config.output.width = 160;
+            config.output.height = 90;
+            config.output.video_codec = "libx264".into();
+            config.output.audio_codec = "aac".into();
+            config.output.hls_segment_duration = 1;
+            config.ingest.listeners = vec![LiveInput {
+                id: 1,
+                backend: "rtmp".into(),
+                identifier: url.clone(),
+                enabled: true,
+                idle_timeout_ms: 1000,
+                ..LiveInput::default()
+            }];
+            let date = get_date(
+                true,
+                config.playlist.start_sec.unwrap(),
+                false,
+                &config.channel.timezone,
+            );
+
+            (date, config.clone())
+        };
+        let clips: Vec<_> = (0..8).map(|_| serde_json::json!({
+            "source": fixture, "title": "Original program", "in": 0.0, "out": 10.0, "duration": 10.0
+        })).collect();
+        let schedule =
+            serde_json::from_value(serde_json::json!({"date": date, "program": clips})).unwrap();
+
+        playlists::save(&pool, &config, schedule, Default::default())
+            .await
+            .unwrap();
+        manager.is_alive.store(true, Ordering::SeqCst);
+        let playback = tokio::spawn(super::player(manager.clone()));
+
+        let result = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if manager
+                    .current_media
+                    .lock()
+                    .await
+                    .as_ref()
+                    .is_some_and(|(item, _)| item.title.as_deref() == Some("Original program"))
+                {
+                    break;
+                }
+                assert!(
+                    !playback.is_finished(),
+                    "Playout stopped before the first clip"
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+
+            let mut sender = tokio::process::Command::new("ffmpeg");
+            sender
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-re",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=white:s=160x90:r=25",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc=r=44100:cl=stereo",
+                    "-t",
+                    "4",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-tune",
+                    "zerolatency",
+                    "-c:a",
+                    "aac",
+                    "-f",
+                    "flv",
+                    &url,
+                ])
+                .kill_on_drop(true);
+            let mut sender = sender.spawn().unwrap();
+
+            loop {
+                if manager.playback_control.lock().await.live_active() {
+                    break;
+                }
+                assert!(
+                    sender.try_wait().unwrap().is_none(),
+                    "RTMP sender exited before takeover"
+                );
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+
+            let mut replacement = playlists::load(&pool, 1, &date).await.unwrap().unwrap();
+            for item in &mut replacement.program {
+                item.clip.title = Some("Updated database program".into());
+            }
+            playlists::save(&pool, &config, replacement, Default::default())
+                .await
+                .unwrap();
+
+            assert!(sender.wait().await.unwrap().success());
+
+            loop {
+                let media = manager.current_media.lock().await.clone();
+                if let Some((item, _)) = media
+                    && item.title.as_deref() == Some("Updated database program")
+                {
+                    assert!(!manager.playback_control.lock().await.live_active());
+                    assert!(item.seek > 0.0 && !item.is_placeholder);
+
+                    break;
+                }
+
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        })
+        .await;
+
+        manager.is_alive.store(false, Ordering::SeqCst);
+        manager.playback_control.lock().await.skip_current();
+        tokio::time::timeout(Duration::from_secs(10), playback)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        result.expect("Timed out waiting for live takeover or resumed program");
+
+        let _history_drained = manager.airing_writer.lock().await;
+        let live_interruptions: i64 = crate::db::storage::query_scalar(
+            "SELECT COUNT(*) FROM playout_airings WHERE channel_id = 1 AND outcome = 'live'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(live_interruptions, 1);
+    }
 
     #[test]
     fn rebuilding_output_config_preserves_live_audio_settings() {

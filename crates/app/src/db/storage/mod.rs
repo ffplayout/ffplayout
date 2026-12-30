@@ -6,6 +6,7 @@ mod pool;
 mod query;
 mod value;
 
+pub(crate) use pool::Transaction;
 pub use pool::{Connection, OpenOptions, Pool, PoolOptions};
 pub use query::{Executor, QueryBuilder, QueryResult, query, query_as, query_scalar, raw_sql};
 pub use turso::Value;

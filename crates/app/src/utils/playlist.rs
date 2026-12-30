@@ -8,6 +8,7 @@ use log::*;
 use tokio::fs;
 
 use crate::{
+    db::{handles::playlists, storage::Pool},
     file::{ensure_path_within_root, norm_abs_path},
     player::{
         controller::ChannelManager,
@@ -186,6 +187,29 @@ pub(crate) fn playlist_path(config: &PlayoutConfig, date: &str) -> Result<PathBu
     ensure_path_within_root(root, &path)?;
 
     Ok(path)
+}
+
+pub async fn read_database_playlist_for_validation(
+    pool: &Pool,
+    config: &PlayoutConfig,
+    mut date: String,
+) -> Result<JsonPlaylist, ServiceError> {
+    let channel = config.general.channel_id;
+    if config.playlist.infinit {
+        let today = infinite_broadcast_date(config);
+        date = playlists::active_date(pool, channel, &today)
+            .await?
+            .unwrap_or(today);
+    }
+
+    let mut playlist = playlists::load(pool, channel, &date)
+        .await?
+        .map(JsonPlaylist::from)
+        .ok_or_else(|| ServiceError::NotFound(format!("No database playlist for {date}")))?;
+    playlist.start_sec = config.playlist.start_sec;
+    crate::player::utils::json_serializer::set_defaults(config, &mut playlist);
+
+    Ok(playlist)
 }
 
 pub async fn read_playlist(

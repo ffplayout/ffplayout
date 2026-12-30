@@ -120,6 +120,7 @@ impl Drop for ProcessingGuard {
 pub struct ChannelManager {
     pub id: i32,
     pub db_pool: Pool,
+    pub(crate) airing_writer: Arc<Mutex<()>>,
     pub config: Arc<RwLock<PlayoutConfig>>,
     pub(crate) configuration_update: Arc<Mutex<()>>,
     running_config: Arc<StdMutex<Option<Arc<PlayoutConfig>>>>,
@@ -237,6 +238,7 @@ impl ChannelManager {
             moq_demand: Arc::new(crate::moq::Demand::default()),
             live_output_config: Arc::new(StdMutex::new(None)),
             db_pool,
+            airing_writer: Arc::new(Mutex::new(())),
             is_alive: Arc::new(AtomicBool::new(false)),
             live_listener_labels: Arc::new(StdMutex::new(
                 config

@@ -218,6 +218,9 @@ async function save() {
                                 <select v-model="mapping.target" required class="select select-sm w-full">
                                     <option value="file:name">{{ t('mediaLibrary.name') }}</option>
                                     <option value="file:description">{{ t('mediaLibrary.description') }}</option>
+                                    <option value="file:series">{{ t('mediaLibrary.series') }}</option>
+                                    <option value="file:season">{{ t('mediaLibrary.season') }}</option>
+                                    <option value="file:episode">{{ t('mediaLibrary.episode') }}</option>
                                     <optgroup :label="t('mediaLibrary.fields')">
                                         <option
                                             v-for="field in definitions.fields"

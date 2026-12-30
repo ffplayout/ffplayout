@@ -34,6 +34,11 @@ function editedContent(playlist: PlaylistItem[]): string {
             item.ad ?? false,
             item.custom_filter ?? '',
             item.graphics ?? null,
+            item.input_options ?? null,
+            item.media_file_id ?? null,
+            item.audio_file_id ?? null,
+            item.block_id ?? null,
+            item.block_title ?? null,
         ]),
     )
 }
@@ -44,7 +49,12 @@ export const usePlaylist = defineStore('playlist', {
         savedContent: editedContent([]),
         playlistRequestId: 0,
         isLoading: true,
-        existingPlaylist: null as { channel: number | undefined; date: string; exists: boolean } | null,
+        existingPlaylist: null as {
+            channel: number | undefined
+            date: string
+            exists: boolean
+            revision?: string | null
+        } | null,
         listDate: dayjs().format('YYYY-MM-DD'),
         progressValue: 0,
         current: {} as PlaylistItem,
@@ -93,7 +103,9 @@ export const usePlaylist = defineStore('playlist', {
             const authStore = useAuth()
             const configStore = useConfig()
             const pending = playlistDeletions.get(channel) ?? new Set<Promise<void>>()
-            const request = authFetch<void>(`/api/playlist/${channel}/${date}`, {
+            const revision = this.existingPlaylist?.revision
+            const query = revision ? '?' + new URLSearchParams({ revision }) : ''
+            const request = authFetch<void>(`/api/playlist/${channel}/${date}${query}`, {
                 method: 'DELETE',
                 headers: { ...configStore.contentType, ...authStore.authHeader },
             }).then(() => {
@@ -145,6 +157,7 @@ export const usePlaylist = defineStore('playlist', {
                     if (!isCurrentRequest()) return
                     if (data?.program) {
                         const loadedDate = infinite ? data.date : date
+                        if (data.revision != null && isSameDraft() && this.hasUnsavedChanges && !replaceDraft) return
                         if (infinite) {
                             if (!replaceDraft && channel === this.last_channel && this.hasUnsavedChanges) {
                                 return
@@ -152,13 +165,21 @@ export const usePlaylist = defineStore('playlist', {
                             this.listDate = loadedDate
                         }
 
-                        this.existingPlaylist = { channel, date: loadedDate, exists: data.exists ?? true }
-                        const programData = processPlaylist(loadedDate, data.program, false)
+                        const titles = new Map(data.blocks?.map(({ id, title }) => [id, title]))
+                        const programData = processPlaylist(
+                            loadedDate,
+                            data.program.map((item) => ({
+                                ...item,
+                                ...(item.block_id && { block_title: titles.get(item.block_id) }),
+                            })),
+                            false,
+                        )
 
                         if (
                             isSameDraft() &&
                             this.playlist.length > 0 &&
                             programData.length > 0 &&
+                            !configStore.playout.playlist.database &&
                             !infinite &&
                             !replaceDraft &&
                             differenceWith(this.playlist, programData, (a, b) => {
@@ -167,7 +188,13 @@ export const usePlaylist = defineStore('playlist', {
                         ) {
                             indexStore.msgAlert('warning', i18n.t('player.unsavedProgram'), 3)
                         } else {
-                            this.playlist = programData ?? []
+                            this.existingPlaylist = {
+                                channel,
+                                date: loadedDate,
+                                exists: data.exists ?? true,
+                                revision: data.revision,
+                            }
+                            this.playlist = programData
                             this.markSaved()
                         }
                     } else {

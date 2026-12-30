@@ -57,7 +57,7 @@ pub async fn get_program(
     .ok_or_else(|| ServiceError::BadRequest(format!("Channel {id} not found!")))?;
 
     let config = manager.config.read().await.clone();
-    let program = build_program(&config, obj).await?;
+    let program = build_program(&config, obj, Some(&manager.db_pool)).await?;
 
     Ok(Json(program))
 }

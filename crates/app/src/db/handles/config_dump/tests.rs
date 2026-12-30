@@ -87,21 +87,72 @@ async fn rejects_current_dumps_missing_stream_copy_settings() {
 }
 
 #[tokio::test]
+async fn deleted_template_targets_stay_missing_after_recreation_and_restore() {
+    let source = pool().await;
+    let restored = pool().await;
+
+    storage::raw_sql(
+        r#"INSERT INTO media_series (channel_id, name, name_key) VALUES (1, 'Old', 'old');
+           INSERT INTO media_categories (channel_id, name, ui_color)
+               VALUES (1, 'Keep', '#123456'), (1, 'Old', '#123456');
+           INSERT INTO schedule_templates (channel_id, name, revision, slots)
+               VALUES (1, 'Weekly', 'r1', '[
+                   {"weekday":1,"title":"Show","minutes":30,"selector":{"kind":"series","id":1}},
+                   {"weekday":2,"title":"News","minutes":15,"selector":{"kind":"category","id":2}}
+               ]');
+           DELETE FROM media_series WHERE id = 1;
+           DELETE FROM media_categories WHERE id = 2;"#,
+    )
+    .execute(&source)
+    .await
+    .unwrap();
+
+    let dump = export(&source).await.unwrap();
+
+    restore(&restored, dump).await.unwrap();
+
+    for database in [&source, &restored] {
+        let series: i64 = storage::query_scalar(
+            "INSERT INTO media_series (channel_id, name, name_key) VALUES (1, 'New', 'new') RETURNING id",
+        )
+        .fetch_one(database)
+        .await
+        .unwrap();
+        let category: i64 = storage::query_scalar(
+            "INSERT INTO media_categories (channel_id, name, ui_color) VALUES (1, 'New', '#123456') RETURNING id",
+        )
+        .fetch_one(database)
+        .await
+        .unwrap();
+
+        assert!(series > 1);
+        assert!(category > 2);
+    }
+}
+
+#[tokio::test]
 async fn restores_media_catalog_with_metadata_and_custom_attributes() {
     let source = pool().await;
     storage::raw_sql(
         r#"INSERT INTO media_sources (id, channel_id, path, name)
             VALUES (17, 1, 'programs', 'Programs');
-           INSERT INTO media_files (id, source_id, filename, name, duration_ms, width, height, size_bytes, file_hash, metadata, description, created_at)
+           INSERT INTO media_categories (id, channel_id, name, ui_color)
+            VALUES (70, 1, 'Interview', '#718096');
+           INSERT INTO media_files (id, source_id, filename, name, duration_ms, width, height, size_bytes, file_hash, metadata, description, created_at, category_id, episode)
             VALUES (24, 17, 'episode.mp4', 'Episode 1', 42500, 1280, 720, 950272, 'sample-hash',
-                    '{"codec":"h264"}', 'Interview', 1767225600000);
+                    '{"codec":"h264"}', 'Interview', 1767225600000, 70, 1);
            INSERT INTO media_files (id, source_id, filename, name, file_hash)
             VALUES (25, 17, 'second.mp4', 'Episode 2', 'second-hash');
            INSERT INTO media_attributes (id, key, name, input_type, options)
             VALUES (31, 'tags', 'Tags', 'multiselect', '{"choices":[{"value":"interview","label":"Interview"}]}'),
                    (32, 'review_date', 'Review date', 'date', '{}');
            INSERT INTO media_file_attributes (file_id, attribute_id, value)
-            VALUES (24, 31, '["interview"]'), (25, 31, '[]'), (24, 32, '"2026-12-28"');"#,
+            VALUES (24, 31, '["interview"]'), (25, 31, '[]'), (24, 32, '"2026-12-28"');
+           INSERT INTO playlists (id, channel_id, date, revision, created_at, updated_at)
+            VALUES (17, 1, '2026-12-28', 'revision', 1767225600000, 1767225600000);
+           INSERT INTO playlist_items (playlist_id, id, position, media_file_id, clip)
+            VALUES (17, '8d8150ad-0380-41bd-b261-374641014f58', 0, 24,
+                    '{"source":"programs/episode.mp4","in":0,"out":42.5,"duration":42.5}');"#,
     )
     .execute(&source)
     .await
@@ -110,9 +161,12 @@ async fn restores_media_catalog_with_metadata_and_custom_attributes() {
     let dump = export(&source).await.unwrap();
     let file = &dump.tables["media_files"][0];
     assert_eq!(file["duration_ms"], 42500);
+    assert_eq!(file["category_id"], 70);
+    assert_eq!(file["episode"], 1);
     assert_eq!(file["width"], 1280);
     assert_eq!(file["height"], 720);
     assert_eq!(file["created_at"], 1767225600000_i64);
+    assert_eq!(dump.tables["playlist_items"][0]["media_file_id"], 24);
 
     let mut invalid = dump.clone();
     invalid.tables.get_mut("media_files").unwrap()[0]
@@ -167,6 +221,10 @@ async fn restores_media_catalog_with_metadata_and_custom_attributes() {
     .await;
     assert!(duplicate.is_err());
 
+    storage::query("DELETE FROM playlists WHERE id = 17")
+        .execute(&target)
+        .await
+        .unwrap();
     storage::query("DELETE FROM media_sources WHERE id = 17")
         .execute(&target)
         .await
@@ -536,7 +594,13 @@ async fn refuses_existing_installations_even_without_users() {
 #[tokio::test]
 async fn table_allowlist_covers_schema_except_sessions_and_migration_state() {
     let pool = pool().await;
-    let tables: Vec<String> = storage::query_scalar("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").fetch_all(&pool).await.unwrap();
+    let tables: Vec<String> = storage::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type='table'
+         AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '__turso_internal_seq_*' ORDER BY name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     let actual: BTreeSet<_> = tables
         .iter()
         .filter(|table| !matches!(table.as_str(), "_ff_migrations" | "auth_refresh_tokens"))

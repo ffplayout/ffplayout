@@ -5,44 +5,144 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { authFetch } from '@/composables/authFetch'
 import { useAuth } from '@/stores/auth'
+import { useConfig } from '@/stores/config'
+import { useCatalogImport } from '@/composables/useCatalogImport'
 import { createFilePreviewAccess, createFilePreviewUrl } from '@/composables/fileAccess'
 import { stringFormatter } from '@/composables/helper'
 import {
     catalogValue,
     useMediaCatalog,
     useMediaDraftGuard,
+    type AttributeField,
+    type AttributeType,
     type CatalogFileDetail,
+    type MediaSeries,
+    type MediaCategory,
 } from '@/composables/useMediaCatalog'
 import VideoPlayer from '@/components/utils/VideoPlayer.vue'
+import CatalogValueInput from '@/components/media/CatalogValueInput.vue'
+import CatalogEntryPicker from '@/components/media/CatalogEntryPicker.vue'
+import CatalogSharedEntries from '@/components/media/CatalogSharedEntries.vue'
 
 const { t, n, locale } = useI18n()
-const { toMin, mediaType } = stringFormatter()
+const { secToHMS, toMin, mediaType } = stringFormatter()
 const route = useRoute()
 const resource = computed(() => `catalog/${encodeURIComponent(String(route.params.file))}`)
-const { channel, data, loading, error } = useMediaCatalog<CatalogFileDetail>(resource)
+const { channel, data, loading, error, reload } = useMediaCatalog<CatalogFileDetail>(resource)
 const router = useRouter()
+const showUsage = ref(false)
+const {
+    data: usage,
+    loading: usageLoading,
+    error: usageError,
+} = useMediaCatalog<{
+    checked: boolean
+    playlists: string[]
+    scheduled?: { date: string; offset: number; as_audio: boolean }[]
+}>(computed(() => (showUsage.value ? resource.value + '/usage' : '')))
+
 const auth = useAuth()
+const config = useConfig()
+const importResult = ref('')
+const previewJob = useCatalogImport((event) => {
+    importResult.value = event.detail ?? t('media.catalogStatus.' + event.status)
+})
+const { active: previewJobActive, finished: previewJobFinished, error: previewJobError } = previewJob
+watch(previewJobFinished, (finished) => {
+    if (finished && !dirty.value) reload()
+})
 const canEdit = computed(() => auth.role === 'global_admin' || auth.role === 'channel_admin')
 const saved = ref(false)
 const saving = ref(false)
 const editError = ref('')
+type FilenameChange = { field: string; before: unknown; after: unknown }
+const rulePreview = ref<FilenameChange[]>()
+const applyingRules = ref(false)
+const ruleError = ref('')
 const draft = ref({ name: '', description: '' })
+const category = ref<number | null>(null)
+const { data: categories } = useMediaCatalog<MediaCategory[]>(ref('catalog-categories'))
+const episode = ref({ series_id: null as number | null, season: null as number | null, episode: null as number | null })
+const attributes = ref<Record<number, unknown>>({})
+const assignments = ref<Record<number, number[]>>({})
+const fieldId = ref<number>()
+const typeId = ref<number>()
+const { data: series } = useMediaCatalog<MediaSeries[]>(computed(() => (canEdit.value ? 'catalog-series' : '')))
+const { data: definitions } = useMediaCatalog<{ fields: AttributeField[]; types: AttributeType[] }>(
+    computed(() => (canEdit.value ? 'catalog-attributes' : '')),
+)
+const { data: selectedField } = useMediaCatalog<AttributeField & { options: unknown }>(
+    computed(() => (fieldId.value ? 'catalog-attributes/fields/' + fieldId.value + '?edit=true' : '')),
+)
+const assignedIds = computed(() =>
+    typeId.value == null
+        ? []
+        : (assignments.value[typeId.value] ??
+          data.value?.entries.filter((entry) => entry.definition.id === typeId.value).map((entry) => entry.id) ??
+          []),
+)
+const changedEpisode = computed(
+    () =>
+        episode.value.series_id !== (data.value?.series_id ?? null) ||
+        episode.value.season !== (data.value?.season ?? null) ||
+        episode.value.episode !== (data.value?.episode ?? null),
+)
 
 const dirty = computed(
     () =>
         !!data.value &&
         canEdit.value &&
-        (draft.value.name !== data.value.name || draft.value.description !== data.value.description),
+        (draft.value.name !== data.value.name ||
+            draft.value.description !== data.value.description ||
+            changedEpisode.value ||
+            category.value !== (data.value.category_id ?? null) ||
+            Object.keys(attributes.value).length > 0 ||
+            Object.keys(assignments.value).length > 0),
 )
 useMediaDraftGuard(dirty)
 
 function resetDraft() {
     draft.value = { name: data.value?.name ?? '', description: data.value?.description ?? '' }
+    category.value = data.value?.category_id ?? null
+    episode.value = {
+        series_id: data.value?.series_id ?? null,
+        season: data.value?.season ?? null,
+        episode: data.value?.episode ?? null,
+    }
+    attributes.value = {}
+    assignments.value = {}
     editError.value = ''
     saved.value = false
 }
 
 watch(data, resetDraft, { flush: 'sync' })
+watch([channel, resource], () => {
+    rulePreview.value = undefined
+    ruleError.value = ''
+})
+
+async function applyRules(confirm = false) {
+    const id = channel.value
+    const path = resource.value
+    if (id == null || dirty.value || applyingRules.value || (confirm && !rulePreview.value?.length)) return
+
+    applyingRules.value = true
+    ruleError.value = ''
+    try {
+        const changes = await authFetch<FilenameChange[]>(`/api/file/${id}/${path}/filename-rules`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(confirm ? { confirmed: rulePreview.value } : {}),
+        })
+        if (channel.value !== id || resource.value !== path) return
+        rulePreview.value = confirm ? undefined : changes
+        if (confirm) reload()
+    } catch (reason) {
+        if (channel.value === id && resource.value === path) ruleError.value = String(reason)
+    } finally {
+        applyingRules.value = false
+    }
+}
 
 async function changeFile(method: 'PUT' | 'DELETE') {
     const id = channel.value
@@ -50,18 +150,36 @@ async function changeFile(method: 'PUT' | 'DELETE') {
     const file = data.value
     if (id == null || !file || !canEdit.value || saving.value) return
     if (method === 'PUT' && (!dirty.value || !draft.value.name.trim())) return
-    if (method === 'DELETE' && !window.confirm(t('mediaLibrary.deleteFileConfirm'))) return
 
     saving.value = true
     saved.value = false
     editError.value = ''
     const values = { name: draft.value.name.trim(), description: draft.value.description }
     try {
+        if (method === 'DELETE') {
+            const usage = await authFetch<{ checked: boolean; playlists: string[] }>(`/api/file/${id}/${path}/usage`)
+            if (channel.value !== id || resource.value !== path) return
+            if (!usage.checked || usage.playlists.length) {
+                editError.value = usage.checked
+                    ? t('mediaLibrary.inUse', { playlists: usage.playlists.join(', ') })
+                    : t('mediaLibrary.usageUnknown')
+                return
+            }
+            if (!window.confirm(t('mediaLibrary.deleteFileConfirm'))) return
+        }
         await authFetch(`/api/file/${id}/${path}`, {
             method,
             ...(method === 'PUT' && {
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(values),
+                body: JSON.stringify({
+                    ...values,
+                    attributes: attributes.value,
+                    entries: assignments.value,
+                    ...(category.value !== (data.value?.category_id ?? null) && {
+                        category_assignment: { category_id: category.value },
+                    }),
+                    ...(changedEpisode.value && { episode_assignment: episode.value }),
+                }),
             }),
         })
         if (channel.value !== id || resource.value !== path || router.currentRoute.value.name !== 'media-file') return
@@ -69,7 +187,10 @@ async function changeFile(method: 'PUT' | 'DELETE') {
             resetDraft()
             await router.replace({ name: 'media-catalog', query: { ...route.query, channel: id } })
         } else {
-            data.value = { ...file, ...values }
+            const updated = await authFetch<CatalogFileDetail>(`/api/file/${id}/${path}`)
+            if (channel.value !== id || resource.value !== path || router.currentRoute.value.name !== 'media-file')
+                return
+            data.value = updated
             saved.value = true
         }
     } catch (reason) {
@@ -204,6 +325,80 @@ watch(
             :aria-label="t('mediaLibrary.loading')"
         />
         <template v-else-if="data">
+            <p
+                v-if="Array.isArray(data.metadata.affected_playlists) && data.metadata.affected_playlists.length"
+                class="alert alert-warning mb-3"
+            >
+                {{ t('mediaLibrary.revalidatePlaylists', { playlists: data.metadata.affected_playlists.join(', ') }) }}
+            </p>
+            <p v-if="data.missing_since" class="alert alert-warning mb-3">{{ t('mediaLibrary.missing') }}</p>
+            <details class="media-panel mb-4 p-3" @toggle="showUsage = ($event.target as HTMLDetailsElement).open">
+                <summary class="cursor-pointer font-semibold">{{ t('schedule.usage') }}</summary>
+                <div class="mt-2 text-sm" :aria-busy="usageLoading">
+                    <p v-if="usageError" class="text-error" role="alert">{{ usageError }}</p>
+                    <template v-else-if="usage">
+                        <ol v-if="usage.scheduled?.length" class="space-y-1">
+                            <li v-for="(entry, index) in usage.scheduled" :key="index" class="flex flex-wrap gap-2">
+                                <RouterLink
+                                    v-if="config.playoutConfigChannel === channel && config.playout.playlist?.database"
+                                    :to="{ name: 'schedule', query: { channel, date: entry.date } }"
+                                    class="link"
+                                    >{{ entry.date }}</RouterLink
+                                >
+                                <span v-else>{{ entry.date }}</span>
+                                <span class="tabular-nums">+{{ secToHMS(entry.offset) }}</span>
+                                <span v-if="entry.as_audio">{{ t('player.audio') }}</span>
+                            </li>
+                        </ol>
+                        <p v-if="usage.playlists.some((name) => name.endsWith('.json'))">
+                            {{ usage.playlists.filter((name) => name.endsWith('.json')).join(', ') }}
+                        </p>
+                        <p v-if="!usage.checked">{{ t('mediaLibrary.usageUnknown') }}</p>
+                        <p v-else-if="!usage.playlists.length">{{ t('schedule.noUsage') }}</p>
+                    </template>
+                </div>
+            </details>
+
+            <section v-if="canEdit" class="mb-4 grid gap-2">
+                <button
+                    type="button"
+                    class="btn btn-sm btn-ghost justify-self-start"
+                    :disabled="dirty || applyingRules"
+                    @click="applyRules()"
+                >
+                    {{ t('mediaLibrary.reapplyRules') }}
+                </button>
+                <p v-if="ruleError" class="alert alert-error" role="alert">{{ ruleError }}</p>
+                <div v-if="rulePreview" class="media-panel overflow-x-auto p-3">
+                    <p v-if="!rulePreview.length">{{ t('mediaLibrary.noChanges') }}</p>
+                    <template v-else>
+                        <table class="table table-sm">
+                            <thead>
+                                <tr>
+                                    <th>{{ t('mediaLibrary.fields') }}</th>
+                                    <th>{{ t('mediaLibrary.before') }}</th>
+                                    <th>{{ t('mediaLibrary.after') }}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="change in rulePreview" :key="change.field">
+                                    <th>{{ change.field }}</th>
+                                    <td>{{ catalogValue(change.before) }}</td>
+                                    <td>{{ catalogValue(change.after) }}</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                        <button
+                            type="button"
+                            class="btn btn-sm btn-primary"
+                            :disabled="dirty || applyingRules"
+                            @click="applyRules(true)"
+                        >
+                            {{ t('config.save') }}
+                        </button>
+                    </template>
+                </div>
+            </section>
             <div v-if="data.validation_issues?.length" class="alert alert-error mb-4">
                 <i class="bi-exclamation-triangle-fill" aria-hidden="true" />
                 <div>
@@ -232,6 +427,20 @@ watch(
                         :alt="data.name"
                     />
                     <p v-if="previewError" class="text-error mt-2">{{ previewError }}</p>
+                    <button
+                        v-if="
+                            canEdit && config.permissions?.media.create_directory && data.width && !data.missing_since
+                        "
+                        type="button"
+                        class="btn btn-sm btn-ghost my-2"
+                        :disabled="previewJobActive || dirty"
+                        @click="channel != null && previewJob.start(channel, source, false, false, true)"
+                    >
+                        {{ t('mediaLibrary.regeneratePreviews') }}
+                    </button>
+                    <p v-if="previewJobError || importResult" class="text-sm" role="status">
+                        {{ previewJobError || importResult }}
+                    </p>
                 </div>
 
                 <div class="min-w-0" :class="{ 'lg:col-span-2': !previewType && !thumbnail }">
@@ -247,6 +456,114 @@ watch(
                                 <span class="text-sm font-medium">{{ t('mediaLibrary.name') }}</span>
                                 <input v-model="draft.name" class="input w-full font-medium" required maxlength="512" />
                             </label>
+                            <div class="grid gap-2 sm:grid-cols-2">
+                                <label class="fieldset">
+                                    <span class="label">{{ t('mediaLibrary.series') }}</span>
+                                    <select v-model="episode.series_id" class="select select-sm w-full">
+                                        <option :value="null">—</option>
+                                        <option v-for="item in series" :key="item.id" :value="item.id">
+                                            {{ item.name }}
+                                        </option>
+                                    </select>
+                                </label>
+                                <label class="fieldset">
+                                    <span class="label">{{ t('mediaLibrary.category') }}</span>
+                                    <select v-model="category" class="select select-sm w-full">
+                                        <option :value="null">—</option>
+                                        <option v-for="item in categories" :key="item.id" :value="item.id">
+                                            {{ item.name }}
+                                        </option>
+                                    </select>
+                                </label>
+                                <label v-for="key in ['season', 'episode'] as const" :key="key" class="fieldset">
+                                    <span class="label">{{ t('mediaLibrary.' + key) }}</span>
+                                    <input
+                                        class="input input-sm w-full"
+                                        type="number"
+                                        min="0"
+                                        max="4294967295"
+                                        step="1"
+                                        :value="episode[key] ?? ''"
+                                        @input="
+                                            episode[key] =
+                                                ($event.target as HTMLInputElement).value === ''
+                                                    ? null
+                                                    : ($event.target as HTMLInputElement).valueAsNumber
+                                        "
+                                    />
+                                </label>
+                            </div>
+                            <details v-if="definitions" class="media-panel p-3">
+                                <summary class="cursor-pointer font-medium">{{ t('mediaLibrary.attributes') }}</summary>
+                                <div class="mt-2 grid gap-2">
+                                    <select
+                                        v-model="fieldId"
+                                        class="select select-sm w-full"
+                                        :aria-label="t('mediaLibrary.fields')"
+                                    >
+                                        <option :value="undefined">{{ t('mediaLibrary.fields') }}</option>
+                                        <option v-for="field in definitions.fields" :key="field.id" :value="field.id">
+                                            {{ field.name }}
+                                        </option>
+                                    </select>
+                                    <CatalogValueInput
+                                        v-if="selectedField"
+                                        :key="selectedField.id"
+                                        :kind="selectedField.input_type"
+                                        :label="selectedField.name"
+                                        :options="selectedField.options"
+                                        :model-value="
+                                            Object.hasOwn(attributes, selectedField.id)
+                                                ? attributes[selectedField.id]
+                                                : data.attributes.find((field) => field.id === selectedField?.id)?.value
+                                        "
+                                        @update:model-value="attributes[selectedField.id] = $event"
+                                    />
+                                    <select
+                                        v-model="typeId"
+                                        class="select select-sm w-full"
+                                        :aria-label="t('mediaLibrary.types')"
+                                    >
+                                        <option :value="undefined">{{ t('mediaLibrary.types') }}</option>
+                                        <option v-for="kind in definitions.types" :key="kind.id" :value="kind.id">
+                                            {{ kind.name }}
+                                        </option>
+                                    </select>
+                                    <div v-if="typeId != null" class="flex flex-wrap gap-1">
+                                        <button
+                                            v-for="id in assignedIds"
+                                            :key="id"
+                                            class="btn btn-xs"
+                                            type="button"
+                                            @click="assignments[typeId] = assignedIds.filter((entry) => entry !== id)"
+                                        >
+                                            {{
+                                                data.entries.find((entry) => entry.id === id)
+                                                    ? catalogValue(
+                                                          Object.values(
+                                                              data.entries.find((entry) => entry.id === id)!.values,
+                                                          ),
+                                                      )
+                                                    : '#' + id
+                                            }}
+                                            ×
+                                        </button>
+                                    </div>
+                                    <CatalogEntryPicker
+                                        :kind="typeId"
+                                        :model-value="assignedIds"
+                                        multiple
+                                        @update:model-value="typeId != null && (assignments[typeId] = $event)"
+                                    />
+                                    <CatalogSharedEntries
+                                        v-if="typeId != null && auth.role === 'global_admin'"
+                                        :key="typeId"
+                                        :kind="typeId"
+                                        create-only
+                                        @created="typeId != null && (assignments[typeId] = [...assignedIds, $event])"
+                                    />
+                                </div>
+                            </details>
                             <label class="grid gap-1.5">
                                 <span class="text-sm font-medium">{{ t('mediaLibrary.description') }}</span>
                                 <textarea

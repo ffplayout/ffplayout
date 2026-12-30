@@ -268,10 +268,23 @@ pub async fn move_rename(
     }
     .ok_or_else(|| ServiceError::BadRequest(format!("Channel {id} not found!")))?;
 
-    match manager.storage.rename(&data, &protected).await {
-        Ok(obj) => Ok(Json(obj)),
-        Err(e) => Err(e),
+    let (moved, catalog_update) = manager.storage.rename(&data, &protected, async |source, target| {
+        handles::media_catalog::prepare_catalog_move(&state.pool, id, source, target)
+            .await
+            .map_err(|error| {
+                warn!("Could not prepare catalog update for a media move in channel {id}: {error:#}");
+                ServiceError::Conflict("Could not update the catalog for this move".into())
+            })
+    }).await?;
+
+    if let Some(update) = catalog_update {
+        update.commit().await.map_err(|error| {
+            warn!("Media moved in channel {id} but the catalog commit failed: {error}");
+            ServiceError::Conflict("Media moved, but the catalog update could not be saved".into())
+        })?;
     }
+
+    Ok(Json(moved))
 }
 
 /// **Remove File/Folder**
@@ -487,8 +500,7 @@ pub async fn get_file(
 
 /// **Import playlist**
 ///
-/// Import text/m3u file and convert it to a playlist
-/// lines with leading "#" will be ignore
+/// Import a text/M3U list or, for database channels, a portable JSON playlist.
 ///
 /// ```BASH
 /// curl -X PUT http://127.0.0.1:8787/api/file/1/import -H 'Authorization: Bearer <TOKEN>'
@@ -516,7 +528,51 @@ pub async fn import_playlist(
     .ok_or_else(|| ServiceError::BadRequest(format!("Channel {id} not found!")))?;
 
     let channel_name = manager.channel.lock().await.name.clone();
-    let playlist_file = playlist_path(&*manager.config.read().await, &obj.date)?;
+    let config = manager.config.read().await.clone();
+    if config.playlist.database {
+        use crate::db::handles::playlists;
+        use crate::player::utils::{JsonPlaylist, import::read_playlist_lines};
+
+        let existing = playlists::load(&manager.db_pool, id, &obj.date).await?;
+        permissions
+            .playlists
+            .check_write(existing.is_some())
+            .map_err(playlist_io_error)?;
+        let Some(field) = payload.next_field().await? else {
+            return Err(ServiceError::BadRequest("No file provided".into()));
+        };
+        let is_json = field
+            .file_name()
+            .and_then(|name| path::Path::new(name).extension())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+        let bytes = field.bytes().await?;
+        let schedule = existing.unwrap_or_else(|| playlists::Schedule {
+            date: obj.date.clone(),
+            ..Default::default()
+        });
+        let program = if is_json {
+            serde_json::from_slice::<JsonPlaylist>(&bytes)
+                .map_err(|error| ServiceError::BadRequest(error.to_string()))?
+                .program
+        } else {
+            read_playlist_lines(bytes.as_ref())
+                .await
+                .map_err(playlist_io_error)?
+        };
+
+        playlists::import(
+            &manager.db_pool,
+            &config,
+            schedule,
+            permissions.playlists,
+            program,
+        )
+        .await?;
+
+        return Ok(Json(format!("Import playlist for {} success!", obj.date)));
+    }
+
+    let playlist_file = playlist_path(&config, &obj.date)?;
     permissions
         .playlists
         .check_write(fs::try_exists(&playlist_file).await?)

@@ -400,11 +400,29 @@ checksums before applying pending migrations.
 Use a new database file when transferring an existing installation. See
 [SQLite to Turso](install.md#sqlite-to-turso).
 
+The development branch still consolidates catalog schema changes in
+`00001_init.sql`. Export a database initialized with an earlier revision using
+the corresponding build. Import that export into a fresh database with the
+current build so the initialization checksum matches.
+
 `media_sources` stores one named directory per channel and storage-relative
 path. `media_files` stores the basename, the display name, duration in whole
 milliseconds, width and height in pixels, size in bytes, file hash, a JSON
 metadata object and a description. Each file requires a nonempty hash.
+`media_series` stores a normalized series name per channel and a separate
+display name and description. Files can reference a series and store season
+and episode numbers. They can also independently reference a channel category
+from `media_categories`, which stores a display name and color. Catalog timestamps are Unix milliseconds. The import
+records the source modification time separately from the last catalog update
+and keeps a missing timestamp for entries retained for review or playlist use.
 Duration, dimensions and size can be null when unknown.
+
+Weekly planning stores templates independently of the dated playlists they
+produce. Template previews append to a copy of the current draft. Program
+airings for database playlists are written through a bounded queue
+at clip boundaries. The repeat check uses completed playback outcomes.
+An interrupted attempt records its outcome separately, and a process restart
+closes an unfinished attempt without inventing its actual end time.
 
 `media_attributes` defines reusable catalog fields for the installation.
 Each definition has a unique key, a display name, an `input_type` and a JSON

@@ -1,16 +1,35 @@
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod categories;
+mod editorial;
+mod series;
+
 use crate::db::{
     models::media_catalog::{
-        MediaAttribute, MediaAttributeType, MediaAttributes, MediaEntry, MediaFieldDetail,
-        MediaFileDetail, MediaFileSummary, MediaTypeField, MediaValue,
+        CatalogFilters, MediaAttribute, MediaAttributeType, MediaAttributes, MediaEntry,
+        MediaFieldDetail, MediaFileDetail, MediaFileSummary, MediaTypeField, MediaValue,
     },
-    storage::{self, Connection, DbRow, Pool, Row},
+    storage::{self, Connection, DbRow, Pool, Row, Transaction},
 };
+
+pub(crate) use categories::{delete_category, list_categories, save_category};
+pub use editorial::{CatalogEntryEdit, CatalogEntryRecord, CatalogFileEdit, FilenameRuleChange};
+pub use series::SeriesMappingResult;
+
+pub(crate) use editorial::{
+    bulk_attribute_value, delete_entry, reapply_filename_rules, save_entry, search_entries,
+    update_file_details,
+};
+pub(crate) use series::{delete_series, list_series, map_series_attribute, save_series};
+
+use series::series_key;
 
 pub(crate) fn valid_filename(name: &str) -> bool {
     !name.trim().is_empty()
@@ -21,6 +40,20 @@ pub(crate) fn valid_filename(name: &str) -> bool {
 
 pub(crate) fn valid_relative_path(path: &str) -> bool {
     path.split('/').all(valid_filename)
+}
+
+pub(crate) fn portable_path(path: &Path) -> Result<String> {
+    let mut portable = String::with_capacity(path.as_os_str().len());
+
+    for part in path {
+        if !portable.is_empty() {
+            portable.push('/');
+        }
+
+        portable.push_str(part.to_str().context("Path is not UTF-8")?);
+    }
+
+    Ok(portable)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -54,7 +87,10 @@ pub(crate) fn validate_rule(rule: &FilenameRule) -> Result<regex::Regex> {
         );
         match capture {
             Capture::File { file_field } => anyhow::ensure!(
-                matches!(file_field.as_str(), "name" | "description"),
+                matches!(
+                    file_field.as_str(),
+                    "name" | "description" | "series" | "season" | "episode"
+                ),
                 "Unsupported media file field {file_field}"
             ),
             Capture::Attribute { separator, .. } | Capture::Entry { separator, .. } => {
@@ -133,6 +169,7 @@ pub(crate) async fn save_excluded_folders(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) async fn catalog_paths(pool: &Pool, channel: i32) -> Result<Vec<(i64, String, String)>> {
     Ok(storage::query_as(
         "SELECT f.id, s.path, f.filename FROM media_files f
@@ -143,25 +180,146 @@ pub(crate) async fn catalog_paths(pool: &Pool, channel: i32) -> Result<Vec<(i64,
     .await?)
 }
 
-pub(crate) async fn update_file_details(
+pub(crate) async fn catalog_scan_paths(
+    pool: &Pool,
+    channel: i32,
+) -> storage::Result<Vec<(i64, String, String, Option<String>)>> {
+    storage::query_as(
+        "SELECT f.id, s.path, f.filename, json_extract(f.metadata, '$.storage_parent')
+         FROM media_files f JOIN media_sources s ON s.id = f.source_id WHERE s.channel_id = ?1
+           AND (f.missing_since IS NULL OR COALESCE(json_extract(f.metadata, '$.ambiguous_move'), 0) = 0)",
+    )
+    .bind(channel)
+    .fetch_all(pool)
+    .await
+}
+
+pub(crate) async fn catalog_file_path(
     pool: &Pool,
     channel: i32,
     id: i64,
-    name: &str,
-    description: &str,
-) -> storage::Result<bool> {
-    Ok(storage::query(
-        "UPDATE media_files SET name = ?1, description = ?2 WHERE id = ?3
-         AND source_id IN (SELECT id FROM media_sources WHERE channel_id = ?4)",
+) -> storage::Result<Option<(String, String)>> {
+    storage::query_as(
+        "SELECT s.path, f.filename FROM media_files f JOIN media_sources s ON s.id = f.source_id
+         WHERE f.id = ?1 AND s.channel_id = ?2",
     )
-    .bind(name)
-    .bind(description)
     .bind(id)
     .bind(channel)
+    .fetch_optional(pool)
+    .await
+}
+
+pub(crate) async fn catalog_fingerprints(
+    pool: &Pool,
+    channel: i32,
+) -> storage::Result<Vec<(i64, String, String, String, Option<i64>)>> {
+    storage::query_as(
+        "SELECT f.id, s.path, f.filename, f.file_hash, f.size_bytes
+         FROM media_files f JOIN media_sources s ON s.id = f.source_id WHERE s.channel_id = ?1",
+    )
+    .bind(channel)
+    .fetch_all(pool)
+    .await
+}
+
+pub(crate) async fn remember_missing(
+    pool: &Pool,
+    channel: i32,
+    id: i64,
+    folder: &str,
+    filename: &str,
+    ambiguous_move: bool,
+) -> storage::Result<()> {
+    // An ambiguous move must survive subsequent scans, even once all candidates are known.
+    storage::query(
+        "UPDATE media_files SET missing_since = COALESCE(missing_since, ?1),
+             metadata = CASE WHEN ?6 THEN json_set(metadata, '$.ambiguous_move', 1) ELSE metadata END
+         WHERE id = ?2 AND filename = ?3 AND source_id IN (
+             SELECT id FROM media_sources WHERE channel_id = ?4 AND path = ?5
+         )",
+    )
+    .bind(jiff::Timestamp::now().as_millisecond())
+    .bind(id)
+    .bind(filename)
+    .bind(channel)
+    .bind(folder)
+    .bind(ambiguous_move)
     .execute(pool)
-    .await?
-    .rows_affected()
-        != 0)
+    .await?;
+
+    Ok(())
+}
+
+pub(crate) async fn prepare_catalog_move(
+    pool: &Pool,
+    channel: i32,
+    source: &Path,
+    target: &Path,
+) -> Result<Transaction<'static>> {
+    let source_prefix = source
+        .iter()
+        .map(|part| part.to_str().context("Catalog path is not UTF-8"))
+        .collect::<Result<Vec<_>>>()?
+        .join("/");
+    let (parent, name) = source_prefix
+        .rsplit_once('/')
+        .unwrap_or((".", &source_prefix));
+    let descendant_prefix = format!("{source_prefix}/");
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let files: Vec<(i64, String, String)> = storage::query_as(
+        "SELECT f.id, s.path, f.filename FROM media_files f
+         JOIN media_sources s ON s.id = f.source_id WHERE s.channel_id = ?1
+           AND ((s.path = ?2 AND f.filename = ?3)
+                OR s.path = ?4 OR substr(s.path, 1, length(?5)) = ?5)",
+    )
+    .bind(channel)
+    .bind(parent)
+    .bind(name)
+    .bind(&source_prefix)
+    .bind(&descendant_prefix)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for (id, folder, filename) in files {
+        let path = Path::new(if folder == "." { "" } else { &folder }).join(filename);
+        let Ok(suffix) = path.strip_prefix(source) else {
+            continue;
+        };
+        let new_path = if suffix.as_os_str().is_empty() {
+            target.to_owned()
+        } else {
+            target.join(suffix)
+        };
+        let name = new_path
+            .file_name()
+            .and_then(|part| part.to_str())
+            .context("Invalid catalog filename")?;
+        let parent = new_path.parent().context("Catalog path has no parent")?;
+        let mut parts = parent
+            .iter()
+            .map(|part| part.to_str().context("Invalid catalog folder"))
+            .collect::<Result<Vec<_>>>()?;
+        let folder_name = parts.last().copied().unwrap_or("Storage");
+        if parts.is_empty() {
+            parts.push(".");
+        }
+
+        let folder = parts.join("/");
+        let source_id = get_or_create_source(&mut tx, channel, &folder, folder_name).await?;
+
+        storage::query(
+            "UPDATE media_files SET source_id = ?1, filename = ?2, updated_at = ?4,
+             metadata = json_remove(metadata, '$.storage_parent') WHERE id = ?3",
+        )
+        .bind(source_id)
+        .bind(name)
+        .bind(id)
+        .bind(jiff::Timestamp::now().as_millisecond())
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    Ok(tx)
 }
 
 pub(crate) struct DeletedFile {
@@ -183,6 +341,10 @@ pub(crate) async fn delete_file(
          AND source_id IN (SELECT id FROM media_sources WHERE channel_id = ?2
                            AND (?3 IS NULL OR path = ?3))
          AND (?4 IS NULL OR filename = ?4)
+         AND NOT EXISTS (
+             SELECT 1 FROM playlist_items
+             WHERE media_file_id = media_files.id OR audio_file_id = media_files.id
+         )
          RETURNING thumbnail_path, sprite_vtt_path, duration_ms",
     )
     .bind(id)
@@ -210,6 +372,8 @@ pub(crate) struct CatalogFile<'a> {
     pub hash: &'a str,
     pub size: i64,
     pub created_at: Option<i64>,
+    pub modified_at: Option<i64>,
+    pub validation_status: &'static str,
     pub duration: Option<i64>,
     pub width: Option<i64>,
     pub height: Option<i64>,
@@ -223,6 +387,8 @@ pub(crate) struct CatalogFile<'a> {
 pub(crate) struct ExistingFile {
     pub id: i64,
     pub hash: String,
+    pub size: Option<i64>,
+    pub modified_at: Option<i64>,
     pub thumbnail: Option<String>,
     pub vtt: Option<String>,
     pub duration_ms: u64,
@@ -240,6 +406,7 @@ pub(crate) async fn existing_file(
 ) -> Result<Option<ExistingFile>> {
     let row = storage::query(
         "SELECT f.id, f.file_hash, f.thumbnail_path, f.sprite_vtt_path, f.duration_ms, f.width, f.height,
+         f.size_bytes, f.modified_at,
          json_extract(f.metadata, '$.validation_complete') AS validation_complete,
          json_extract(f.metadata, '$.validation_issues') AS validation_issues
          FROM media_files f JOIN media_sources s ON s.id = f.source_id
@@ -255,6 +422,8 @@ pub(crate) async fn existing_file(
         Ok(ExistingFile {
             id: row.try_get("id")?,
             hash: row.try_get("file_hash")?,
+            size: row.try_get("size_bytes")?,
+            modified_at: row.try_get("modified_at")?,
             thumbnail: row.try_get("thumbnail_path")?,
             vtt: row.try_get("sprite_vtt_path")?,
             duration_ms: row
@@ -314,11 +483,20 @@ pub(crate) async fn refresh_file_fields(
     hash: &str,
     name: &str,
     created_at: Option<i64>,
+    file_state: (Option<i64>, Option<&str>),
     captures: Vec<(&Capture, &str)>,
 ) -> Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let updated = storage::query(
-        "UPDATE media_files SET name = ?1, created_at = COALESCE(?2, created_at, ?3)
+        "UPDATE media_files SET
+            name = CASE WHEN json_extract(metadata, '$.manual_name') = 1 THEN name ELSE ?1 END,
+            created_at = COALESCE(?2, created_at, ?3), modified_at = ?6,
+            metadata = json_set(json_remove(metadata, '$.ambiguous_move'), '$.storage_parent', ?7),
+            missing_since = NULL, updated_at = ?3,
+            validation_status = CASE
+                WHEN json_array_length(json_extract(metadata, '$.validation_issues')) > 0 THEN 'issues'
+                ELSE 'valid'
+            END
          WHERE id = ?4 AND file_hash = ?5",
     )
     .bind(name)
@@ -326,6 +504,8 @@ pub(crate) async fn refresh_file_fields(
     .bind(jiff::Timestamp::now().as_millisecond())
     .bind(id)
     .bind(hash)
+    .bind(file_state.0)
+    .bind(file_state.1)
     .execute(&mut *tx)
     .await?;
 
@@ -349,24 +529,34 @@ pub(crate) fn extracted_name<'a>(stem: &'a str, captures: &[(&Capture, &'a str)]
         .unwrap_or(stem)
 }
 
-/// Return true for a new file. Ordinary imports reapply filename mappings.
-pub(crate) async fn save_file(pool: &Pool, file: CatalogFile<'_>) -> Result<bool> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+async fn get_or_create_source(
+    connection: &mut Connection,
+    channel: i32,
+    folder: &str,
+    name: &str,
+) -> storage::Result<i64> {
     storage::query(
         "INSERT INTO media_sources (channel_id, path, name) VALUES (?1, ?2, ?3)
          ON CONFLICT (channel_id, path) DO NOTHING",
     )
-    .bind(file.channel)
-    .bind(file.folder)
-    .bind(file.folder_name)
-    .execute(&mut *tx)
+    .bind(channel)
+    .bind(folder)
+    .bind(name)
+    .execute(&mut *connection)
     .await?;
-    let source_id: i64 =
-        storage::query_scalar("SELECT id FROM media_sources WHERE channel_id = ?1 AND path = ?2")
-            .bind(file.channel)
-            .bind(file.folder)
-            .fetch_one(&mut *tx)
-            .await?;
+
+    storage::query_scalar("SELECT id FROM media_sources WHERE channel_id = ?1 AND path = ?2")
+        .bind(channel)
+        .bind(folder)
+        .fetch_one(connection)
+        .await
+}
+
+/// Return true for a new file. Ordinary imports reapply filename mappings.
+pub(crate) async fn save_file(pool: &Pool, file: CatalogFile<'_>) -> Result<bool> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let source_id =
+        get_or_create_source(&mut tx, file.channel, file.folder, file.folder_name).await?;
     let id: Option<i64> =
         storage::query_scalar("SELECT id FROM media_files WHERE source_id = ?1 AND filename = ?2")
             .bind(source_id)
@@ -388,8 +578,21 @@ pub(crate) async fn save_file(pool: &Pool, file: CatalogFile<'_>) -> Result<bool
     };
     storage::query(
         "UPDATE media_files SET file_hash = ?1, size_bytes = ?2, duration_ms = ?3, width = ?4,
-            height = ?5, metadata = ?6, thumbnail_path = ?7, sprite_vtt_path = ?8,
-            created_at = COALESCE(?9, created_at, ?10) WHERE id = ?11",
+            height = ?5, metadata = json_set(?6,
+                '$.manual_name', json_extract(metadata, '$.manual_name'),
+                '$.manual_description', json_extract(metadata, '$.manual_description'),
+                '$.manual_series', json_extract(metadata, '$.manual_series'),
+                '$.manual_season', json_extract(metadata, '$.manual_season'),
+                '$.manual_episode', json_extract(metadata, '$.manual_episode'),
+                '$.manual_entries', json(COALESCE(json_extract(metadata, '$.manual_entries'), '[]')),
+                '$.affected_playlists', json(CASE
+                    WHEN json_array_length(json_extract(?6, '$.affected_playlists')) > 0
+                        THEN json_extract(?6, '$.affected_playlists')
+                    ELSE COALESCE(json_extract(metadata, '$.affected_playlists'), '[]')
+                END)),
+            thumbnail_path = ?7, sprite_vtt_path = ?8,
+            created_at = COALESCE(?9, created_at, ?10), updated_at = ?10,
+            modified_at = ?12, missing_since = NULL, validation_status = ?13 WHERE id = ?11",
     )
     .bind(file.hash)
     .bind(file.size)
@@ -402,16 +605,21 @@ pub(crate) async fn save_file(pool: &Pool, file: CatalogFile<'_>) -> Result<bool
     .bind(file.created_at)
     .bind(jiff::Timestamp::now().as_millisecond())
     .bind(row_id)
+    .bind(file.modified_at)
+    .bind(file.validation_status)
     .execute(&mut *tx)
     .await?;
 
     if new || file.refresh_extracted_fields {
         if !new {
-            storage::query("UPDATE media_files SET name = ?1 WHERE id = ?2")
-                .bind(name)
-                .bind(row_id)
-                .execute(&mut *tx)
-                .await?;
+            storage::query(
+                "UPDATE media_files SET name = ?1 WHERE id = ?2
+                 AND COALESCE(json_extract(metadata, '$.manual_name'), 0) = 0",
+            )
+            .bind(name)
+            .bind(row_id)
+            .execute(&mut *tx)
+            .await?;
         }
         apply_captures(&mut tx, row_id, file.captures).await?;
     }
@@ -427,14 +635,78 @@ async fn apply_captures(
     captures: Vec<(&Capture, &str)>,
 ) -> Result<()> {
     let mut mapped_entries = BTreeMap::<i64, Vec<i64>>::new();
+    let (storage::Json(manual_entries), manual_series, manual_season, manual_episode): (
+        storage::Json<Vec<i64>>,
+        bool,
+        bool,
+        bool,
+    ) = storage::query_as(
+        "SELECT COALESCE(json_extract(metadata, '$.manual_entries'), '[]'),
+                COALESCE(json_extract(metadata, '$.manual_series'), 0),
+                COALESCE(json_extract(metadata, '$.manual_season'), 0),
+                COALESCE(json_extract(metadata, '$.manual_episode'), 0)
+         FROM media_files WHERE id = ?1",
+    )
+    .bind(row_id)
+    .fetch_one(&mut *connection)
+    .await?;
 
     for (capture, value) in captures {
         match capture {
             Capture::File { file_field } => match file_field.as_str() {
                 "name" => {}
                 "description" => {
-                    storage::query("UPDATE media_files SET description = ?1 WHERE id = ?2")
-                        .bind(value)
+                    storage::query(
+                        "UPDATE media_files SET description = ?1 WHERE id = ?2
+                         AND COALESCE(json_extract(metadata, '$.manual_description'), 0) = 0",
+                    )
+                    .bind(value)
+                    .bind(row_id)
+                    .execute(&mut *connection)
+                    .await?;
+                }
+                "series" if manual_series => {}
+                "season" if manual_season => {}
+                "episode" if manual_episode => {}
+                "series" => {
+                    let key = series_key(value)?;
+                    storage::query(
+                        "INSERT INTO media_series (channel_id, name, name_key)
+                         SELECT s.channel_id, ?1, ?2 FROM media_files f
+                         JOIN media_sources s ON s.id = f.source_id
+                         WHERE f.id = ?3 AND COALESCE(json_extract(f.metadata, '$.manual_series'), 0) = 0
+                         ON CONFLICT (channel_id, name_key) DO NOTHING",
+                    )
+                    .bind(value)
+                    .bind(&key)
+                    .bind(row_id)
+                    .execute(&mut *connection)
+                    .await?;
+                    storage::query(
+                        "UPDATE media_files SET series_id = (
+                            SELECT series.id FROM media_series series
+                            JOIN media_sources s ON s.channel_id = series.channel_id
+                            WHERE s.id = media_files.source_id AND series.name_key = ?1
+                         ) WHERE id = ?2 AND COALESCE(json_extract(metadata, '$.manual_series'), 0) = 0",
+                    )
+                    .bind(key)
+                    .bind(row_id)
+                    .execute(&mut *connection)
+                    .await?;
+                }
+                "season" | "episode" => {
+                    let number: u32 = value
+                        .parse()
+                        .with_context(|| format!("Invalid {file_field} number"))?;
+                    let sql = if file_field == "season" {
+                        "UPDATE media_files SET season = ?1 WHERE id = ?2
+                         AND COALESCE(json_extract(metadata, '$.manual_season'), 0) = 0"
+                    } else {
+                        "UPDATE media_files SET episode = ?1 WHERE id = ?2
+                         AND COALESCE(json_extract(metadata, '$.manual_episode'), 0) = 0"
+                    };
+                    storage::query(sql)
+                        .bind(i64::from(number))
                         .bind(row_id)
                         .execute(&mut *connection)
                         .await?;
@@ -446,19 +718,28 @@ async fn apply_captures(
                 separator,
             } => {
                 let row = storage::query(
-                    "SELECT id, input_type, options FROM media_attributes WHERE key = ?1",
+                    "SELECT id, input_type, options, EXISTS(
+                        SELECT 1 FROM media_file_attributes v
+                        WHERE v.file_id = ?2 AND v.attribute_id = media_attributes.id AND v.manual = 1
+                     ) AS manual FROM media_attributes WHERE key = ?1",
                 )
                 .bind(attribute)
+                .bind(row_id)
                 .fetch_optional(&mut *connection)
                 .await?
                 .with_context(|| format!("Unknown media attribute {attribute}"))?;
+
+                if row.try_get::<bool, _>("manual")? {
+                    continue;
+                }
+
                 let field_type: String = row.try_get("input_type")?;
                 let attribute_id: i64 = row.try_get("id")?;
                 let options: Value = serde_json::from_str(&row.try_get::<String, _>("options")?)?;
                 let value = attribute_value(&field_type, &options, value, separator.as_deref())
                     .with_context(|| format!("Invalid value for media attribute {attribute}"))?;
                 storage::query("INSERT INTO media_file_attributes (file_id, attribute_id, value) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(file_id, attribute_id) DO UPDATE SET value = excluded.value")
+                     ON CONFLICT(file_id, attribute_id) DO UPDATE SET value = excluded.value WHERE media_file_attributes.manual = 0")
                     .bind(row_id).bind(attribute_id).bind(value.to_string()).execute(&mut *connection).await?;
             }
             Capture::Entry {
@@ -472,6 +753,9 @@ async fn apply_captures(
                         .await?
                         .with_context(|| format!("Unknown media entry type {entry_type}"))?;
                 let type_id: i64 = row.try_get("id")?;
+                if manual_entries.contains(&type_id) {
+                    continue;
+                }
                 let fields: Vec<Value> =
                     serde_json::from_str(&row.try_get::<String, _>("fields")?)?;
                 let links = mapped_entries.entry(type_id).or_default();
@@ -692,6 +976,12 @@ fn file_summary(row: &DbRow) -> storage::Result<MediaFileSummary> {
         folder: row.try_get("folder")?,
         duration_ms: row.try_get("duration_ms")?,
         thumbnail: row.try_get("thumbnail_path")?,
+        validation_status: row.try_get("validation_status")?,
+        missing_since: row.try_get("missing_since")?,
+        series_id: row.try_get("series_id")?,
+        category_id: row.try_get("category_id")?,
+        season: row.try_get("season")?,
+        episode: row.try_get("episode")?,
         validation_issues: row
             .try_get::<Option<storage::Json<Vec<String>>>, _>("validation_issues")?
             .map(|issues| issues.0),
@@ -702,30 +992,36 @@ pub(crate) async fn list_files(
     pool: &Pool,
     channel: i32,
     search: &str,
+    filters: &CatalogFilters,
     offset: i64,
     limit: i64,
 ) -> storage::Result<(Vec<MediaFileSummary>, i64)> {
-    const FILTER: &str = "FROM media_files f JOIN media_sources s ON s.id = f.source_id
-         WHERE s.channel_id = ?1 AND (?2 IS NULL OR regexp(?2, f.name)
-            OR regexp(?2, f.filename) OR regexp(?2, s.path))";
-    let search = (!search.is_empty()).then(|| format!("(?i){}", regex::escape(search)));
     let mut tx = pool.begin().await?;
-    let total = storage::query_scalar(format!("SELECT COUNT(*) {FILTER}"))
-        .bind(channel)
-        .bind(&search)
+    let total = catalog_query("SELECT COUNT(*) AS total", channel, search, filters)
+        .build()
         .fetch_one(&mut *tx)
-        .await?;
-    let rows = storage::query(format!(
+        .await?
+        .try_get("total")?;
+    let mut query = catalog_query(
         "SELECT f.id, f.name, f.filename, s.path AS folder, f.duration_ms, f.thumbnail_path,
-            json_extract(f.metadata, '$.validation_issues') AS validation_issues
-         {FILTER} ORDER BY f.name COLLATE NOCASE, f.id LIMIT ?3 OFFSET ?4",
-    ))
-    .bind(channel)
-    .bind(search)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&mut *tx)
-    .await?;
+            f.validation_status, f.missing_since, f.series_id, f.category_id, f.season, f.episode,
+            json_extract(f.metadata, '$.validation_issues') AS validation_issues",
+        channel,
+        search,
+        filters,
+    );
+    if filters.episode_order {
+        query.push(" ORDER BY f.season IS NULL, f.season, f.episode IS NULL, f.episode, f.name COLLATE NOCASE, f.id");
+    } else {
+        query.push(" ORDER BY f.name COLLATE NOCASE, f.id");
+    }
+
+    query
+        .push(" LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
+    let rows = query.build().fetch_all(&mut *tx).await?;
     tx.commit().await?;
     let items = rows
         .iter()
@@ -733,6 +1029,100 @@ pub(crate) async fn list_files(
         .collect::<storage::Result<_>>()?;
 
     Ok((items, total))
+}
+
+fn catalog_query(
+    select: &str,
+    channel: i32,
+    search: &str,
+    filters: &CatalogFilters,
+) -> storage::QueryBuilder {
+    let mut query = storage::QueryBuilder::new(select);
+    query
+        .push(
+            " FROM media_files f JOIN media_sources s ON s.id = f.source_id WHERE s.channel_id = ",
+        )
+        .push_bind(channel);
+
+    if let Some(category) = filters.category_id {
+        query.push(" AND f.category_id = ").push_bind(category);
+    }
+    if let Some(folder) = filters.folder.as_deref().filter(|folder| *folder != ".") {
+        let prefix = format!("{folder}/");
+        query
+            .push(" AND (s.path = ")
+            .push_bind(folder)
+            .push(" OR substr(s.path, 1, length(")
+            .push_bind(&prefix)
+            .push(")) = ")
+            .push_bind(&prefix)
+            .push(")");
+    }
+    if let Some(series) = filters.series_id {
+        query.push(" AND f.series_id = ").push_bind(series);
+    }
+
+    if let Some(entry) = filters.entry_id {
+        query.push(" AND EXISTS (SELECT 1 FROM media_file_attribute_entries e WHERE e.file_id = f.id AND e.entry_id = ")
+            .push_bind(entry).push(")");
+    }
+
+    if let Some(attribute) = filters.attribute_id {
+        query.push(" AND EXISTS (SELECT 1 FROM media_file_attributes a JOIN media_attributes d ON d.id = a.attribute_id
+                                 WHERE a.file_id = f.id AND a.value <> 'null' AND d.input_type <> 'password' AND a.attribute_id = ")
+            .push_bind(attribute);
+        if let Some(value) = filters.attribute_value.as_deref() {
+            query
+                .push(" AND CAST(json_extract(a.value, '$') AS TEXT) = ")
+                .push_bind(value);
+        }
+        query.push(")");
+    }
+
+    if let Some(min) = filters.min_duration_ms {
+        query.push(" AND f.duration_ms >= ").push_bind(min);
+    }
+
+    if let Some(max) = filters.max_duration_ms {
+        query.push(" AND f.duration_ms <= ").push_bind(max);
+    }
+
+    if let Some(available) = filters.available {
+        query.push(if available {
+            " AND f.missing_since IS NULL"
+        } else {
+            " AND f.missing_since IS NOT NULL"
+        });
+    }
+
+    if let Some(status) = filters.validation_status.as_deref() {
+        query.push(" AND f.validation_status = ").push_bind(status);
+    }
+
+    if filters.duplicates {
+        query.push(
+            " AND EXISTS (
+                SELECT 1 FROM media_files other JOIN media_sources other_source ON other_source.id = other.source_id
+                WHERE other.file_hash = f.file_hash AND other.size_bytes = f.size_bytes
+                  AND other.id <> f.id AND other_source.channel_id = s.channel_id
+                  AND other.missing_since IS NULL
+            )",
+        );
+    }
+
+    if !search.is_empty() {
+        let pattern = format!("(?i){}", regex::escape(search));
+        query
+            .push(" AND (regexp(")
+            .push_bind(&pattern)
+            .push(", f.name) OR regexp(")
+            .push_bind(&pattern)
+            .push(", f.filename) OR regexp(")
+            .push_bind(&pattern)
+            .push(", s.path))");
+    }
+
+    query
 }
 
 pub(crate) async fn file_detail(
@@ -785,6 +1175,22 @@ pub(crate) async fn file_detail(
     .collect::<storage::Result<_>>()?;
     tx.commit().await?;
 
+    let mut metadata = json_column(&row, "metadata")?;
+    if let Some(fields) = metadata.as_object_mut() {
+        fields.retain(|key, _| {
+            !matches!(
+                key.as_str(),
+                "manual_name"
+                    | "manual_description"
+                    | "manual_series"
+                    | "manual_season"
+                    | "manual_episode"
+                    | "manual_entries"
+                    | "storage_parent"
+            )
+        });
+    }
+
     Ok(Some(MediaFileDetail {
         summary: file_summary(&row)?,
         description: row.try_get("description")?,
@@ -792,8 +1198,10 @@ pub(crate) async fn file_detail(
         height: row.try_get("height")?,
         size_bytes: row.try_get("size_bytes")?,
         created_at: row.try_get("created_at")?,
+        modified_at: row.try_get("modified_at")?,
+        updated_at: row.try_get("updated_at")?,
         file_hash: row.try_get("file_hash")?,
-        metadata: json_column(&row, "metadata")?,
+        metadata,
         attributes,
         entries,
     }))
@@ -1395,6 +1803,67 @@ pub(crate) async fn delete_definition(pool: &Pool, id: i64, is_type: bool) -> Re
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn moving_catalog_paths_preserves_ids_and_metadata() {
+        use crate::db::{handles::db_migrate, storage::PoolOptions};
+
+        let pool = PoolOptions::new()
+            .max_connections(1)
+            .connect(":memory:")
+            .await
+            .unwrap();
+
+        db_migrate(&pool).await.unwrap();
+        storage::raw_sql(
+            "INSERT INTO media_sources (id, channel_id, path, name) VALUES
+                (1, 1, '.', 'Storage'), (2, 1, 'Shows/Season', 'Season'),
+                (3, 1, 'Shows-old', 'Shows-old');
+             INSERT INTO media_files (id, source_id, filename, name, description, file_hash, thumbnail_path) VALUES
+                (1, 1, 'first.mp4', 'Edited', 'Keep this', 'hash1', '00-thumbnails/first.webp'),
+                (2, 2, 'second.mp4', 'Second', '', 'hash2', NULL),
+                (3, 3, 'third.mp4', 'Third', '', 'hash3', NULL);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        prepare_catalog_move(
+            &pool,
+            1,
+            Path::new("first.mp4"),
+            Path::new("Shows/renamed.mp4"),
+        )
+        .await
+        .unwrap()
+        .commit()
+        .await
+        .unwrap();
+        prepare_catalog_move(&pool, 1, Path::new("Shows"), Path::new("Archive"))
+            .await
+            .unwrap()
+            .commit()
+            .await
+            .unwrap();
+
+        let mut paths = catalog_paths(&pool, 1).await.unwrap();
+        let first = file_detail(&pool, 1, 1).await.unwrap().unwrap();
+
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                (1, "Archive".into(), "renamed.mp4".into()),
+                (2, "Archive/Season".into(), "second.mp4".into()),
+                (3, "Shows-old".into(), "third.mp4".into()),
+            ]
+        );
+        assert_eq!(first.summary.name, "Edited");
+        assert_eq!(first.description, "Keep this");
+        assert_eq!(
+            first.summary.thumbnail.as_deref(),
+            Some("00-thumbnails/first.webp")
+        );
+    }
+
     use super::*;
 
     #[test]

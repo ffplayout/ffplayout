@@ -196,12 +196,20 @@ declare global {
         channel: string
         date: string
         loop_start?: number
+        revision?: string | null
+        blocks?: { id: string; title: string }[]
         program: PlaylistItem[]
     }
 
     interface PlaylistItem {
         date?: string
         uid: string
+        item_id?: string
+        block_id?: string
+        block_title?: string
+        media_file_id?: number
+        audio_file_id?: number
+        warnings?: ('missing' | 'trim_too_long')[]
         begin: number
         title?: string | null
         source: string

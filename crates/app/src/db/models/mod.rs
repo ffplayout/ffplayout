@@ -10,6 +10,7 @@ use serde_json::Value;
 
 mod config_dump;
 pub mod media_catalog;
+pub(crate) mod schedule_templates;
 
 use crate::db::storage::{self, DbRow, FromRow, Json, Pool, Row};
 use crate::{
@@ -545,6 +546,7 @@ pub struct Configuration {
     pub playlist_day_start: String,
     pub playlist_length: String,
     pub playlist_infinit: bool,
+    pub playlist_database: bool,
 
     pub storage_filler: String,
     pub storage_extensions: String,
@@ -629,6 +631,7 @@ impl storage::FromRow for Configuration {
             playlist_day_start: row.try_get("playlist_day_start")?,
             playlist_length: row.try_get("playlist_length")?,
             playlist_infinit: row.try_get("playlist_infinit")?,
+            playlist_database: row.try_get("playlist_database")?,
             storage_filler: row.try_get("storage_filler")?,
             storage_extensions: row.try_get("storage_extensions")?,
             storage_shuffle: row.try_get("storage_shuffle")?,
@@ -715,6 +718,7 @@ impl Configuration {
             playlist_day_start: config.playlist.day_start,
             playlist_length: config.playlist.length,
             playlist_infinit: config.playlist.infinit,
+            playlist_database: config.playlist.database,
             storage_filler: config.storage.filler,
             storage_extensions: config.storage.extensions.join(";"),
             storage_shuffle: config.storage.shuffle,

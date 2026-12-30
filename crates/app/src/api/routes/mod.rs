@@ -38,6 +38,7 @@ mod playout_config;
 mod presets;
 mod program;
 mod public;
+mod schedule_templates;
 mod setup;
 mod system;
 mod user;
@@ -54,17 +55,22 @@ pub use graphics::{graphics_command, graphics_status};
 pub use log::*;
 pub use media_catalog::{
     catalog_attribute_detail, catalog_attribute_type_detail, catalog_attributes,
-    catalog_excluded_folders, catalog_file_detail, catalog_filename_rules, catalog_files,
-    create_catalog_attribute, create_catalog_attribute_type, delete_catalog_attribute,
-    delete_catalog_attribute_type, delete_catalog_file, update_catalog_attribute,
-    update_catalog_attribute_type, update_catalog_excluded_folders, update_catalog_file,
-    update_catalog_filename_rules,
+    catalog_categories, catalog_entries, catalog_excluded_folders, catalog_file_detail,
+    catalog_file_usage, catalog_filename_rules, catalog_files, catalog_series,
+    create_catalog_attribute, create_catalog_attribute_type, create_catalog_category,
+    create_catalog_entry, create_catalog_series, delete_catalog_attribute,
+    delete_catalog_attribute_type, delete_catalog_category, delete_catalog_entry,
+    delete_catalog_file, delete_catalog_series, map_catalog_series, reapply_catalog_filename_rules,
+    update_catalog_attribute, update_catalog_attribute_type, update_catalog_category,
+    update_catalog_entry, update_catalog_excluded_folders, update_catalog_file,
+    update_catalog_filename_rules, update_catalog_files_attribute, update_catalog_series,
 };
 pub use playlist::*;
 pub use playout_config::*;
 pub use presets::*;
 pub use program::*;
 pub use public::*;
+pub(crate) use schedule_templates::*;
 pub use setup::*;
 pub use system::*;
 pub use user::*;
@@ -302,6 +308,8 @@ pub struct DateObj {
     date: String,
     #[serde(default)]
     active: bool,
+    #[serde(default)]
+    portable: bool,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]

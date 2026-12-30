@@ -972,6 +972,8 @@ pub struct Playlist {
     #[serde(skip_serializing, skip_deserializing)]
     pub length_sec: Option<f64>,
     pub infinit: bool,
+    #[serde(default)]
+    pub database: bool,
 }
 
 impl Playlist {
@@ -982,6 +984,7 @@ impl Playlist {
             length: config.playlist_length.clone(),
             length_sec: None,
             infinit: config.playlist_infinit,
+            database: config.playlist_database,
         }
     }
 }

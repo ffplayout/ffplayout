@@ -212,11 +212,12 @@ impl LocalStorage {
         Ok(())
     }
 
-    pub async fn rename(
+    pub(crate) async fn rename<T>(
         &self,
         move_object: &MoveObject,
         protected: &[PathBuf],
-    ) -> Result<MoveObject, ServiceError> {
+        prepare: impl AsyncFnOnce(&Path, &Path) -> Result<T, ServiceError>,
+    ) -> Result<(MoveObject, Option<T>), ServiceError> {
         let root = self.root.read().await.clone();
         let (source_path, _, _) = norm_abs_path(&root, &move_object.source)?;
         let (mut target_path, _, _) = norm_abs_path(&root, &move_object.target)?;
@@ -228,10 +229,7 @@ impl LocalStorage {
         }
 
         if source_path == target_path {
-            return Ok(MoveObject {
-                source: move_object.source.clone(),
-                target: move_object.target.clone(),
-            });
+            return Ok((move_object.clone(), None));
         }
 
         if target_path.is_dir() {
@@ -257,7 +255,15 @@ impl LocalStorage {
         protect_playlist_paths(&source_path, protected)?;
         protect_playlist_paths(&target_path, protected)?;
 
-        rename_only(&source_path, &target_path).await
+        let relative = |path: &PathBuf| {
+            path.strip_prefix(&root)
+                .map(Path::to_owned)
+                .map_err(|error| ServiceError::BadRequest(error.to_string()))
+        };
+        let prepared = prepare(&relative(&source_path)?, &relative(&target_path)?).await?;
+        let response = rename_only(&source_path, &target_path).await?;
+
+        Ok((response, Some(prepared)))
     }
 
     pub async fn remove(
@@ -665,6 +671,7 @@ mod tests {
                     target: "new-name".to_string(),
                 },
                 &[],
+                async |_, _| Ok(()),
             )
             .await
             .unwrap();
@@ -694,6 +701,7 @@ mod tests {
                         target: "moved".to_string(),
                     },
                     &[],
+                    async |_, _| Ok(()),
                 )
                 .await;
 

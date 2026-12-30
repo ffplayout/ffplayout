@@ -8,6 +8,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    db::{handles::playlists, storage::Pool},
     player::utils::{get_date_range, sec_to_time, time_to_sec},
     utils::{
         config::PlayoutConfig, errors::ServiceError, optional_naive_date_time_from_str,
@@ -40,6 +41,7 @@ pub struct ProgramItem {
 pub async fn build_program(
     config: &PlayoutConfig,
     obj: ProgramObj,
+    pool: Option<&Pool>,
 ) -> Result<Vec<ProgramItem>, ServiceError> {
     let id = config.general.channel_id;
     let start_sec = config.playlist.start_sec.ok_or_else(|| {
@@ -101,7 +103,16 @@ pub async fn build_program(
             format!("{date} {}", sec_to_time(start_sec)),
         )?;
 
-        let playlist = match read_playlist(config, date.clone()).await {
+        let playlist = if config.playlist.database {
+            let pool = pool.ok_or(ServiceError::InternalServerError)?;
+            playlists::load(pool, id, &date)
+                .await?
+                .map(Into::into)
+                .ok_or(ServiceError::NoContent())
+        } else {
+            read_playlist(config, date.clone()).await
+        };
+        let playlist = match playlist {
             Ok(p) => p,
             Err(e) => {
                 error!("Error in Playlist from {date}: {e}");
@@ -187,7 +198,7 @@ mod tests {
             start_after: Some(DateTime::strptime("%F %T", "2026-07-19 12:00:00").unwrap()),
             start_before: Some(DateTime::strptime("%F %T", "2026-07-19 12:00:30").unwrap()),
         };
-        let program = build_program(&config, query).await.unwrap();
+        let program = build_program(&config, query, None).await.unwrap();
         tokio::fs::remove_dir_all(root).await.unwrap();
 
         assert_eq!(program.len(), 1);
@@ -207,7 +218,7 @@ mod tests {
         };
 
         assert!(matches!(
-            build_program(&config, query).await,
+            build_program(&config, query, None).await,
             Err(ServiceError::Conflict(_))
         ));
     }

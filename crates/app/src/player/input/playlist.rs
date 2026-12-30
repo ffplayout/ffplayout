@@ -116,6 +116,7 @@ pub struct CurrentProgram {
     last_node_ad: bool,
     end_padding: bool,
     infinite_archive_scan: Option<(String, Instant)>,
+    database_playlist_loaded: bool,
 }
 
 /// Prepare a playlist iterator.
@@ -153,12 +154,18 @@ impl CurrentProgram {
             last_node_ad: false,
             end_padding: false,
             infinite_archive_scan: None,
+            database_playlist_loaded: false,
         }
     }
 
     // Check if there is no current playlist or file got updated,
     // and when is so load/reload it.
     async fn load_or_update_playlist(&mut self) {
+        if self.config.playlist.database {
+            self.reload_database_playlist().await;
+            return;
+        }
+
         let mut get_current = false;
         let mut reload = false;
         let mut source = self.json_playlist.path.clone();
@@ -274,6 +281,78 @@ impl CurrentProgram {
         }
     }
 
+    async fn reload_database_playlist(&mut self) {
+        use crate::db::handles::playlists;
+
+        let channel = self.channel_id;
+        let date = if self.config.playlist.infinit {
+            let today = infinite_broadcast_date(&self.config);
+            match playlists::active_date(&self.manager.db_pool, channel, &today).await {
+                Ok(date) => date.unwrap_or(today),
+                Err(error) => {
+                    error!(channel = channel; "Could not find active database playlist: {error}");
+                    return;
+                }
+            }
+        } else {
+            self.date.clone()
+        };
+
+        let revision = match playlists::revision(&self.manager.db_pool, channel, &date).await {
+            Ok(revision) => revision,
+            Err(error) => {
+                error!(channel = channel; "Could not check database playlist revision: {error}");
+                return;
+            }
+        };
+        if self.database_playlist_loaded
+            && self.json_playlist.modified == revision
+            && self.json_playlist.date == date
+        {
+            return;
+        }
+
+        let schedule = match playlists::load(&self.manager.db_pool, channel, &date).await {
+            Ok(schedule) => schedule,
+            Err(error) => {
+                error!(channel = channel; "Could not reload database playlist for {date}: {error}");
+                return;
+            }
+        };
+        self.date = date;
+        self.json_playlist =
+            if let Some(schedule) = schedule.filter(|schedule| !schedule.program.is_empty()) {
+                crate::player::utils::json_serializer::prepare_database_playlist(
+                    &self.manager,
+                    &self.config,
+                    self.manager.current_list.clone(),
+                    self.is_alive.clone(),
+                    schedule,
+                )
+                .await
+            } else {
+                JsonPlaylist::new(self.date.clone(), self.start_sec)
+            };
+        self.database_playlist_loaded = true;
+        self.manager.list_init.store(true, Ordering::SeqCst);
+        if self.json_playlist.path.is_none() {
+            self.current_node = Media::default();
+            self.manager.current_index.store(0, Ordering::SeqCst);
+        }
+        let date = self.json_playlist.date.clone();
+        let changed_date = self.manager.channel.lock().await.last_date.as_ref() != Some(&date);
+        if changed_date {
+            self.set_status(&Some(date.clone()), 0.0).await;
+        }
+
+        self.manager.current_date.lock().await.clone_from(&date);
+        self.manager
+            .current_list
+            .lock()
+            .await
+            .clone_from(&self.json_playlist.program);
+    }
+
     // Check if day is past and it is time for a new playlist.
     async fn check_for_playlist(&mut self, seek: bool) -> Option<Media> {
         if self.config.playlist.infinit {
@@ -381,6 +460,8 @@ impl CurrentProgram {
                 self.date.clone(),
             )
             .await;
+
+            self.database_playlist_loaded = self.config.playlist.database;
 
             if let Some(file) = &self.json_playlist.path {
                 info!(channel = self.channel_id; "Read next playlist: <span class=\"log-addr\">{file}</span>");
@@ -808,7 +889,7 @@ impl CurrentProgram {
             node.effective_input_options = Default::default();
             trace!("clip index: {node_index} | last index: {last_index}");
 
-            if node_index < last_index {
+            if node_index < last_index && !node.source.is_empty() {
                 error!(
                     channel = self.channel_id;
                     "Source not found: <span class=\"log-addr\">{}</span>", node.source
@@ -1129,6 +1210,166 @@ mod tests {
             duration,
             ..Media::default()
         }
+    }
+
+    #[tokio::test]
+    async fn database_playlist_reloads_its_revision_on_the_program_clock() {
+        use crate::{db::handles::playlists, test_support::channel_manager};
+
+        let (manager, pool) = channel_manager().await;
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("playlist.json");
+
+        {
+            let mut config = manager.config.write().await;
+            config.channel.playlists = file.clone();
+            config.playlist.database = true;
+            config.playlist.start_sec = Some(21_600.0);
+            config.general.skip_validation = true;
+        }
+
+        let mut current = super::CurrentProgram::new(manager.clone()).await;
+        let date = current.date.clone();
+        let disk_playlist = serde_json::json!({
+            "date": date,
+            "program": [{"source": "only-on-disk.mp4", "in": 0, "out": 30, "duration": 30}]
+        });
+
+        tokio::fs::write(&file, disk_playlist.to_string())
+            .await
+            .unwrap();
+        current.load_or_update_playlist().await;
+
+        assert!(current.json_playlist.path.is_none());
+        assert!(current.json_playlist.program[0].source.is_empty());
+
+        let create = serde_json::json!({
+            "date": date,
+            "program": [
+                {"source": "one.mp4", "in": 0.125, "out": 10.25, "duration": 12.0},
+                {"source": "two.mp4", "in": 2.0, "out": 8.0, "duration": 8.0}
+            ]
+        });
+        let schedule = serde_json::from_value(create).unwrap();
+
+        playlists::save(&pool, &current.config, schedule, Default::default())
+            .await
+            .unwrap();
+        current.load_or_update_playlist().await;
+
+        assert_eq!(current.json_playlist.program[1].begin, Some(21_610.125));
+        assert!(
+            current.json_playlist.program[0]
+                .source
+                .ends_with("/one.mp4")
+        );
+
+        let mut edited = playlists::load(&pool, 1, &date).await.unwrap().unwrap();
+        edited.program[0].clip.out = 11.25;
+        let revision = playlists::save(&pool, &current.config, edited, Default::default())
+            .await
+            .unwrap();
+
+        current.load_or_update_playlist().await;
+
+        assert_eq!(current.json_playlist.program[1].begin, Some(21_611.125));
+        assert_eq!(
+            current.json_playlist.modified.as_deref(),
+            Some(revision.as_str())
+        );
+
+        playlists::delete(&pool, 1, &date, Some(&revision), Default::default())
+            .await
+            .unwrap();
+        current.load_or_update_playlist().await;
+
+        assert!(current.json_playlist.path.is_none());
+        assert_eq!(current.manager.current_list.lock().await.len(), 1);
+    }
+
+    #[test]
+    fn database_playlist_resumes_from_the_current_program_time_after_live() {
+        use std::{path::Path, sync::atomic::Ordering};
+
+        use crate::{
+            db::handles::playlists, player::input::source_generator, test_support::channel_manager,
+            utils::time_machine::with_mock_time,
+        };
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (manager, pool) = runtime.block_on(channel_manager());
+        let date = "2026-12-08";
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests_assets/storage/media_sorted/DarkGray_00-00-10.mp4");
+        let config = runtime.block_on(async {
+            let mut config = manager.config.write().await;
+            config.channel.timezone = Some(jiff::tz::TimeZone::UTC);
+            config.general.skip_validation = true;
+            config.playlist.database = true;
+            config.playlist.start_sec = Some(21_600.0);
+            config.clone()
+        });
+        let initial = serde_json::from_value(serde_json::json!({
+            "date": date,
+            "program": [{ "source": fixture, "in": 0.0, "out": 10.0, "duration": 10.0 }]
+        }))
+        .unwrap();
+
+        runtime
+            .block_on(playlists::save(&pool, &config, initial, Default::default()))
+            .unwrap();
+
+        let before_live = with_mock_time("2026-12-08T06:00:00Z", || {
+            runtime.block_on(async {
+                manager.list_init.store(true, Ordering::SeqCst);
+                source_generator(manager.clone())
+                    .await
+                    .next()
+                    .await
+                    .unwrap()
+            })
+        });
+
+        assert!(before_live.seek.abs() < 0.1, "{}", before_live.seek);
+        assert!(before_live.title.is_none());
+
+        runtime.block_on(async {
+            let mut update = playlists::load(&pool, 1, date).await.unwrap().unwrap();
+            let first = &mut update.program[0];
+            first.clip.out = 3.0;
+            let mut second = first.clone();
+            second.item_id = None;
+            second.clip.title = Some("Program edit during live".into());
+            second.clip.seek = 1.0;
+            second.clip.out = 10.0;
+            update.program.push(second);
+            playlists::save(&pool, &config, update, Default::default())
+                .await
+                .unwrap();
+        });
+
+        let after_live = with_mock_time("2026-12-08T06:00:06Z", || {
+            runtime.block_on(async {
+                // The LiveEnded branch creates a fresh iterator from wall time.
+                manager.list_init.store(true, Ordering::SeqCst);
+                source_generator(manager.clone())
+                    .await
+                    .next()
+                    .await
+                    .unwrap()
+            })
+        });
+
+        assert_eq!(after_live.index, Some(1));
+        assert_eq!(
+            after_live.title.as_deref(),
+            Some("Program edit during live")
+        );
+        assert!((after_live.seek - 4.0).abs() < 0.1, "{}", after_live.seek);
+        assert!(!after_live.is_placeholder);
     }
 
     #[test]
@@ -1524,7 +1765,12 @@ mod tests {
             .build()
             .unwrap();
 
-        for deadline in ["2026-12-08T05:59:25+01:00", "2026-12-08T05:59:25.500+01:00"] {
+        for (database, deadline) in [
+            (false, "2026-12-08T05:59:25+01:00"),
+            (false, "2026-12-08T05:59:25.500+01:00"),
+            (true, "2026-12-08T05:59:25+01:00"),
+            (true, "2026-12-08T05:59:25.500+01:00"),
+        ] {
             let mut program = runtime.block_on(rollover_program(
                 "2026-12-07",
                 "2026-12-08",
@@ -1532,6 +1778,31 @@ mod tests {
                 4.279,
                 1.2,
             ));
+            if database {
+                use crate::db::handles::playlists;
+
+                program.config.playlist.database = true;
+                let pool = &program.manager.db_pool;
+                let outgoing = program.json_playlist.clone().into();
+                let next_path = program
+                    .config
+                    .channel
+                    .playlists
+                    .join("2026/12/2026-12-08.json");
+                let incoming = serde_json::from_slice(&std::fs::read(next_path).unwrap()).unwrap();
+                let revision = runtime.block_on(async {
+                    playlists::save(pool, &program.config, incoming, Default::default())
+                        .await
+                        .unwrap();
+                    playlists::save(pool, &program.config, outgoing, Default::default())
+                        .await
+                        .unwrap()
+                });
+                program.json_playlist.path = Some("database:2026-12-07".into());
+                program.json_playlist.modified = Some(revision);
+                program.database_playlist_loaded = true;
+            }
+
             let separator = with_mock_time("2026-12-08T05:59:20.721+01:00", || {
                 runtime.block_on(program.next()).unwrap()
             });

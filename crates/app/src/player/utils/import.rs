@@ -25,8 +25,6 @@ pub async fn import_file(
     path: &Path,
     permissions: crate::utils::host_config::PlaylistPermissions,
 ) -> Result<String, Error> {
-    let file = File::open(path).await?;
-    let reader = BufReader::new(file);
     let mut playlist = JsonPlaylist {
         channel: channel_name.unwrap_or_else(|| "Channel 1".to_string()),
         date: date.to_string(),
@@ -37,16 +35,7 @@ pub async fn import_file(
         program: vec![],
     };
 
-    let mut lines = reader.lines();
-    while let Some(line) = lines.next_line().await? {
-        if !line.starts_with('#') {
-            let item = Media::new(0, &line, true).await;
-
-            if item.duration > 0.0 {
-                playlist.program.push(item);
-            }
-        }
-    }
+    playlist.program = read_playlist_lines(BufReader::new(File::open(path).await?)).await?;
 
     let guard = PLAYLIST_MUTATION.lock().await;
     let mut file_exists = false;
@@ -68,4 +57,22 @@ pub async fn import_file(
     write_playlist_file_locked(playlist_file, playlist, permissions, false, guard).await?;
 
     Ok(msg)
+}
+
+pub(crate) async fn read_playlist_lines(
+    reader: impl tokio::io::AsyncBufRead + Unpin,
+) -> Result<Vec<Media>, Error> {
+    let mut program = Vec::new();
+    let mut lines = reader.lines();
+    while let Some(line) = lines.next_line().await? {
+        if !line.starts_with('#') {
+            let item = Media::new(0, &line, true).await;
+
+            if item.duration > 0.0 {
+                program.push(item);
+            }
+        }
+    }
+
+    Ok(program)
 }

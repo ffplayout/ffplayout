@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{fs::File, io::AsyncReadExt, sync::Mutex};
 
 use crate::{
+    db::handles::playlists,
     player::{
         controller::ChannelManager,
         utils::{
@@ -106,6 +107,26 @@ pub fn set_defaults(config: &PlayoutConfig, playlist: &mut JsonPlaylist) {
 
 /// Read json playlist file, fills JsonPlaylist struct and set some extra values,
 /// which we need to process.
+pub(crate) async fn prepare_database_playlist(
+    manager: &ChannelManager,
+    config: &PlayoutConfig,
+    current_list: Arc<Mutex<Vec<Media>>>,
+    is_alive: Arc<AtomicBool>,
+    schedule: playlists::Schedule,
+) -> JsonPlaylist {
+    let mut playlist = JsonPlaylist::from(schedule);
+    playlist.start_sec = config.playlist.start_sec;
+    playlist.path = Some(format!("database:{}", playlist.date));
+    set_defaults(config, &mut playlist);
+    if !config.general.skip_validation {
+        manager
+            .spawn_validation(config.clone(), current_list, playlist.clone(), is_alive)
+            .await;
+    }
+
+    playlist
+}
+
 pub async fn read_json(
     manager: &ChannelManager,
     config: &mut PlayoutConfig,
@@ -115,6 +136,29 @@ pub async fn read_json(
     date: String,
 ) -> JsonPlaylist {
     let id = config.general.channel_id;
+    if config.playlist.database {
+        let start = config.playlist.start_sec.unwrap();
+
+        match playlists::load(&manager.db_pool, id, &date).await {
+            Ok(Some(schedule)) if !schedule.program.is_empty() => {
+                return prepare_database_playlist(
+                    manager,
+                    config,
+                    current_list,
+                    is_alive,
+                    schedule,
+                )
+                .await;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                error!(channel = id; "Could not read database playlist for {date}: {error}");
+            }
+        }
+
+        return JsonPlaylist::new(date, start);
+    }
+
     let config_clone = config.clone();
     let mut playlist_path = config.channel.playlists.clone();
     let start_sec = config.playlist.start_sec.unwrap();

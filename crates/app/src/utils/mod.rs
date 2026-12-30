@@ -30,6 +30,7 @@ pub mod notification;
 pub mod paths;
 pub mod playlist;
 pub mod program;
+pub(crate) mod schedule_templates;
 pub mod setup;
 pub mod system;
 pub mod task_runner;

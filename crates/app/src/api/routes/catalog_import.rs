@@ -31,6 +31,10 @@ pub struct Source {
     source: String,
     #[serde(default)]
     random_thumbnail: bool,
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    regenerate_previews: bool,
 }
 
 pub async fn start_catalog_import(
@@ -60,9 +64,15 @@ pub async fn start_catalog_import(
         return Err(ServiceError::Forbidden("Access denied".into()));
     }
 
-    if source.random_thumbnail && !path.is_file() {
+    if (source.random_thumbnail || source.regenerate_previews) && !path.is_file() {
         return Err(ServiceError::BadRequest(
             "A thumbnail requires one video file".into(),
+        ));
+    }
+
+    if source.random_thumbnail && source.regenerate_previews {
+        return Err(ServiceError::BadRequest(
+            "Choose one preview operation".into(),
         ));
     }
 
@@ -70,10 +80,14 @@ pub async fn start_catalog_import(
         pool: state.pool,
         root,
         path,
+        playlists: Some(manager.config.read().await.channel.playlists.clone()),
+        playlist_references: tokio::sync::OnceCell::new(),
         extensions: manager.storage.extensions.read().await.clone(),
         channel,
         user: user.id,
         random_thumbnail: source.random_thumbnail,
+        force: source.force,
+        regenerate_previews: source.regenerate_previews,
     })?;
     Ok(Json(id.to_string()))
 }

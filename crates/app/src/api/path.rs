@@ -75,6 +75,50 @@ pub fn server_routes() -> Router<AppState> {
                     get(catalog_import_events).delete(cancel_catalog_import),
                 )
                 .route("/file/{id}/catalog", get(catalog_files))
+                .route("/file/{id}/catalog/{file}/usage", get(catalog_file_usage))
+                .route(
+                    "/file/{id}/catalog/bulk-attribute",
+                    put(update_catalog_files_attribute),
+                )
+                .route(
+                    "/file/{id}/catalog-categories",
+                    get(catalog_categories).post(create_catalog_category),
+                )
+                .route(
+                    "/file/{id}/catalog-categories/{category}",
+                    put(update_catalog_category).delete(delete_catalog_category),
+                )
+                .route(
+                    "/schedule/{id}/templates",
+                    get(weekly_templates).put(save_weekly_template),
+                )
+                .route(
+                    "/schedule/{id}/templates/{template}",
+                    delete(delete_weekly_template),
+                )
+                .route("/schedule/{id}/recent-media", get(schedule_recent_media))
+                .route("/schedule/{id}/preview", post(preview_weekly_template))
+                .route("/file/{id}/catalog-series/map", post(map_catalog_series))
+                .route(
+                    "/file/{id}/catalog/{file}/filename-rules",
+                    post(reapply_catalog_filename_rules),
+                )
+                .route(
+                    "/file/{id}/catalog-entries/{kind}",
+                    get(catalog_entries).post(create_catalog_entry),
+                )
+                .route(
+                    "/file/{id}/catalog-entries/{kind}/{entry}",
+                    put(update_catalog_entry).delete(delete_catalog_entry),
+                )
+                .route(
+                    "/file/{id}/catalog-series",
+                    get(catalog_series).post(create_catalog_series),
+                )
+                .route(
+                    "/file/{id}/catalog-series/{series}",
+                    put(update_catalog_series).delete(delete_catalog_series),
+                )
                 .route(
                     "/file/{id}/catalog/{file}",
                     get(catalog_file_detail)

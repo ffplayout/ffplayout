@@ -10,6 +10,12 @@ pub struct MediaFileSummary {
     pub duration_ms: Option<i64>,
     pub thumbnail: Option<String>,
     pub validation_issues: Option<Vec<String>>,
+    pub validation_status: String,
+    pub missing_since: Option<i64>,
+    pub series_id: Option<i64>,
+    pub category_id: Option<i64>,
+    pub season: Option<i64>,
+    pub episode: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -21,10 +27,51 @@ pub struct MediaFileDetail {
     pub height: Option<i64>,
     pub size_bytes: Option<i64>,
     pub created_at: Option<i64>,
+    pub modified_at: Option<i64>,
+    pub updated_at: Option<i64>,
     pub file_hash: String,
     pub metadata: Value,
     pub attributes: Vec<MediaValue>,
     pub entries: Vec<MediaEntry>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct CatalogFilters {
+    pub offset: i64,
+    pub search: String,
+    pub series_id: Option<i64>,
+    pub category_id: Option<i64>,
+    pub folder: Option<String>,
+    pub entry_id: Option<i64>,
+    pub attribute_id: Option<i64>,
+    pub attribute_value: Option<String>,
+    pub min_duration_ms: Option<i64>,
+    pub max_duration_ms: Option<i64>,
+    pub available: Option<bool>,
+    pub validation_status: Option<String>,
+    pub duplicates: bool,
+    pub episode_order: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct MediaCategoryEdit {
+    pub name: String,
+    pub ui_color: String,
+}
+
+#[derive(Serialize)]
+pub struct MediaCategory {
+    pub id: i64,
+    #[serde(flatten)]
+    pub details: MediaCategoryEdit,
+}
+
+#[derive(Serialize)]
+pub struct MediaSeries {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
 }
 
 #[derive(Serialize)]

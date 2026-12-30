@@ -8,35 +8,18 @@ import { useWindowSize } from '@vueuse/core'
 import { isEqual } from 'es-toolkit/predicate'
 
 import GenericModal from '@/components/utils/GenericModal.vue'
-import { authFetch } from '@/composables/authFetch'
-import { playlistOperations } from '@/composables/helper'
-import { useAuth } from '@/stores/auth'
-import { useIndex } from '@/stores/index'
 import { useConfig } from '@/stores/config'
 import { useMedia } from '@/stores/media'
-import { usePlaylist } from '@/stores/playlist'
 
 const { t } = useI18n()
 const { width } = useWindowSize({ initialWidth: 800 })
-const authStore = useAuth()
 const configStore = useConfig()
-const indexStore = useIndex()
 const mediaStore = useMedia()
-const playlistStore = usePlaylist()
-
-const { processPlaylist } = playlistOperations()
 
 const genGroup = ref({ name: 'genGroup', pull: 'clone', put: false })
 const targetGroup = ref({ name: 'genGroup', pull: true, put: true })
 
-const props = defineProps({
-    close: {
-        type: Function,
-        default() {
-            return ''
-        },
-    },
-})
+const emit = defineEmits<{ close: []; generate: [body: BodyObject] }>()
 
 const advancedGenerator = ref(false)
 const selectedFolders = ref([] as string[])
@@ -92,10 +75,6 @@ function addFolderToTemplate(event: any) {
     })
 }
 
-function resetTemplate() {
-    template.value.sources = []
-}
-
 function removeTemplate(item: TemplateItem) {
     const index = template.value.sources.indexOf(item)
 
@@ -122,9 +101,10 @@ function addTemplate() {
     })
 }
 
-async function generatePlaylist() {
-    playlistStore.isLoading = true
-    const body = {} as BodyObject
+function finish(generate: boolean) {
+    emit('close')
+    if (!generate) return
+    const body: BodyObject = {}
 
     if (selectedFolders.value.length > 0 && !generateFromAll.value) {
         body.paths = selectedFolders.value
@@ -132,7 +112,7 @@ async function generatePlaylist() {
 
     if (advancedGenerator.value) {
         template.value.sources.forEach((item) => {
-            item.paths = item.paths = item.paths
+            item.paths = item.paths
                 .map((p) => (typeof p === 'string' ? p : p?.path))
                 .filter((p) => typeof p === 'string')
         })
@@ -141,34 +121,7 @@ async function generatePlaylist() {
         body.shuffle = simpleShuffle.value
     }
 
-    await authFetch<any>(
-        `/api/playlist/${configStore.channels[configStore.i]?.id}/generate/${playlistStore.listDate}`,
-        {
-            method: 'POST',
-            headers: { ...configStore.contentType, ...authStore.authHeader },
-            body: JSON.stringify(body),
-        },
-    )
-        .then((response: any) => {
-            playlistStore.playlist = processPlaylist(playlistStore.listDate, response.program, false)
-            indexStore.msgAlert('success', t('player.generateDone'), 2)
-        })
-        .catch((e: any) => {
-            indexStore.msgAlert('error', e.data ? e.data : e, 4)
-        })
-
-    // reset selections
-    resetCheckboxes()
-    resetTemplate()
-    simpleShuffle.value = false
-
-    playlistStore.scrollToItem = true
-    playlistStore.isLoading = false
-}
-
-function finish(generate: boolean) {
-    if (generate) void generatePlaylist()
-    props.close()
+    emit('generate', body)
 }
 </script>
 <template>

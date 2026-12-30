@@ -46,6 +46,12 @@ const router = createRouter({
             meta: { showHeader: true },
         },
         {
+            path: '/schedule',
+            name: 'schedule',
+            component: () => import('@/views/ScheduleView.vue'),
+            meta: { showHeader: true },
+        },
+        {
             path: '/media',
             component: () => import('@/views/MediaView.vue'),
             meta: { showHeader: true },

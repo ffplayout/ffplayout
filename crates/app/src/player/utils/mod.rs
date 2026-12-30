@@ -345,6 +345,9 @@ impl ClipInputOptions {
 /// Video clip struct to hold some important states and comments for current media.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Media {
+    #[serde(skip)]
+    pub(crate) occurrence: Option<Arc<crate::db::handles::airings::Occurrence>>,
+
     #[serde(skip_serializing, skip_deserializing)]
     pub begin: Option<f64>,
 
@@ -458,6 +461,7 @@ impl Media {
             out: duration,
             duration,
             duration_audio: 0.0,
+            occurrence: None,
             ad: false,
             source: src.to_string(),
             audio: String::new(),
@@ -571,6 +575,7 @@ impl Default for Media {
             out: 0.0,
             duration: 0.0,
             duration_audio: 0.0,
+            occurrence: None,
             ad: false,
             source: String::new(),
             audio: String::new(),
@@ -590,17 +595,21 @@ impl Default for Media {
     }
 }
 
-impl PartialEq for Media {
-    fn eq(&self, other: &Self) -> bool {
+impl Media {
+    pub(crate) fn same_clip_settings(&self, other: &Self) -> bool {
         self.title == other.title
             && self.seek == other.seek
             && self.out == other.out
             && self.duration == other.duration
-            && self.source == other.source
             && self.input_options == other.input_options
             && self.ad == other.ad
-            && self.audio == other.audio
             && self.graphics == other.graphics
+    }
+}
+
+impl PartialEq for Media {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source && self.audio == other.audio && self.same_clip_settings(other)
     }
 }
 

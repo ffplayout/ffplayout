@@ -4,7 +4,6 @@ export interface RowSelection {
 }
 
 export const playlistRowsDragType = 'application/x-ffplayout-playlist-rows'
-export const mediaRowsDragType = 'application/x-ffplayout-media-rows'
 export const touchDragGroup = 'ffplayout-touch-playlist'
 
 export function emptySelection(): RowSelection {

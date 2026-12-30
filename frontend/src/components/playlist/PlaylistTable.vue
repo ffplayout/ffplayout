@@ -11,26 +11,26 @@ import { onClickOutside, useElementSize, useMediaQuery, useWindowSize } from '@v
 import { storeToRefs } from 'pinia'
 
 import { stringFormatter, playlistOperations } from '@/composables/helper'
+import { randomId } from '@/composables/randomId'
+import { blockInsertionIndex, catalogDragType, referenceDragType, scheduleRows } from '@/composables/scheduleCatalog'
+import type { CatalogFile } from '@/composables/useMediaCatalog'
 import { createEditHistory } from '@/composables/editHistory'
 import { hasPlaylistGraphics } from '@/composables/playlistGraphics'
 import { broadcastPosition, scheduledRowIndex } from '@/composables/livePlaylistSchedule'
 import {
     emptySelection,
-    mediaRowsDragType,
     movePlaylistRows,
     playlistRowsDragType,
     selectRow,
     touchDragGroup,
 } from '@/composables/playlistSelection'
 import { useConfig } from '@/stores/config'
-import { useMedia } from '@/stores/media'
 import { usePlaylist } from '@/stores/playlist'
 
 const { t } = useI18n()
 const { width } = useWindowSize({ initialWidth: 800 })
 const touch = useMediaQuery('(pointer: coarse)')
 const configStore = useConfig()
-const mediaStore = useMedia()
 const playlistStore = usePlaylist()
 const touchSortable = computed(
     () => touch.value && width.value > 768 && !playlistStore.isLoading && playlistStore.canEdit,
@@ -76,7 +76,17 @@ const activeRowIndex = computed(() => {
         : -1
 })
 
-const activeRowKey = computed(() => playlistStore.playlist[activeRowIndex.value]?.uid)
+const collapsedBlocks = shallowRef(new Set<string>())
+const visibleRows = computed(() => scheduleRows(playlistStore.playlist, collapsedBlocks.value))
+const activeRowKey = computed(
+    () => visibleRows.value.find((row) => row.index <= activeRowIndex.value && activeRowIndex.value < row.end)?.uid,
+)
+
+function toggleBlock(id: string) {
+    const ids = new Set(collapsedBlocks.value)
+    if (!ids.delete(id)) ids.add(id)
+    collapsedBlocks.value = ids
+}
 
 // The virtual list can receive the scroll request before its row sizes and
 // spacer have settled. Keep the request pending until the row is visible.
@@ -133,9 +143,13 @@ let loadTimer: ReturnType<typeof setTimeout> | undefined
 let loadGeneration = 0
 const touchGroup = { name: touchDragGroup, pull: true, put: true }
 const playlistColumns =
-    'grid grid-cols-[var(--playlist-start-width)_minmax(0,1fr)_40px_40px_40px] 2md:grid-cols-[var(--playlist-start-width)_minmax(0,1fr)_repeat(4,85px)_40px_40px_40px]'
+    'grid grid-cols-[var(--playlist-start-width)_minmax(0,1fr)_40px_40px_40px] @min-[460px]/playlist:grid-cols-[var(--playlist-start-width)_minmax(0,1fr)_85px_40px_40px_40px] @min-[760px]/playlist:grid-cols-[var(--playlist-start-width)_minmax(0,1fr)_repeat(4,85px)_40px_40px_40px]'
 
-defineProps({
+const emit = defineEmits<{ replaceCatalog: [uid: string] }>()
+const props = defineProps({
+    replaceCatalog: Boolean,
+    insertCatalog: Function as PropType<(files: CatalogFile[], index: number) => string[] | undefined>,
+    insertReference: Function as PropType<(clips: PlaylistItem[], index: number) => string[] | undefined>,
     inputOptionError: Object as PropType<{ uid: string; detail: string }>,
     editItem: {
         type: Function,
@@ -177,6 +191,7 @@ watch(() => playlistStore.playlist, trackDraft, { deep: true })
 watch([listDate, channelId, channelConfigReady], ([, channel, ready], [, previousChannel, wasReady]) => {
     const channelChanged = channel !== previousChannel
     history.reset()
+    collapsedBlocks.value = new Set()
     selection.value = emptySelection()
     if (channelChanged) clipboard.value = []
     if (ready && wasReady && !channelChanged && configStore.playoutSaved.playlist.infinit) return
@@ -208,7 +223,8 @@ defineExpose({
 })
 
 function scrollTo(index: number) {
-    sortContainer.value?.scrollToIndex(index)
+    const visible = visibleRows.value.findIndex((row) => row.index <= index && index < row.end)
+    if (visible >= 0) sortContainer.value?.scrollToIndex(visible)
 }
 
 function scheduleLoad(delay: number) {
@@ -248,6 +264,54 @@ function selectItem(uid: string, event: MouseEvent) {
     )
 }
 
+const selectedBlockIds = computed(
+    () => new Set(selectedItems.value.flatMap((item) => (item.block_id ? [item.block_id] : []))),
+)
+
+function selectBlock(block: string) {
+    const items = playlistStore.playlist.filter((item) => item.block_id === block)
+    selection.value = { keys: new Set(items.map((item) => item.uid)), anchor: items[0]?.uid ?? null }
+}
+
+const canNameBlock = computed(() => {
+    const list = playlistStore.playlist
+    const selected = selection.value.keys
+    const first = list.findIndex((item) => selected.has(item.uid))
+    if (first < 0 || !list.slice(first, first + selected.size).every((item) => selected.has(item.uid))) return false
+    if (!selectedBlockIds.value.size) return true
+    const block = list[first]?.block_id
+    return Boolean(
+        block &&
+        selectedItems.value.every((item) => item.block_id === block) &&
+        list.every((item) => item.block_id !== block || selected.has(item.uid)),
+    )
+})
+
+function nameBlock() {
+    if (!playlistStore.canEdit || !canNameBlock.value) return
+    const first = selectedItems.value[0]
+    const title = window.prompt(t('schedule.blockName'), first?.block_title)?.trim()
+    if (!title) return
+    const id = first?.block_id ?? randomId()
+    const selected = selection.value.keys
+    replaceDraft(
+        playlistStore.playlist.map((item) =>
+            selected.has(item.uid) ? { ...item, block_id: id, block_title: title } : item,
+        ),
+    )
+}
+
+function ungroup() {
+    if (!playlistStore.canEdit) return
+    replaceDraft(
+        playlistStore.playlist.map((item) =>
+            item.block_id && selectedBlockIds.value.has(item.block_id)
+                ? { ...item, block_id: undefined, block_title: undefined }
+                : item,
+        ),
+    )
+}
+
 function replaceDraft(items: PlaylistItem[]) {
     playlistStore.playlist = processPlaylist(listDate.value, items, false)
 }
@@ -272,6 +336,7 @@ function insertItems(items: PlaylistItem[], index: number) {
     if (!playlistStore.canEdit) return
     if (!items.length) return
     const list = playlistStore.playlist
+    index = blockInsertionIndex(list, index)
     replaceDraft([...list.slice(0, index), ...items, ...list.slice(index)])
     selection.value = { keys: new Set(items.map((item) => item.uid)), anchor: items[0].uid }
     nextTick(() => scrollTo(index))
@@ -283,7 +348,16 @@ function pasteItems() {
     const list = playlistStore.playlist
     const lastSelected = selectedItems.value.at(-1)
     const last = lastSelected ? list.indexOf(lastSelected) : -1
-    const items = clipboard.value.map((item) => ({ ...cloneDeep(item), uid: genUID() }))
+    const blocks = new Map<string, string>()
+    const items = clipboard.value.map((item) => {
+        const copy = { ...cloneDeep(item), uid: genUID(), item_id: item.item_id ? randomId() : undefined }
+        if (copy.block_id) {
+            const id = blocks.get(copy.block_id) ?? randomId()
+            blocks.set(copy.block_id, id)
+            copy.block_id = id
+        }
+        return copy
+    })
     insertItems(items, last < 0 ? list.length : last + 1)
     return true
 }
@@ -350,6 +424,10 @@ function dragRows(uid: string, event: DragEvent) {
 }
 
 function gapAt(y: number) {
+    return blockInsertionIndex(playlistStore.playlist, rawGapAt(y))
+}
+
+function rawGapAt(y: number) {
     const rows = playlistContainer.value?.querySelectorAll<HTMLElement>('[data-playlist-index]')
     if (!rows?.length) return playlistStore.playlist.length
 
@@ -358,7 +436,7 @@ function gapAt(y: number) {
         if (y < bounds.top + bounds.height / 2) return Number(row.dataset.playlistIndex)
     }
 
-    return Number(rows[rows.length - 1].dataset.playlistIndex) + 1
+    return Number(rows[rows.length - 1].dataset.playlistEnd)
 }
 
 function scrollDuringDrag() {
@@ -388,7 +466,9 @@ function allowDrop(event: DragEvent) {
     const transfer = event.dataTransfer
     if (playlistStore.isLoading || !transfer) return
     const move = transfer.types.includes(playlistRowsDragType)
-    if (!move && !transfer.types.includes(mediaRowsDragType)) return
+    const catalog = props.insertCatalog && transfer.types.includes(catalogDragType)
+    const reference = props.insertReference && transfer.types.includes(referenceDragType)
+    if (!move && !catalog && !reference) return
 
     event.preventDefault()
     transfer.dropEffect = move ? 'move' : 'copy'
@@ -401,6 +481,18 @@ function leaveDropTarget(event: DragEvent) {
     if (!(event.relatedTarget instanceof Node) || !playlistContainer.value?.contains(event.relatedTarget)) clearDrop()
 }
 
+const droppedRows = shallowRef(new Set<string>())
+let dropHighlightTimer: ReturnType<typeof setTimeout> | undefined
+
+function highlightDropped(ids?: string[]) {
+    if (!ids?.length) return
+    droppedRows.value = new Set([...droppedRows.value, ...ids])
+    clearTimeout(dropHighlightTimer)
+    dropHighlightTimer = setTimeout(() => {
+        droppedRows.value = new Set()
+    }, 1400)
+}
+
 function receiveDrop(event: DragEvent) {
     if (!playlistStore.canEdit) return
     clearDrop()
@@ -409,14 +501,15 @@ function receiveDrop(event: DragEvent) {
     const transfer = event.dataTransfer
     if (playlistStore.isLoading || !transfer) return
     const dragged = transfer.getData(playlistRowsDragType)
-    const media = transfer.getData(mediaRowsDragType)
-    if (!dragged && !media) return
+    const catalog = props.insertCatalog && transfer.getData(catalogDragType)
+    const reference = props.insertReference && transfer.getData(referenceDragType)
+    if (!dragged && !catalog && !reference) return
 
     event.preventDefault()
     const index = gapAt(event.clientY)
     let data
     try {
-        data = JSON.parse(dragged || media)
+        data = JSON.parse(dragged || catalog || reference || '')
     } catch {
         return
     }
@@ -427,71 +520,39 @@ function receiveDrop(event: DragEvent) {
         return
     }
 
-    const channel = configStore.channels[configStore.i]
-    const folder = mediaStore.folderTree
-    if (
-        !channel?.storage ||
-        data?.channel !== channel.id ||
-        data.folder !== folder.source ||
-        !Array.isArray(data.names)
-    ) {
-        return
-    }
-
-    insertMediaRows(new Set(data.names), index)
+    if (channelId.value == null || data?.channel !== channelId.value) return
+    if (catalog && Array.isArray(data.files)) highlightDropped(props.insertCatalog?.(data.files, index))
+    if (reference && Array.isArray(data.clips)) highlightDropped(props.insertReference?.(data.clips, index))
 }
 
 function moveRows(keys: ReadonlySet<string>, gap: number) {
     if (!playlistStore.canEdit) return
     const list = playlistStore.playlist
-    const reordered = movePlaylistRows(list, keys, gap)
+    const groups = new Set(
+        list
+            .filter((item) => keys.has(item.uid))
+            .map((item) => item.block_id)
+            .filter(Boolean),
+    )
+    const moved = new Set(
+        list.filter((item) => keys.has(item.uid) || groups.has(item.block_id)).map((item) => item.uid),
+    )
+    const reordered = movePlaylistRows(list, moved, blockInsertionIndex(list, gap))
     if (reordered.some((item, position) => item !== list[position])) replaceDraft(reordered)
 }
 
-function insertMediaRows(names: ReadonlySet<string>, index: number) {
-    if (!playlistStore.canEdit) return
-    const channel = configStore.channels[configStore.i]
-    if (!channel?.storage || mediaStore.isLoading || mediaStore.folderTreeChannel !== channel.id) return
-
-    const folder = mediaStore.folderTree
-    const root = channel.storage.replace(/[/\\]+$/, '')
-    const subfolder = folder.source.replace(/^[/\\]+|[/\\]+$/g, '')
-    const base = subfolder ? `${root}/${subfolder}` : root
-    const items = folder.files
-        .filter((file) => names.has(file.name))
-        .map((file) => ({
-            uid: genUID(),
-            begin: 0,
-            source: `${base}/${file.name}`,
-            in: 0,
-            out: file.duration || 10,
-            duration: file.duration || 10,
-            ad: false,
-        }))
-    insertItems(items, index)
-}
-
-function receiveTouchDrop(drop: {
-    changed: boolean
-    item?: PlaylistItem | FileObject
-    oldIndex: number
-    newIndex: number
-    event?: { event?: TouchEvent }
-}) {
+function receiveTouchDrop(drop: { changed: boolean; item?: { uid: string }; oldIndex: number; newIndex: number }) {
     editor.value?.focus({ preventScroll: true })
     if (!touch.value || playlistStore.isLoading || !drop.changed || drop.newIndex < 0 || !drop.item) return
-    if ('name' in drop.item) {
-        const touchEnd = drop.event?.event?.changedTouches?.[0]
-        insertMediaRows(new Set([drop.item.name]), touchEnd ? gapAt(touchEnd.clientY) : drop.newIndex)
-    } else {
-        const { uid } = drop.item
-        const keys = selection.value.keys.has(uid) ? selection.value.keys : new Set([uid])
-        moveRows(keys, drop.newIndex + Number(drop.oldIndex < drop.newIndex))
-    }
+    const { uid } = drop.item
+    const keys = selection.value.keys.has(uid) ? selection.value.keys : new Set([uid])
+    const target = visibleRows.value[drop.newIndex]
+    if (target) moveRows(keys, drop.oldIndex < drop.newIndex ? target.end : target.index)
 }
 
 onBeforeUnmount(() => {
     clearTimeout(loadTimer)
+    clearTimeout(dropHighlightTimer)
     loadGeneration++
     clearDrop()
 })
@@ -499,6 +560,32 @@ onBeforeUnmount(() => {
 <style>
 #sort-container .timeHidden {
     display: none !important;
+}
+
+#playlist-container .dropped-row {
+    position: relative;
+}
+
+#playlist-container .dropped-row::after {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    content: '';
+    background-color: var(--media-blue);
+    opacity: 0.24;
+    animation: playlist-drop-fade 1400ms ease-out both;
+}
+
+@keyframes playlist-drop-fade {
+    to {
+        opacity: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #playlist-container .dropped-row::after {
+        animation: none;
+    }
 }
 
 #playlist-container .drop-before {
@@ -513,7 +600,7 @@ onBeforeUnmount(() => {
     <div
         ref="editor"
         tabindex="-1"
-        class="relative flex h-full min-h-0 w-full flex-col tabular-nums"
+        class="@container/playlist relative flex h-full min-h-0 w-full flex-col tabular-nums"
         :class="configStore.playout.playlist.infinit ? '[--playlist-start-width:0px]' : '[--playlist-start-width:85px]'"
         @keydown="clipboardShortcut"
     >
@@ -531,16 +618,16 @@ onBeforeUnmount(() => {
             <div class="col-start-2 truncate">
                 {{ t('player.file') }}
             </div>
-            <div class="px-2 hidden 2md:block text-center">
+            <div class="px-2 hidden @min-[460px]/playlist:block text-center">
                 {{ t('player.duration') }}
             </div>
-            <div class="px-2 hidden 2md:block text-center">
+            <div class="px-2 hidden @min-[760px]/playlist:block text-center">
                 {{ t('player.in') }}
             </div>
-            <div class="px-2 hidden 2md:block text-center">
+            <div class="px-2 hidden @min-[760px]/playlist:block text-center">
                 {{ t('player.out') }}
             </div>
-            <div class="px-2 hidden 2md:block text-center" :title="t('player.ad')">
+            <div class="px-2 hidden @min-[760px]/playlist:block text-center" :title="t('player.ad')">
                 {{ t('player.adShort') }}
             </div>
             <div class="text-center" :title="t('mediaInfo.title')">
@@ -559,13 +646,48 @@ onBeforeUnmount(() => {
 
         <div
             v-if="!playlistStore.isLoading && (selectedItems.length || clipboard.length)"
-            class="absolute bottom-3 left-1/2 z-3 flex -translate-x-1/2 items-center rounded-full border border-base-content/20 bg-base-100 px-3 py-1 shadow-lg"
+            class="absolute bottom-3 left-1/2 z-3 flex w-max max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-2xl border border-base-content/20 bg-base-100 px-2 py-1 shadow-lg"
         >
-            <span v-if="selectedItems.length" class="me-2 text-xs tabular-nums" aria-live="polite">
+            <span v-if="selectedItems.length" class="mx-1 whitespace-nowrap text-xs tabular-nums" aria-live="polite">
                 {{ t('player.selectedCount', { count: selectedItems.length }) }}
             </span>
+            <button
+                v-if="replaceCatalog && playlistStore.canEdit && selectedItems.length === 1"
+                type="button"
+                class="btn btn-ghost btn-xs @min-[760px]/playlist:btn-sm"
+                :aria-label="t('schedule.replaceSource')"
+                :title="t('schedule.replaceSource')"
+                @click="emit('replaceCatalog', selectedItems[0]!.uid)"
+            >
+                <i class="bi-arrow-left-right" aria-hidden="true" />
+                <span class="hidden @min-[760px]/playlist:inline">{{ t('schedule.replaceSource') }}</span>
+            </button>
+            <template v-if="configStore.playout.playlist.database && playlistStore.canEdit && selectedItems.length">
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-xs @min-[760px]/playlist:btn-sm"
+                    :aria-label="t('schedule.blockName')"
+                    :title="t('schedule.blockName')"
+                    :disabled="!canNameBlock"
+                    @click="nameBlock"
+                >
+                    <i class="bi-collection" aria-hidden="true" />
+                    <span class="hidden @min-[760px]/playlist:inline">{{ t('schedule.blockName') }}</span>
+                </button>
+                <button
+                    v-if="selectedBlockIds.size"
+                    type="button"
+                    class="btn btn-ghost btn-xs @min-[760px]/playlist:btn-sm"
+                    :aria-label="t('schedule.ungroup')"
+                    :title="t('schedule.ungroup')"
+                    @click="ungroup"
+                >
+                    <i class="bi-distribute-vertical" aria-hidden="true" />
+                    <span class="hidden @min-[760px]/playlist:inline">{{ t('schedule.ungroup') }}</span>
+                </button>
+            </template>
 
-            <div class="join">
+            <div class="join shrink-0">
                 <button
                     type="button"
                     class="btn btn-xs btn-ghost join-item"
@@ -623,7 +745,7 @@ onBeforeUnmount(() => {
         <div
             id="playlist-container"
             ref="playlistContainer"
-            class="min-h-0 flex-1"
+            class="min-h-0 flex-1 over"
             :class="{
                 'outline outline-(--my-blue) -outline-offset-2': dropGap === 0 && !playlistStore.playlist.length,
             }"
@@ -638,7 +760,7 @@ onBeforeUnmount(() => {
                 id="sort-container"
                 :key="Number(touchSortable)"
                 ref="sortContainer"
-                :model-value="playlistStore.playlist"
+                :model-value="visibleRows"
                 class="h-full scrollbar-gutter-stable"
                 :data-key="'uid'"
                 :size="37"
@@ -659,94 +781,141 @@ onBeforeUnmount(() => {
                         </div>
                     </div>
                 </template>
-                <template #item="{ item, index }">
+                <template #item="{ item: { item, index, end, folded } }">
                     <li
                         :id="item.uid"
                         :key="item.uid"
                         :data-playlist-index="index"
+                        :data-playlist-end="end"
                         :draggable="!touch && width > 768 && !playlistStore.isLoading && playlistStore.canEdit"
                         class="odd:bg-base-100/60 hover:bg-base-content/5 border-b border-(--media-line) py-2 select-none"
                         :class="[
                             playlistColumns,
                             {
-                                'bg-lime-500/30!': index === activeRowIndex,
+                                'bg-lime-500/30!': item.uid === activeRowKey,
                                 'bg-amber-600/40!': item.overtime,
                                 'text-base-content/60': item.ad,
                                 'bg-(--media-selection)!':
-                                    selection.keys.has(item.uid) && index !== activeRowIndex && !item.overtime,
+                                    selection.keys.has(item.uid) && item.uid !== activeRowKey && !item.overtime,
+                                'dropped-row': droppedRows.has(item.uid),
                                 'drop-before': dropGap === index,
-                                'drop-after': dropGap === index + 1 && index === playlistStore.playlist.length - 1,
+                                'drop-after': dropGap === end && end === playlistStore.playlist.length,
                             },
                         ]"
                         @dragstart="dragRows(item.uid, $event)"
                         @dragend="clearDrop"
-                        @click="selectItem(item.uid, $event)"
+                        @click="folded && item.block_id ? selectBlock(item.block_id) : selectItem(item.uid, $event)"
                     >
-                        <div v-if="!configStore.playout.playlist.infinit" class="col-start-1 px-3 text-left">
-                            {{ secondsToTime(item.begin) }}
-                        </div>
-                        <button
-                            type="button"
-                            class="touch-drag-handle col-start-2 flex items-center gap-1 text-left truncate"
-                            :class="{ 'cursor-grab': width > 768, 'font-semibold': selection.keys.has(item.uid) }"
-                            :aria-pressed="selection.keys.has(item.uid)"
+                        <div
+                            v-if="item.block_id && playlistStore.playlist[index - 1]?.block_id !== item.block_id"
+                            class="col-span-full row-start-1 px-2"
                         >
-                            <i
-                                v-if="inputOptionError && inputOptionError.uid === item.uid"
-                                class="bi-exclamation-triangle-fill shrink-0 text-error"
-                                role="img"
-                                :aria-label="inputOptionError.detail"
-                                :title="inputOptionError.detail"
-                            />
-                            <span v-if="hasPlaylistGraphics(item.graphics)" class="shrink-0">
-                                <i class="bi-layers-fill" :title="t('graphicsEditor.title')" aria-hidden="true" />
-                                <span class="sr-only">{{ t('graphicsEditor.title') }}</span>
-                            </span>
-                            <span class="truncate">{{ item.title || filename(item.source) }}</span>
-                            <i
-                                v-if="item.audio"
-                                class="bi-music-note-beamed shrink-0"
-                                :title="`${t('player.audio')}: ${filename(item.audio)}`"
-                            />
-                        </button>
-                        <div class="text-center hidden 2md:block">{{ secToHMS(item.duration) }}</div>
-                        <div class="text-center hidden 2md:block">
-                            {{ secToHMS(item.in) }}
-                        </div>
-                        <div class="text-center hidden 2md:block">
-                            {{ secToHMS(item.out) }}
-                        </div>
-                        <div class="text-center hidden 2md:block leading-3">
-                            <input
-                                v-model="item.ad"
-                                class="checkbox checkbox-xs rounded"
-                                type="checkbox"
-                                :disabled="playlistStore.isLoading || !playlistStore.canEdit"
-                                @click.stop
-                            />
-                        </div>
-                        <div class="text-center">
-                            <MediaInfoButton :source="item.source" :input-options="item.input_options" preview-path />
-                        </div>
-                        <div class="text-center hover:text-base-content/70">
                             <button
-                                class="cursor-pointer"
-                                :aria-label="t('player.play')"
-                                @click.stop="preview(item.source)"
+                                type="button"
+                                class="btn btn-xs btn-ghost btn-square touch-drag-handle"
+                                :aria-expanded="!folded"
+                                :aria-label="t(folded ? 'schedule.expandBlock' : 'schedule.collapseBlock')"
+                                :title="t(folded ? 'schedule.expandBlock' : 'schedule.collapseBlock')"
+                                @click.stop="toggleBlock(item.block_id)"
                             >
-                                <i class="bi-play-fill" />
+                                <i :class="folded ? 'bi-chevron-right' : 'bi-chevron-down'" aria-hidden="true" />
                             </button>
-                        </div>
-                        <div class="text-center hover:text-base-content/70">
                             <button
-                                class="cursor-pointer"
-                                :aria-label="t('player.edit')"
-                                :disabled="!playlistStore.canEdit"
-                                @click.stop="editItem(index)"
+                                type="button"
+                                class="btn btn-xs btn-ghost font-semibold"
+                                @click.stop="selectBlock(item.block_id)"
                             >
-                                <i class="bi-pencil-square" />
+                                <i class="bi-collection" aria-hidden="true" />{{ item.block_title }}
                             </button>
+                            <span v-if="folded" class="ms-2 text-xs text-base-content/70">{{
+                                t('schedule.blockClips', end - index)
+                            }}</span>
                         </div>
+                        <template v-if="!folded">
+                            <div v-if="!configStore.playout.playlist.infinit" class="col-start-1 px-3 text-left">
+                                {{ secondsToTime(item.begin) }}
+                            </div>
+                            <button
+                                type="button"
+                                class="touch-drag-handle col-start-2 flex items-center gap-1 text-left truncate"
+                                :class="{ 'cursor-grab': width > 768, 'font-semibold': selection.keys.has(item.uid) }"
+                                :aria-pressed="selection.keys.has(item.uid)"
+                            >
+                                <i
+                                    v-if="inputOptionError && inputOptionError.uid === item.uid"
+                                    class="bi-exclamation-triangle-fill shrink-0 text-error"
+                                    role="img"
+                                    :aria-label="inputOptionError.detail"
+                                    :title="inputOptionError.detail"
+                                />
+                                <span v-if="hasPlaylistGraphics(item.graphics)" class="shrink-0">
+                                    <i class="bi-layers-fill" :title="t('graphicsEditor.title')" aria-hidden="true" />
+                                    <span class="sr-only">{{ t('graphicsEditor.title') }}</span>
+                                </span>
+                                <i
+                                    v-for="warning in item.warnings"
+                                    :key="warning"
+                                    class="bi-exclamation-triangle shrink-0 text-warning"
+                                    :aria-label="
+                                        t(warning === 'missing' ? 'mediaLibrary.missing' : 'schedule.trimTooLong')
+                                    "
+                                    :title="t(warning === 'missing' ? 'mediaLibrary.missing' : 'schedule.trimTooLong')"
+                                    role="img"
+                                />
+                                <span class="truncate" :title="item.title || filename(item.source)">{{
+                                    item.title || filename(item.source)
+                                }}</span>
+                                <i
+                                    v-if="item.audio"
+                                    class="bi-music-note-beamed shrink-0"
+                                    :title="`${t('player.audio')}: ${filename(item.audio)}`"
+                                />
+                            </button>
+                            <div class="text-center hidden @min-[460px]/playlist:block">
+                                {{ secToHMS(item.duration) }}
+                            </div>
+                            <div class="text-center hidden @min-[760px]/playlist:block">
+                                {{ secToHMS(item.in) }}
+                            </div>
+                            <div class="text-center hidden @min-[760px]/playlist:block">
+                                {{ secToHMS(item.out) }}
+                            </div>
+                            <div class="text-center hidden @min-[760px]/playlist:block leading-3">
+                                <input
+                                    v-model="item.ad"
+                                    class="checkbox checkbox-xs rounded"
+                                    type="checkbox"
+                                    :disabled="playlistStore.isLoading || !playlistStore.canEdit"
+                                    @click.stop
+                                />
+                            </div>
+                            <div class="text-center">
+                                <MediaInfoButton
+                                    :source="item.source"
+                                    :input-options="item.input_options"
+                                    preview-path
+                                />
+                            </div>
+                            <div class="text-center hover:text-base-content/70">
+                                <button
+                                    class="cursor-pointer"
+                                    :aria-label="t('player.play')"
+                                    @click.stop="preview(item.source)"
+                                >
+                                    <i class="bi-play-fill" />
+                                </button>
+                            </div>
+                            <div class="text-center hover:text-base-content/70">
+                                <button
+                                    class="cursor-pointer"
+                                    :aria-label="t('player.edit')"
+                                    :disabled="!playlistStore.canEdit"
+                                    @click.stop="editItem(index)"
+                                >
+                                    <i class="bi-pencil-square" />
+                                </button>
+                            </div>
+                        </template>
                     </li>
                 </template>
             </VirtualList>

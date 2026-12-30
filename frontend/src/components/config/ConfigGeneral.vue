@@ -455,6 +455,14 @@ async function onSubmitPlayout() {
                         <p class="fieldset-label items-baseline">{{ t('config.playlistLength') }}</p>
                     </fieldset>
                 </div>
+                <label class="fieldset mt-2">
+                    <span class="fieldset-legend">{{ t('schedule.storage') }}</span>
+                    <select v-model="configStore.playout.playlist.database" class="select select-sm">
+                        <option :value="false">{{ t('schedule.jsonStorage') }}</option>
+                        <option :value="true">{{ t('schedule.databaseStorage') }}</option>
+                    </select>
+                    <span class="fieldset-label whitespace-normal">{{ t('schedule.storageHelp') }}</span>
+                </label>
                 <fieldset class="fieldset mt-2 rounded-box w-full">
                     <label class="fieldset-label text-base-content">
                         <input

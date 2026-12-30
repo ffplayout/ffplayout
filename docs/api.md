@@ -305,6 +305,58 @@ incompatible with the clip's source is rejected. FFmpeg build support and
 valid value ranges are checked without opening the source. When an input is
 opened, ffplayout checks that FFmpeg consumed the selected options.
 
+### Database playlists
+
+When a channel uses database playlists, the playlist response includes
+`revision`, `blocks` (IDs and titles), and per-clip `item_id`, `block_id`,
+`media_file_id` and `audio_file_id` where present. Saving returns the new
+`revision`. Send the revision you loaded when updating a day or as the
+`revision` query parameter when deleting it. A stale revision yields HTTP
+409. Create a day with no revision. The referenced media belongs to the
+channel and supplies the current playable path.
+
+Playback uses the channel's selected playlist storage, including at the
+broadcast day boundary. In database mode the player checks the revision
+between clips. It never falls back to a JSON file for a missing day.
+Switching storage leaves existing days in their original backend.
+
+Use `GET /api/playlist/{id}?date=YYYY-MM-DD&portable=true` to export a
+database day as a flat playlist with playable paths. To import a portable
+playlist into a database channel, send one `.json` file as multipart data
+to `PUT /api/file/{id}/import?file=day.json&date=YYYY-MM-DD`. The request
+selects the channel and target date. The importer looks for the complete
+clip sequence in the day, including trims, audio, graphics and input options.
+If the end of the day matches the beginning of the upload, only the remaining
+clips are appended. Repeated clips within the upload keep their own slots.
+Existing items and blocks stay in place. New items are ungrouped.
+
+The importer links video and external audio by their exact path in the
+channel's catalog. Paths may be relative to storage or absolute under its
+root. URLs and unmatched paths remain direct sources. A repeat upload can
+add missing catalog links. An unchanged import keeps the same revision.
+
+For file-backed channels the upload endpoint reads text or M3U lists.
+Place daily JSON files in the playlist directory or save the day via
+`POST /api/playlist/{id}`.
+
+### Weekly schedule templates
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET`, `PUT` | `/api/schedule/{id}/templates` | List or save named templates. Supply `id: 0` and an empty revision to create one. Updates include the current template revision. |
+| `DELETE` | `/api/schedule/{id}/templates/{template}?revision=…` | Delete a template without changing its generated playlists. |
+| `POST` | `/api/schedule/{id}/preview` | Submit a date, template name, slots, current draft program and optional `repeat_days`. Returns only the proposed additions, block definitions and slot notices. |
+| `GET` | `/api/schedule/{id}/recent-media?date=YYYY-MM-DD&days=7` | List catalog IDs from completed airings during the repeat interval and from upcoming days planned before the requested day. |
+
+A template slot has `weekday` (Monday is 1), `title`, `minutes`, an optional
+local `fixed_start`, a `selector` and optional `shuffle`. Selectors are
+`{"kind":"series","id":12}`, `{"kind":"category","id":5}`,
+`{"kind":"folder","path":"Interviews"}` and `{"kind":"search","query":"News"}`.
+A fixed start belongs to the broadcast day; a start before the day boundary
+uses the following civil date. The preview can add a filler interval for an
+otherwise unoccupied period. Notices identify overlaps, gaps or folds in local
+time, and slots with insufficient media.
+
 ## Files
 
 All file-management endpoints require `GA, CA, U` access to the channel.
@@ -329,8 +381,18 @@ rejected.
 | `DELETE` | `/api/file/{id}/catalog-import/{job}` | Requests cancellation of a running job. |
 | `GET` | `/api/file/{id}/catalog?search=&offset=0` | Channel media files, up to 50 at a time. Returns the filtered `total` and `page_size`. Search matches file name, display name, or folder. |
 | `GET` | `/api/file/{id}/catalog/{file}` | File metadata, preview path, and assigned attributes and entries. `created_at` is the filesystem creation time in Unix milliseconds, with import time as fallback. Older entries may have a null date until reimported. |
-| `PUT` | `/api/file/{id}/catalog/{file}` | Channel and global administrators can update the display `name` and `description`. |
-| `DELETE` | `/api/file/{id}/catalog/{file}` | Channel and global administrators can remove the database entry and its attribute assignments. Unreferenced generated previews are cleaned up. The media file remains on disk. |
+| `PUT` | `/api/file/{id}/catalog/{file}` | Update `name` and `description`, with optional `attributes` keyed by field ID, `entries` keyed by type ID, and an `episode_assignment` with `series_id`, `season`, and `episode`. Use `category_assignment: {"category_id": 12}` to assign a category, or `null` inside the object to clear it. All changes are saved together. |
+| `GET` | `/api/file/{id}/catalog/{file}/usage` | Returns whether usage could be checked and which local and database playlists reference the media. Database occurrences include their offset from the broadcast start and whether the file supplies external audio. |
+| `DELETE` | `/api/file/{id}/catalog/{file}` | Remove the catalog entry and clean up unreferenced previews. The media file remains on disk. Removal is blocked when the media is used by a playlist or local usage could not be verified. |
+| `POST` | `/api/file/{id}/catalog/{file}/filename-rules` | An empty object previews changes without saving. Send the resulting list as `confirmed` to apply those changes. |
+| `PUT` | `/api/file/{id}/catalog/bulk-attribute` | Apply an `attribute_id` and typed `value` to up to 100 file IDs in `files`. Use `null` to clear the value. |
+| `GET`, `POST` | `/api/file/{id}/catalog-categories` | List or create channel categories. Send `name` and `ui_color` (`#RRGGBB`) when creating one. |
+| `PUT`, `DELETE` | `/api/file/{id}/catalog-categories/{category}` | Edit or remove a category. Removal clears its links and retains the media files. |
+| `GET`, `POST` | `/api/file/{id}/catalog-series` | List series or create a series with `name` and optional `description`. |
+| `PUT`, `DELETE` | `/api/file/{id}/catalog-series/{series}` | Edit or remove a series. Removal clears the series links while retaining the media files. |
+| `POST` | `/api/file/{id}/catalog-series/map` | Assign series from an existing `attribute_id` to unassigned catalog files. Returns the assigned count and ambiguous file IDs. |
+| `GET`, `POST` | `/api/file/{id}/catalog-entries/{type}` | Search entries with `search` and `offset`, or create a shared entry with `values` and `position`. Entry creation requires global administrator access. |
+| `PUT`, `DELETE` | `/api/file/{id}/catalog-entries/{type}/{entry}` | Global administrators can update values and ordering or delete a shared entry and its assignments. |
 | `GET` | `/api/file/{id}/catalog-excluded-folders` | Channel and global administrators can read the reserved and configured import exclusions. |
 | `PUT` | `/api/file/{id}/catalog-excluded-folders` | Save additional storage-relative folder paths as a JSON array. Exclusions also apply to descendants and direct imports. Within a folder name, `*` matches any number of characters and `?` matches one character. |
 | `GET` | `/api/file/{id}/catalog-filename-rules` | Read the channel’s ordered filename rules as a channel or global administrator. |
@@ -345,16 +407,29 @@ rejected.
 | `GET` | `/api/file/{id}/catalog-attributes/types/{attribute}?offset=0` | Structured type and its paginated entries. Global administrators see all entries; other users see entries linked to files in the channel. |
 | `POST` | `/api/file/{id}/access-token` | `{ "filename": "folder/file.mp4" }` |
 
-Catalog imports require channel-administrator access and permission to create
-media directories. Subscribe to results with a bearer token. Each SSE event has a
+Catalog changes require channel or global administrator access. Catalog imports
+also require permission to create media directories. Set `force: true` to read
+the file fingerprint again, or `regenerate_previews: true` to regenerate the
+poster and storyboard of a single file while keeping editorial values.
+
+Combine catalog search with `series_id`, `category_id`, `entry_id`, `attribute_id`,
+`attribute_value`, `min_duration_ms`, `max_duration_ms`, `available`,
+`validation_status` (`unknown`, `valid`, or `issues`), and `duplicates`.
+Use `episode_order=true` to sort by season and episode before applying pagination. Filters apply before pagination. Duplicate candidates have the same size and
+sampled fingerprint and still need manual review.
+
+Subscribe to import results with a bearer token. Each SSE event has a
 numeric ID and contains a JSON object with `status`, `path`, and an optional
 `detail`. The file statuses are `imported`, `updated`, `exists`, `removed`, and `failed`.
 Once scanning completes, a `started` event reports `current: 0` and the
 `total` number of work items. File results include the same total and the
 number processed so far, including failures.
-After a successful folder scan, the import removes catalog entries for files that
-are missing within the scanned, non-excluded folders. A single-file import
-does not reconcile the folder. Cancellation stops new work and leaves committed
+After a successful folder scan, a unique old and new path with the same size
+and sampled hash can be relinked. The import retains ambiguous matches and
+missing entries used by local playlists. Cleanup only removes unreferenced
+entries inside the scanned scope when storage and playlist references can be
+checked. A single-file import does not reconcile the folder.
+Cancellation stops new work and leaves committed
 changes in place. A cancelled job emits `cancelled` before `finished`.
 A final `finished` event ends the stream. Pass the last event ID as `after` to
 resume without replaying it. Jobs and their events are held in memory.

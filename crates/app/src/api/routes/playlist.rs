@@ -1,16 +1,18 @@
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
+    response::{IntoResponse, Response},
 };
 use protect_axum::authorities::AuthDetails;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::{
     api::{
         routes::{AuthUser, DateObj, PathsObj, ensure_any_authority},
         state::AppState,
     },
-    db::models::Role,
+    db::{handles::playlists, models::Role},
     file::norm_abs_path,
     player::utils::JsonPlaylist,
     utils::{
@@ -47,7 +49,7 @@ pub async fn get_playlist(
     Query(obj): Query<DateObj>,
     user: AuthUser,
     details: AuthDetails<Role>,
-) -> Result<Json<PlaylistResponse>, ServiceError> {
+) -> Result<Response, ServiceError> {
     ensure_any_authority(
         &details,
         &[&Role::GlobalAdmin, &Role::ChannelAdmin, &Role::User],
@@ -62,6 +64,55 @@ pub async fn get_playlist(
 
     let config = manager.config.read().await.clone();
 
+    if config.playlist.database {
+        let active = obj.active && config.playlist.infinit;
+        let date = if active {
+            let today = infinite_broadcast_date(&config);
+            playlists::active_date(&manager.db_pool, id, &today)
+                .await?
+                .unwrap_or(today)
+        } else {
+            obj.date
+        };
+
+        if let Some(schedule) = playlists::load(&manager.db_pool, id, &date).await? {
+            if obj.portable {
+                return Ok(Json(JsonPlaylist::from(schedule)).into_response());
+            }
+
+            let loop_start = if active {
+                infinite_loop_start(&config, &date).map(jiff::Timestamp::as_millisecond)
+            } else {
+                None
+            };
+            #[derive(Serialize)]
+            struct StoredResponse {
+                exists: bool,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                loop_start: Option<i64>,
+                #[serde(flatten)]
+                schedule: playlists::Schedule,
+            }
+
+            return Ok(Json(StoredResponse {
+                exists: true,
+                loop_start,
+                schedule,
+            })
+            .into_response());
+        }
+
+        return Ok(Json(PlaylistResponse {
+            exists: false,
+            playlist: JsonPlaylist {
+                date,
+                ..JsonPlaylist::default()
+            },
+            loop_start: None,
+        })
+        .into_response());
+    }
+
     if obj.active && config.playlist.infinit {
         let today = infinite_broadcast_date(&config);
         let Some((date, _)) = active_infinite_playlist(&config, &today).await else {
@@ -72,7 +123,8 @@ pub async fn get_playlist(
                     ..JsonPlaylist::default()
                 },
                 loop_start: None,
-            }));
+            })
+            .into_response());
         };
         let mut playlist = read_playlist(&config, date.clone()).await?;
 
@@ -91,7 +143,8 @@ pub async fn get_playlist(
             exists: true,
             playlist,
             loop_start,
-        }));
+        })
+        .into_response());
     }
 
     let playlist = read_playlist(&config, obj.date).await?;
@@ -100,7 +153,8 @@ pub async fn get_playlist(
         exists: true,
         playlist,
         loop_start: None,
-    }))
+    })
+    .into_response())
 }
 
 /// **Save playlist**
@@ -116,8 +170,8 @@ pub async fn save_playlist(
     Path(id): Path<i32>,
     user: AuthUser,
     details: AuthDetails<Role>,
-    Json(data): Json<JsonPlaylist>,
-) -> Result<Json<String>, ServiceError> {
+    Json(data): Json<Value>,
+) -> Result<Json<Value>, ServiceError> {
     ensure_any_authority(
         &details,
         &[&Role::GlobalAdmin, &Role::ChannelAdmin, &Role::User],
@@ -132,6 +186,18 @@ pub async fn save_playlist(
 
     let config = manager.config.read().await.clone();
 
+    if config.playlist.database {
+        let schedule: playlists::Schedule = serde_json::from_value(data)
+            .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+        let revision =
+            playlists::save(&manager.db_pool, &config, schedule, permissions.playlists).await?;
+
+        return Ok(Json(json!({ "revision": revision })));
+    }
+
+    let data: JsonPlaylist = serde_json::from_value(data)
+        .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+
     if config.processing.stream_copy
         && let Some(index) = data
             .program
@@ -145,7 +211,7 @@ pub async fn save_playlist(
     }
 
     match write_playlist(&config, data, permissions.playlists).await {
-        Ok(res) => Ok(Json(res)),
+        Ok(res) => Ok(Json(json!(res))),
         Err(e) => Err(e),
     }
 }
@@ -189,7 +255,14 @@ pub async fn gen_playlist(
     }
     .ok_or_else(|| ServiceError::BadRequest(format!("Channel {id} not found!")))?;
 
-    playlist_path(&*manager.config.read().await, &date)?;
+    {
+        let config = manager.config.read().await;
+        if config.playlist.database {
+            playlists::validate_date(&date)?;
+        } else {
+            playlist_path(&config, &date)?;
+        }
+    }
 
     let shuffle = obj.template.is_none().then_some(obj.shuffle);
 
@@ -227,10 +300,16 @@ pub async fn gen_playlist(
 /// curl -X DELETE http://127.0.0.1:8787/api/playlist/1/2022-06-20
 /// -H 'Content-Type: application/json' -H 'Authorization: Bearer <TOKEN>'
 /// ```
+#[derive(Deserialize)]
+pub struct PlaylistRevision {
+    revision: Option<String>,
+}
+
 pub async fn del_playlist(
     Extension(permissions): Extension<Permissions>,
     State(state): State<AppState>,
     Path((id, date)): Path<(i32, String)>,
+    Query(query): Query<PlaylistRevision>,
     user: AuthUser,
     details: AuthDetails<Role>,
 ) -> Result<Json<String>, ServiceError> {
@@ -247,6 +326,19 @@ pub async fn del_playlist(
     .ok_or_else(|| ServiceError::BadRequest(format!("Channel {id} not found!")))?;
 
     let config = manager.config.read().await.clone();
+
+    if config.playlist.database {
+        playlists::delete(
+            &manager.db_pool,
+            id,
+            &date,
+            query.revision.as_deref(),
+            permissions.playlists,
+        )
+        .await?;
+
+        return Ok(Json(format!("Delete playlist from {date} success!")));
+    }
 
     match delete_playlist(&config, &date, permissions.playlists).await {
         Ok(m) => Ok(Json(m)),

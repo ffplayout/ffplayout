@@ -123,7 +123,13 @@ export function useCatalogImport(onFileEvent: (event: FileEvent) => void) {
         }
     }
 
-    async function start(channel: number, source: string, randomThumbnail = false) {
+    async function start(
+        channel: number,
+        source: string,
+        randomThumbnail = false,
+        force = false,
+        regeneratePreviews = false,
+    ) {
         if (active.value) return
         reset()
         const baseUrl = `/api/file/${channel}/catalog-import`
@@ -134,7 +140,12 @@ export function useCatalogImport(onFileEvent: (event: FileEvent) => void) {
             const id = await authFetch<string>(baseUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ source, random_thumbnail: randomThumbnail }),
+                body: JSON.stringify({
+                    source,
+                    random_thumbnail: randomThumbnail,
+                    force,
+                    regenerate_previews: regeneratePreviews,
+                }),
                 signal,
             })
             if (signal.aborted) return
@@ -163,5 +174,5 @@ export function useCatalogImport(onFileEvent: (event: FileEvent) => void) {
         }
     }
 
-    return { start, resume, restore, cancel, active, progress, error, canResume, canCancel, cancelling }
+    return { start, resume, restore, cancel, active, finished, progress, error, canResume, canCancel, cancelling }
 }

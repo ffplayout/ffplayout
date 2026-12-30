@@ -1,3 +1,4 @@
+pub(crate) mod airings;
 pub mod channel;
 pub mod config_dump;
 pub mod configuration;
@@ -6,9 +7,11 @@ pub mod graphics;
 pub mod init;
 pub(crate) mod media_catalog;
 pub mod output;
+pub(crate) mod playlists;
 pub mod preset;
 pub mod recording;
 pub mod refresh_token;
+pub(crate) mod schedule_templates;
 pub mod setup;
 pub mod source;
 pub mod user;

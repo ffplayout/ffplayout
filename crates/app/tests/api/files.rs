@@ -846,6 +846,234 @@ async fn catalog_import_stream_replays_file_results_and_respects_authorization()
 
 #[tokio::test]
 #[serial]
+async fn catalog_editor_saves_series_attributes_and_entries_atomically_and_filters_them() {
+    let fixture = security_fixture().await;
+    let admin = access_token(&fixture.state, 2).await;
+    let app = fixture.app.clone();
+    let request = |method: &str, path: &str, body: serde_json::Value| {
+        let app = app.clone();
+        let request = json_request(method, path, Some(&admin), body);
+
+        async move { app.oneshot(request).await.unwrap() }
+    };
+
+    storage::raw_sql(
+        r#"INSERT INTO media_sources (id, channel_id, path, name) VALUES (1, 1, '.', 'Storage');
+         INSERT INTO media_files (id, source_id, filename, name, file_hash, duration_ms, validation_status) VALUES
+            (1, 1, 'Trails # 03 # Alpine.mp4', 'Original title', 'hash', 1800000, 'valid');
+         INSERT INTO media_attributes (id, key, name, input_type) VALUES (1, 'rating', 'Rating', 'number');
+         INSERT INTO media_attribute_types (id, key, name, fields) VALUES
+            (1, 'speaker', 'Speaker', '[{"key":"name"}]');"#,
+    )
+    .execute(&fixture.state.pool)
+    .await
+    .unwrap();
+    storage::raw_sql(
+        "WITH RECURSIVE seq(n) AS (SELECT 2 UNION ALL SELECT n + 1 FROM seq WHERE n < 5000)
+         INSERT INTO media_files (id, source_id, filename, name, file_hash, duration_ms, validation_status)
+         SELECT n, 1, 'other-' || n || '.mp4', 'New other clip', 'other-' || n, 1800000, 'valid' FROM seq",
+    )
+    .execute(&fixture.state.pool)
+    .await
+    .unwrap();
+    let response = request(
+        "POST",
+        "/api/file/1/catalog-series",
+        json!({"name":"Trails"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = request(
+        "POST",
+        "/api/file/1/catalog-entries/1",
+        json!({"values":{"name":"Ada Example"}, "position":0}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let path = "/api/file/1/catalog/1";
+    let response = request(
+        "PUT",
+        path,
+        json!({
+            "name":"New title", "description":"",
+            "episode_assignment":{"series_id":1,"season":2,"episode":3},
+            "attributes":{"1":4}, "entries":{"1":[1]}
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = request(
+        "PUT",
+        path,
+        json!({
+            "name":"Must roll back", "description":"", "attributes":{"1":"wrong type"}
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let query = "/api/file/1/catalog?search=New&series_id=1&entry_id=1&attribute_id=1&min_duration_ms=1500000&max_duration_ms=2100000&available=true&validation_status=valid";
+    let start = std::time::Instant::now();
+    let response = request("GET", query, json!(null)).await;
+    eprintln!(
+        "Combined catalog filters over 5,000 files took {:?}",
+        start.elapsed()
+    );
+    let page: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+
+    assert_eq!(page["total"], 1, "{page}");
+    assert_eq!(page["items"][0]["episode"], 3);
+
+    let response = request(
+        "PUT",
+        "/api/file/1/catalog-filename-rules",
+        json!([{
+            "pattern":"^Trails # (?P<episode>[0-9]+) # (?P<title>.+)$",
+            "captures":{"episode":{"file_field":"episode"},"title":{"file_field":"name"}}
+        }]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let rule_path = "/api/file/1/catalog/1/filename-rules";
+    let response = request("POST", rule_path, json!({})).await;
+    let changes: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+
+    assert_eq!(
+        changes,
+        json!([{"field":"name","before":"New title","after":"Alpine"}])
+    );
+    let response = request("GET", path, json!(null)).await;
+    let detail: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(detail["name"], "New title");
+    let response = request("POST", rule_path, json!({"confirmed":changes})).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = request("GET", path, json!(null)).await;
+    let detail: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(detail["name"], "Alpine");
+    assert_eq!(detail["attributes"][0]["value"], 4.0);
+    assert_eq!(detail["entries"][0]["values"]["name"], "Ada Example");
+
+    let (manual_name, manual_episode): (Option<i64>, Option<i64>) = storage::query_as(
+        "SELECT json_extract(metadata, '$.manual_name'), json_extract(metadata, '$.manual_episode')
+         FROM media_files WHERE id = 1",
+    )
+    .fetch_one(&fixture.state.pool)
+    .await
+    .unwrap();
+
+    assert_eq!(manual_name, None);
+    assert_eq!(manual_episode, Some(1));
+
+    let response = request(
+        "GET",
+        "/api/file/1/catalog-entries/1?search=Ada",
+        json!(null),
+    )
+    .await;
+    let entries: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+
+    assert_eq!(entries["items"][0]["usage_count"], 1);
+    let response = request(
+        "PUT",
+        "/api/file/1/catalog-entries/1/1",
+        json!({"values":{"name":"Ada Updated"}, "position":5}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = request(
+        "PUT",
+        "/api/file/1/catalog/bulk-attribute",
+        json!({"files":[1,2],"attribute_id":1,"value":7}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = request("GET", path, json!(null)).await;
+    let detail: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+
+    assert_eq!(detail["entries"][0]["values"]["name"], "Ada Updated");
+    assert_eq!(detail["attributes"][0]["value"], 7.0);
+}
+
+#[tokio::test]
+#[serial]
+async fn catalog_follows_browser_moves_and_rejects_catalog_collisions() {
+    let fixture = security_fixture().await;
+    let root = fixture.root.join("storage");
+    let admin = access_token(&fixture.state, 2).await;
+
+    tokio::fs::create_dir(root.join("Archive")).await.unwrap();
+    tokio::fs::write(root.join("clip.mp4"), b"sample")
+        .await
+        .unwrap();
+    storage::raw_sql(
+        "INSERT INTO media_sources (id, channel_id, path, name) VALUES
+            (1, 1, '.', 'Storage'), (2, 1, 'Archive', 'Archive'), (3, 2, '.', 'Storage');
+         INSERT INTO media_files (id, source_id, filename, name, file_hash) VALUES
+            (1, 1, 'clip.mp4', 'Edited name', 'hash1'),
+            (2, 2, 'clip.mp4', 'Unrelated entry', 'hash2'),
+            (3, 3, 'clip.mp4', 'Other channel', 'hash3');",
+    )
+    .execute(&fixture.state.pool)
+    .await
+    .unwrap();
+
+    for (target, status) in [
+        ("Archive", StatusCode::CONFLICT),
+        ("Archive/moved.mp4", StatusCode::OK),
+    ] {
+        let request = Request::post("/api/file/1/rename")
+            .header("Authorization", format!("Bearer {admin}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                json!({"source": "clip.mp4", "target": target}).to_string(),
+            ))
+            .unwrap();
+        let response = fixture.app.clone().oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), status);
+        assert_eq!(
+            root.join("clip.mp4").exists(),
+            status == StatusCode::CONFLICT
+        );
+    }
+
+    let rows: Vec<(i64, String, String, String)> = storage::query_as(
+        "SELECT f.id, s.path, f.filename, f.name FROM media_files f
+         JOIN media_sources s ON s.id = f.source_id ORDER BY f.id",
+    )
+    .fetch_all(&fixture.state.pool)
+    .await
+    .unwrap();
+
+    assert!(root.join("Archive/moved.mp4").is_file());
+    assert_eq!(
+        rows,
+        [
+            (
+                1,
+                "Archive".into(),
+                "moved.mp4".into(),
+                "Edited name".into()
+            ),
+            (
+                2,
+                "Archive".into(),
+                "clip.mp4".into(),
+                "Unrelated entry".into()
+            ),
+            (3, ".".into(), "clip.mp4".into(), "Other channel".into()),
+        ]
+    );
+}
+
+#[tokio::test]
+#[serial]
 async fn media_catalog_views_keep_files_and_entry_values_channel_scoped() {
     let fixture = security_fixture().await;
     storage::raw_sql(
@@ -950,6 +1178,91 @@ async fn media_catalog_views_keep_files_and_entry_values_channel_scoped() {
 
     let (_, detail) = get(path, &admin).await;
     assert_eq!(detail["entries"]["items"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+#[serial]
+async fn catalog_categories_are_channel_scoped_and_deletion_clears_the_assignment() {
+    let fixture = security_fixture().await;
+    let admin = access_token(&fixture.state, 2).await;
+    let request = |method: &str, path: &str, body: serde_json::Value| {
+        let app = fixture.app.clone();
+        let request = json_request(method, path, Some(&admin), body);
+
+        async move { app.oneshot(request).await.unwrap() }
+    };
+    let categories = "/api/file/1/catalog-categories";
+    let response = request(
+        "POST",
+        categories,
+        json!({"name":"Documentary","ui_color":"red"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = request(
+        "POST",
+        categories,
+        json!({"name":"Documentary","ui_color":"#729fea"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let category: i64 =
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+
+    storage::raw_sql(
+        "INSERT INTO media_sources (id, channel_id, path, name) VALUES (10, 1, '.', 'Storage');
+         INSERT INTO media_files (id, source_id, filename, name, file_hash) VALUES
+            (20, 10, 'film.mp4', 'Film', 'hash');
+         INSERT INTO media_categories (id, channel_id, name, ui_color) VALUES
+            (99, 2, 'Other category', '#000000');",
+    )
+    .execute(&fixture.state.pool)
+    .await
+    .unwrap();
+
+    let file = "/api/file/1/catalog/20";
+    let response = request(
+        "PUT",
+        file,
+        json!({"name":"Film","description":"","category_assignment":{"category_id":99}}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = request(
+        "PUT",
+        file,
+        json!({"name":"Film","description":"","category_assignment":{"category_id":category}}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let response = request(
+        "GET",
+        &format!("/api/file/1/catalog?category_id={category}"),
+        serde_json::Value::Null,
+    )
+    .await;
+    let page: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["category_id"], category);
+
+    let response = request(
+        "DELETE",
+        &format!("{categories}/{category}"),
+        serde_json::Value::Null,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let response = request("GET", file, serde_json::Value::Null).await;
+    let detail: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+
+    assert_eq!(detail["category_id"], serde_json::Value::Null);
+    assert_eq!(detail["name"], "Film");
 }
 
 #[tokio::test]
