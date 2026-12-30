@@ -14,7 +14,14 @@ import { livePlaylistRetry } from '@/composables/livePlaylistRetry'
 defineOptions({ name: 'VideoPlayback' })
 
 const props = withDefaults(
-    defineProps<{ src: string; type?: string; live?: boolean; audio?: boolean; preload?: 'auto' | 'metadata' }>(),
+    defineProps<{
+        src: string
+        type?: string
+        live?: boolean
+        audio?: boolean
+        preload?: 'none' | 'auto' | 'metadata'
+        poster?: string
+    }>(),
     { live: false, audio: false, preload: 'auto' },
 )
 const media = shallowRef<HTMLMediaElement | HlsJsVideoElement>()
@@ -93,6 +100,7 @@ onBeforeUnmount(() => {
                 :src="src"
                 :type="type"
                 :preload="preload"
+                :poster="poster"
                 playsinline
                 @volumechange="saveVolume"
                 @error="retryStream"
@@ -104,7 +112,16 @@ onBeforeUnmount(() => {
                 @canplay="resumeStream"
             />
             <audio v-else-if="audio" :key="src" ref="media" :src="src" :preload="preload" @volumechange="saveVolume" />
-            <video v-else :key="src" ref="media" :src="src" :preload="preload" playsinline @volumechange="saveVolume" />
+            <video
+                v-else
+                :key="src"
+                ref="media"
+                :src="src"
+                :preload="preload"
+                :poster="poster"
+                playsinline
+                @volumechange="saveVolume"
+            />
         </component>
     </component>
 </template>

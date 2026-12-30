@@ -4,6 +4,7 @@ import MediaInfoButton from '@/components/MediaInfoButton.vue'
 import { Splitpanes, Pane } from 'splitpanes'
 
 import { computed, ref, onMounted, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
 import { useWindowSize } from '@vueuse/core'
@@ -13,6 +14,7 @@ import { useIndex } from '@/stores/index'
 import { useConfig } from '@/stores/config'
 import { useMedia } from '@/stores/media'
 
+import CatalogImportNotifications from '@/components/media/CatalogImportNotifications.vue'
 import GenericModal from '@/components/utils/GenericModal.vue'
 import VideoPlayer from '@/components/utils/VideoPlayer.vue'
 
@@ -39,42 +41,38 @@ const {
     uploadFiles: uploadFilesComposable,
 } = useFileUpload()
 
+const notifications = ref<InstanceType<typeof CatalogImportNotifications>>()
 const {
     start: startCatalogImport,
     resume: resumeCatalogImport,
     restore: restoreCatalogImport,
-    hasJob: hasCatalogImport,
     active: catalogImportActive,
-    finished: catalogImportFinished,
-    events: catalogImportEvents,
+    progress: catalogImportProgress,
     error: catalogImportError,
     canResume: catalogImportCanResume,
-} = useCatalogImport()
-const showCatalogImport = ref(false)
+    cancel: cancelCatalogImport,
+    canCancel: catalogImportCanCancel,
+    cancelling: catalogImportCancelling,
+} = useCatalogImport((event) => notifications.value?.show(event))
 const canImportCatalog = computed(() => authStore.role !== 'user' && configStore.permissions?.media.create_directory)
 
 watch(
-    () => canImportCatalog.value ? configStore.channels[configStore.i]?.id : undefined,
-    (channel) => void restoreCatalogImport(channel),
+    () => (canImportCatalog.value ? configStore.channels[configStore.i]?.id : undefined),
+    (channel) => {
+        notifications.value?.clear()
+        void restoreCatalogImport(channel)
+    },
     { immediate: true },
 )
-watch(hasCatalogImport, (hasJob) => { showCatalogImport.value = hasJob })
-
-const catalogSummary = computed(() => {
-    const totals = { imported: 0, updated: 0, exists: 0, failed: 0 }
-    for (const event of catalogImportEvents.value) totals[event.status]++
-    return totals
-})
-
 function importCatalog(name?: string, randomThumbnail = false) {
     const channel = configStore.channels[configStore.i]?.id
     if (channel == null || !canImportCatalog.value) return
-    showCatalogImport.value = true
+    notifications.value?.clear()
     const source = [mediaStore.folderTree.source, name].filter(Boolean).join('/')
     void startCatalogImport(channel, source, randomThumbnail)
 }
 
-const horizontal = ref(false)
+const horizontal = computed(() => width.value < 640)
 const deleteName = ref('')
 const recursive = ref(false)
 const renameOldName = ref('')
@@ -122,14 +120,6 @@ onMounted(async () => {
     }
 })
 
-watch([width], () => {
-    if (width.value < 640) {
-        horizontal.value = true
-    } else {
-        horizontal.value = false
-    }
-})
-
 // A folder can hold tens of thousands of clips. Render the rows in steps
 // while scrolling instead of all at once.
 const FILE_ROWS_STEP = 300
@@ -160,25 +150,13 @@ function handleDragStart(event: any, itemData: any) {
     event.dataTransfer.setData('application/json', JSON.stringify(itemData))
 }
 
-function handleDragOver(event: any) {
+function handleDragOver(event: DragEvent) {
     if (!configStore.permissions?.media.move) return
-    event.target.style.fontWeight = 'bold'
-
-    if (event.target.firstChild && event.target.firstChild.classList.contains('bi-folder-fill')) {
-        event.target.firstChild.classList.remove('bi-folder-fill')
-        event.target.firstChild.classList.add('bi-folder2-open')
-    }
+    ;(event.currentTarget as HTMLElement).classList.add('drop-target')
 }
 
-function handleDragLeave(event: any) {
-    if (event.target && event.target.style) {
-        event.target.style.fontWeight = null
-    }
-
-    if (event.target.firstChild && event.target.firstChild.classList.contains('bi-folder2-open')) {
-        event.target.firstChild.classList.remove('bi-folder2-open')
-        event.target.firstChild.classList.add('bi-folder-fill')
-    }
+function handleDragLeave(event: DragEvent) {
+    ;(event.currentTarget as HTMLElement).classList.remove('drop-target')
 }
 
 async function handleDrop(event: any, targetFolder: any, isParent: boolean | null) {
@@ -198,12 +176,7 @@ async function handleDrop(event: any, targetFolder: any, isParent: boolean | nul
         target = `/${mediaStore.folderTree.source}/${targetFolder.name}/${itemData.name}`.replace(/\/[/]+/g, '/')
     }
 
-    event.target.style.fontWeight = null
-
-    if (event.target.firstChild.classList.contains('bi-folder2-open')) {
-        event.target.firstChild.classList.remove('bi-folder2-open')
-        event.target.firstChild.classList.add('bi-folder-fill')
-    }
+    handleDragLeave(event)
 
     if (source !== target) {
         await authFetch<void>(`/api/file/${configStore.channels[configStore.i]?.id}/rename`, {
@@ -416,327 +389,326 @@ async function uploadFiles(upl: boolean) {
 }
 </script>
 <template>
-    <div>
-        <div class="flex h-[calc(100vh-140px)] flex-col px-2">
-            <nav class="text-sm breadcrumbs shrink-0 px-2">
-                <ul @dragover.prevent>
-                    <li
-                        v-for="(crumb, index) in mediaStore.crumbs"
-                        :key="index"
-                        @drop="handleDrop($event, crumb.path, null)"
-                        @dragover="handleDragOver"
-                        @dragleave="handleDragLeave"
+    <div class="h-full">
+        <CatalogImportNotifications
+            ref="notifications"
+            :active="catalogImportActive"
+            :progress="catalogImportProgress"
+            :error="catalogImportError"
+            :can-resume="catalogImportCanResume"
+            :can-cancel="catalogImportCanCancel"
+            :cancelling="catalogImportCancelling"
+            @cancel="cancelCatalogImport"
+            @resume="resumeCatalogImport"
+            @dismiss-error="catalogImportError = ''"
+        />
+        <div class="flex h-full min-h-80 flex-col">
+            <header class="flex flex-wrap items-center gap-2 mb-3">
+                <h1 class="media-title">{{ t('mediaLibrary.browser') }}</h1>
+                <div class="flex items-center gap-2 ms-auto">
+                    <RouterLink
+                        v-if="authStore.role === 'global_admin' || authStore.role === 'channel_admin'"
+                        class="btn btn-sm btn-ghost px-2"
+                        :aria-label="t('mediaLibrary.importSettings')"
+                        :title="t('mediaLibrary.importSettings')"
+                        :to="{
+                            name: 'media-filename-rules',
+                            query: { channel: configStore.channels[configStore.i]?.id },
+                        }"
                     >
+                        <i class="bi-sliders" />
+                        <span class="hidden sm:inline">{{ t('mediaLibrary.importSettings') }}</span>
+                    </RouterLink>
+                    <div class="flex gap-1">
                         <button
-                            v-if="mediaStore.crumbs.length > 1 && mediaStore.crumbs.length - 1 > index"
-                            @click="mediaStore.getTree(crumb.path)"
+                            v-if="canImportCatalog"
+                            type="button"
+                            class="btn btn-sm btn-square btn-primary"
+                            :title="t('media.catalogImportFolder')"
+                            :aria-label="t('media.catalogImportFolder')"
+                            :disabled="catalogImportActive"
+                            @click="importCatalog()"
                         >
-                            <i class="bi-folder-fill" />
-                            {{ crumb.text }}
+                            <i class="bi-database-add" />
                         </button>
-                        <span v-else>{{ crumb.text }}</span>
-                    </li>
-                </ul>
-            </nav>
-
-            <div class="relative min-h-0 flex-1 bg-base-100">
-                <div v-if="mediaStore.isLoading" class="w-full h-full absolute z-10 flex justify-center bg-base-100/70">
-                    <span class="loading loading-spinner loading-lg" />
+                        <button
+                            class="btn btn-sm btn-square"
+                            :title="t('media.create')"
+                            :disabled="!configStore.permissions?.media.create_directory"
+                            @click="showCreateModal = true"
+                        >
+                            <i class="bi-folder-plus" />
+                        </button>
+                        <button
+                            class="btn btn-sm btn-square"
+                            :title="t('media.upload')"
+                            :disabled="!configStore.permissions?.media.upload"
+                            @click="showUploadModal = true"
+                        >
+                            <i class="bi-upload" />
+                        </button>
+                    </div>
                 </div>
-                <Splitpanes :horizontal="horizontal" class="h-full border border-base-content/30 rounded-sm shadow">
-                    <Pane
-                        min-size="14"
-                        max-size="80"
-                        size="20"
-                        class="h-full bg-base-300"
-                        :class="horizontal ? 'rounded-t' : 'rounded-s'"
-                    >
-                        <div class="relative h-full overflow-y-auto">
-                            <table
-                                v-if="mediaStore.folderTree.parent"
-                                class="table table-zebra table-fixed"
-                                @dragover.prevent
+            </header>
+            <div class="media-panel flex min-h-0 flex-1 flex-col overflow-hidden">
+                <nav class="text-sm breadcrumbs shrink-0 px-4 py-2.5 border-b border-(--media-line)">
+                    <ul @dragover.prevent>
+                        <li
+                            v-for="(crumb, index) in mediaStore.crumbs"
+                            :key="index"
+                            @drop="handleDrop($event, crumb.path, null)"
+                            @dragover="handleDragOver"
+                            @dragleave="handleDragLeave"
+                        >
+                            <button
+                                v-if="mediaStore.crumbs.length > 1 && mediaStore.crumbs.length - 1 > index"
+                                @click="mediaStore.getTree(crumb.path)"
                             >
-                                <tbody>
-                                    <template v-if="mediaStore.folderTree.parent_folders.length > 0">
+                                <i class="bi-folder-fill me-1" />
+                                {{ crumb.text }}
+                            </button>
+                            <span v-else class="font-semibold"
+                                ><i class="bi-folder2-open me-2 text-(--media-blue)" aria-hidden="true" />{{
+                                    crumb.text
+                                }}</span
+                            >
+                        </li>
+                    </ul>
+                </nav>
+
+                <div class="relative min-h-0 flex-1 bg-base-100">
+                    <div
+                        v-if="mediaStore.isLoading"
+                        class="w-full h-full absolute z-10 flex justify-center bg-base-100/70"
+                    >
+                        <span class="loading loading-spinner loading-lg" />
+                    </div>
+                    <Splitpanes :horizontal="horizontal" class="browser-panes h-full">
+                        <Pane
+                            min-size="14"
+                            max-size="80"
+                            :size="horizontal ? 25 : 22"
+                            class="h-full bg-(--media-surface)"
+                            :class="horizontal ? 'rounded-t' : 'rounded-s'"
+                        >
+                            <div class="relative h-full overflow-y-auto p-1.5">
+                                <table v-if="mediaStore.folderTree.parent" class="table table-fixed" @dragover.prevent>
+                                    <tbody>
+                                        <template v-if="mediaStore.folderTree.parent_folders.length > 0">
+                                            <tr
+                                                v-for="folder in mediaStore.folderTree.parent_folders"
+                                                :key="folder.uid"
+                                                class="folder-row grid grid-cols-[minmax(0,1fr)]"
+                                                :class="
+                                                    filename(mediaStore.folderTree.source) === folder.name &&
+                                                    'selected-folder'
+                                                "
+                                                @drop="handleDrop($event, folder, true)"
+                                                @dragover="handleDragOver"
+                                                @dragleave="handleDragLeave"
+                                            >
+                                                <td class="px-2 py-1.5 truncate">
+                                                    <button
+                                                        type="button"
+                                                        :title="folder.name"
+                                                        class="w-full cursor-pointer truncate text-start"
+                                                        @click="
+                                                            mediaStore.getTree(
+                                                                `/${parent(mediaStore.folderTree.source)}/${folder.name}`,
+                                                            )
+                                                        "
+                                                    >
+                                                        <i class="bi-folder-fill me-1" />
+                                                        {{ folder.name }}
+                                                    </button>
+                                                </td>
+                                            </tr>
+                                        </template>
+
+                                        <tr v-else>
+                                            <td class="px-2 py-1.5 truncate">
+                                                <i class="bi-folder-fill me-1" />
+                                                {{ mediaStore.folderTree.parent }}
+                                            </td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </Pane>
+                        <Pane class="h-full bg-(--media-surface)" :class="horizontal ? 'rounded-b' : 'rounded-e'">
+                            <div class="relative h-full overflow-y-auto p-1.5" @scroll.passive="showMoreFiles">
+                                <table v-if="mediaStore.folderTree.parent" class="table table-fixed" @dragover.prevent>
+                                    <tbody>
                                         <tr
-                                            v-for="folder in mediaStore.folderTree.parent_folders"
+                                            v-for="folder in mediaStore.folderTree.folders"
                                             :key="folder.uid"
-                                            class="grid grid-cols-[auto] border-b border-base-content/20"
-                                            :class="
-                                                filename(mediaStore.folderTree.source) === folder.name &&
-                                                'bg-secondary! text-black'
-                                            "
-                                            @drop="handleDrop($event, folder, true)"
+                                            class="folder-row grid grid-cols-[minmax(0,1fr)_auto]"
+                                            @drop="handleDrop($event, folder, false)"
                                             @dragover="handleDragOver"
                                             @dragleave="handleDragLeave"
                                         >
                                             <td class="px-2 py-1.5 truncate">
-                                                <a
-                                                    class="cursor-pointer"
+                                                <button
+                                                    type="button"
+                                                    :title="folder.name"
+                                                    class="w-full cursor-pointer truncate text-start"
                                                     @click="
                                                         mediaStore.getTree(
-                                                            `/${parent(mediaStore.folderTree.source)}/${folder.name}`,
+                                                            `/${mediaStore.folderTree.source}/${folder.name}`,
                                                         )
                                                     "
                                                 >
-                                                    <i class="bi-folder-fill" />
+                                                    <i class="bi-folder-fill me-1" />
                                                     {{ folder.name }}
-                                                </a>
+                                                </button>
                                             </td>
-                                        </tr>
-                                    </template>
-
-                                    <tr v-else>
-                                        <td class="px-2 py-1.5 border-b border-base-content/20">
-                                            <i class="bi-folder-fill" />
-                                            {{ mediaStore.folderTree.parent }}
-                                        </td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
-                    </Pane>
-                    <Pane class="h-full bg-base-300!" :class="horizontal ? 'rounded-b' : 'rounded-e'">
-                        <div class="relative h-full overflow-y-auto" @scroll.passive="showMoreFiles">
-                            <table
-                                v-if="mediaStore.folderTree.parent"
-                                class="table table-zebra table-fixed"
-                                @dragover.prevent
-                            >
-                                <tbody>
-                                    <tr
-                                        v-for="folder in mediaStore.folderTree.folders"
-                                        :key="folder.uid"
-                                        class="grid grid-cols-[minmax(0,1fr)_72px] border-b border-base-content/20"
-                                        @drop="handleDrop($event, folder, false)"
-                                        @dragover="handleDragOver"
-                                        @dragleave="handleDragLeave"
-                                    >
-                                        <td class="px-2 py-1.5 truncate cursor-pointer">
-                                            <a
-                                                class="truncate"
-                                                @click="
-                                                    mediaStore.getTree(
-                                                        `/${mediaStore.folderTree.source}/${folder.name}`,
-                                                    )
-                                                "
-                                            >
-                                                <i class="bi-folder-fill" />
-                                                {{ folder.name }}
-                                            </a>
-                                        </td>
-                                        <td class="flex justify-end px-2 py-1.5">
-                                            <button
-                                                class="w-6 shrink-0 opacity-30 hover:opacity-100 cursor-pointer"
-                                                :title="t('media.rename')"
-                                                :disabled="!configStore.permissions?.media.move"
-                                                @click="
-                                                    setRenameValues(
-                                                        `/${mediaStore.folderTree.source}/${folder.name}`.replace(
-                                                            /\/[/]+/g,
-                                                            '/',
-                                                        ),
-                                                        true,
-                                                    )
-                                                "
-                                            >
-                                                <i class="bi-pencil-square" />
-                                            </button>
-                                            <button
-                                                class="w-6 shrink-0 opacity-30 hover:opacity-100 cursor-pointer"
-                                                :title="t('media.delete')"
-                                                :disabled="!configStore.permissions?.media.delete"
-                                                @click="
-                                                    ;((showDeleteModal = true),
-                                                        (deleteName =
+                                            <td class="row-actions flex items-center justify-end gap-1 px-2 py-1">
+                                                <button
+                                                    class="file-action"
+                                                    :title="t('media.rename')"
+                                                    :disabled="!configStore.permissions?.media.move"
+                                                    @click="
+                                                        setRenameValues(
                                                             `/${mediaStore.folderTree.source}/${folder.name}`.replace(
                                                                 /\/[/]+/g,
                                                                 '/',
-                                                            )))
-                                                "
-                                            >
-                                                <i class="bi-x-circle-fill" />
-                                            </button>
-                                        </td>
-                                    </tr>
-                                    <tr
-                                        v-for="(element, index) in visibleFiles"
-                                        :id="`file_${index}`"
-                                        :key="element.name"
-                                        class="grid grid-cols-[minmax(0,1fr)_222px] border-b border-base-content/20"
-                                        draggable="true"
-                                        @dragstart="handleDragStart($event, element)"
-                                    >
-                                        <td class="px-2 py-1.5 truncate cursor-grab">
-                                            <i
-                                                v-if="mediaType(element.name) === 'audio'"
-                                                class="bi-music-note-beamed"
-                                            />
-                                            <i v-else-if="mediaType(element.name) === 'video'" class="bi-film" />
-                                            <i
-                                                v-else-if="mediaType(element.name) === 'image'"
-                                                class="bi-file-earmark-image"
-                                            />
-                                            <i v-else class="bi-file-binary" />
+                                                            ),
+                                                            true,
+                                                        )
+                                                    "
+                                                >
+                                                    <i class="bi-pencil-square" />
+                                                </button>
+                                                <button
+                                                    class="file-action delete-action"
+                                                    :title="t('media.delete')"
+                                                    :disabled="!configStore.permissions?.media.delete"
+                                                    @click="
+                                                        ;((showDeleteModal = true),
+                                                            (deleteName =
+                                                                `/${mediaStore.folderTree.source}/${folder.name}`.replace(
+                                                                    /\/[/]+/g,
+                                                                    '/',
+                                                                )))
+                                                    "
+                                                >
+                                                    <i class="bi-x-circle-fill" />
+                                                </button>
+                                            </td>
+                                        </tr>
+                                        <tr
+                                            v-for="(element, index) in visibleFiles"
+                                            :id="`file_${index}`"
+                                            :key="element.name"
+                                            class="file-row grid items-center grid-cols-[minmax(0,1fr)_auto]"
+                                            draggable="true"
+                                            @dragstart="handleDragStart($event, element)"
+                                        >
+                                            <td :title="element.name" class="px-2 py-1.5 truncate cursor-grab">
+                                                <i
+                                                    v-if="mediaType(element.name) === 'audio'"
+                                                    class="bi-music-note-beamed"
+                                                />
+                                                <i v-else-if="mediaType(element.name) === 'video'" class="bi-film" />
+                                                <i
+                                                    v-else-if="mediaType(element.name) === 'image'"
+                                                    class="bi-file-earmark-image"
+                                                />
+                                                <i v-else class="bi-file-binary" />
 
-                                            {{ element.name }}
-                                        </td>
-                                        <td class="px-2 py-1.5 flex">
-                                            <div class="min-w-0 flex-1 truncate">{{ toMin(element.duration) }}</div>
+                                                {{ element.name }}
+                                            </td>
+                                            <td class="row-actions flex items-center justify-end gap-1 px-2 py-1">
+                                                <div
+                                                    class="me-2 hidden text-sm tabular-nums text-base-content/70 sm:block"
+                                                >
+                                                    {{ toMin(element.duration) }}
+                                                </div>
 
-                                            <button
-                                                v-if="canImportCatalog"
-                                                type="button"
-                                                class="w-6 shrink-0 cursor-pointer"
-                                                :title="t('media.catalogImport')"
-                                                :aria-label="t('media.catalogImport')"
-                                                :disabled="catalogImportActive"
-                                                @click="importCatalog(element.name)"
-                                            >
-                                                <i class="bi-database-add" />
-                                            </button>
+                                                <button
+                                                    v-if="canImportCatalog"
+                                                    type="button"
+                                                    class="file-action"
+                                                    :title="t('media.catalogImport')"
+                                                    :aria-label="t('media.catalogImport')"
+                                                    :disabled="catalogImportActive"
+                                                    @click="importCatalog(element.name)"
+                                                >
+                                                    <i class="bi-database-add" />
+                                                </button>
 
-                                            <button
-                                                v-if="canImportCatalog && mediaType(element.name) === 'video'"
-                                                type="button"
-                                                class="w-6 shrink-0 cursor-pointer"
-                                                :title="t('media.createThumbnail')"
-                                                :aria-label="t('media.createThumbnail')"
-                                                :disabled="catalogImportActive"
-                                                @click="importCatalog(element.name, true)"
-                                            >
-                                                <i class="bi-camera" />
-                                            </button>
+                                                <button
+                                                    v-if="canImportCatalog && mediaType(element.name) === 'video'"
+                                                    type="button"
+                                                    class="file-action"
+                                                    :title="t('media.createThumbnail')"
+                                                    :aria-label="t('media.createThumbnail')"
+                                                    :disabled="catalogImportActive"
+                                                    @click="importCatalog(element.name, true)"
+                                                >
+                                                    <i class="bi-camera" />
+                                                </button>
 
-                                            <MediaInfoButton
-                                                class="w-6 shrink-0"
-                                                :source="[mediaStore.folderTree.source, element.name].filter(Boolean).join('/').replace(/^\/+/, '')"
-                                            />
+                                                <MediaInfoButton
+                                                    class="file-action"
+                                                    :source="
+                                                        [mediaStore.folderTree.source, element.name]
+                                                            .filter(Boolean)
+                                                            .join('/')
+                                                            .replace(/^\/+/, '')
+                                                    "
+                                                />
 
-                                            <button
-                                                class="w-6 shrink-0 cursor-pointer"
-                                                :title="t('media.preview')"
-                                                @click=";((showPreviewModal = true), setPreviewData(element.name))"
-                                            >
-                                                <i class="bi-play-fill inline-block translate-x-0.5" />
-                                            </button>
+                                                <button
+                                                    class="file-action"
+                                                    :title="t('media.preview')"
+                                                    @click=";((showPreviewModal = true), setPreviewData(element.name))"
+                                                >
+                                                    <i class="bi-play-fill text-lg" />
+                                                </button>
 
-                                            <button
-                                                class="w-6 shrink-0 cursor-pointer"
-                                                :title="t('media.rename')"
-                                                :disabled="!configStore.permissions?.media.move"
-                                                @click="
-                                                    setRenameValues(
-                                                        `/${mediaStore.folderTree.source}/${element.name}`.replace(
-                                                            /\/[/]+/g,
-                                                            '/',
-                                                        ),
-                                                        false,
-                                                    )
-                                                "
-                                            >
-                                                <i class="bi-pencil-square" />
-                                            </button>
-
-                                            <button
-                                                class="w-6 shrink-0 opacity-30 hover:opacity-100 cursor-pointer"
-                                                :title="t('media.delete')"
-                                                :disabled="!configStore.permissions?.media.delete"
-                                                @click="
-                                                    ;((showDeleteModal = true),
-                                                        (deleteName =
+                                                <button
+                                                    class="file-action"
+                                                    :title="t('media.rename')"
+                                                    :disabled="!configStore.permissions?.media.move"
+                                                    @click="
+                                                        setRenameValues(
                                                             `/${mediaStore.folderTree.source}/${element.name}`.replace(
                                                                 /\/[/]+/g,
                                                                 '/',
-                                                            )))
-                                                "
-                                            >
-                                                <i class="bi-x-circle-fill" />
-                                            </button>
-                                        </td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
-                    </Pane>
-                </Splitpanes>
-            </div>
+                                                            ),
+                                                            false,
+                                                        )
+                                                    "
+                                                >
+                                                    <i class="bi-pencil-square" />
+                                                </button>
 
-            <div class="flex justify-end py-4 pe-2">
-                <div class="join">
-                    <button
-                        v-if="canImportCatalog"
-                        type="button"
-                        class="btn btn-sm btn-primary join-item"
-                        :title="t('media.catalogImportFolder')"
-                        :aria-label="t('media.catalogImportFolder')"
-                        :disabled="catalogImportActive"
-                        @click="importCatalog()"
-                    >
-                        <i class="bi-database-add" />
-                    </button>
-                    <button
-                        class="btn btn-sm btn-primary join-item"
-                        :title="t('media.create')"
-                        :disabled="!configStore.permissions?.media.create_directory"
-                        @click="showCreateModal = true"
-                    >
-                        <i class="bi-folder-plus" />
-                    </button>
-                    <button
-                        class="btn btn-sm btn-primary join-item"
-                        :title="t('media.upload')"
-                        :disabled="!configStore.permissions?.media.upload"
-                        @click="showUploadModal = true"
-                    >
-                        <i class="bi-upload" />
-                    </button>
+                                                <button
+                                                    class="file-action delete-action"
+                                                    :title="t('media.delete')"
+                                                    :disabled="!configStore.permissions?.media.delete"
+                                                    @click="
+                                                        ;((showDeleteModal = true),
+                                                            (deleteName =
+                                                                `/${mediaStore.folderTree.source}/${element.name}`.replace(
+                                                                    /\/[/]+/g,
+                                                                    '/',
+                                                                )))
+                                                    "
+                                                >
+                                                    <i class="bi-x-circle-fill" />
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </Pane>
+                    </Splitpanes>
                 </div>
             </div>
         </div>
-
-        <section
-            v-if="showCatalogImport"
-            class="rounded-box border border-base-content/20 bg-base-200 p-3"
-            :aria-label="t('media.catalogImport')"
-        >
-            <div class="flex items-center justify-between gap-2">
-                <p role="status">
-                    <span v-if="catalogImportActive" class="loading loading-spinner loading-xs me-2" />
-                    {{ t(catalogImportFinished ? 'media.catalogFinished' : 'media.catalogImport') }}
-                    <span v-if="catalogImportEvents.length">({{ catalogImportEvents.length }})</span>
-                </p>
-                <button
-                    v-if="!catalogImportActive"
-                    type="button"
-                    class="btn btn-ghost btn-sm"
-                    :aria-label="t('media.catalogClose')"
-                    @click="showCatalogImport = false"
-                >
-                    <i class="bi-x-lg" />
-                </button>
-            </div>
-            <ul v-if="catalogImportFinished" class="flex flex-wrap gap-x-4 text-sm">
-                <li v-for="(count, status) in catalogSummary" :key="status">
-                    {{ t(`media.catalogStatus.${status}`) }} {{ count }}
-                </li>
-            </ul>
-            <p v-if="catalogImportError" class="text-error">{{ catalogImportError }}</p>
-            <button
-                v-if="catalogImportCanResume"
-                type="button"
-                class="btn btn-sm"
-                @click="resumeCatalogImport"
-            >{{ t('media.catalogReconnect') }}</button>
-            <ul class="max-h-48 overflow-y-auto text-sm">
-                <li v-for="(event, number) in catalogImportEvents" :key="number" class="py-1">
-                    <strong :class="event.status === 'failed' && 'text-error'">{{ t(`media.catalogStatus.${event.status}`) }}</strong>
-                    {{ event.path }}
-                    <span v-if="event.detail">{{ event.detail }}</span>
-                </li>
-            </ul>
-        </section>
 
         <GenericModal
             :show="showDeleteModal"
@@ -833,3 +805,68 @@ async function uploadFiles(upl: boolean) {
         </GenericModal>
     </div>
 </template>
+
+<style scoped>
+.drop-target {
+    background: var(--media-selection);
+    font-weight: 600;
+    outline: 1px solid var(--media-blue);
+    outline-offset: -1px;
+}
+
+.browser-panes {
+    & :is(.folder-row, .file-row) {
+        border: 0;
+        border-radius: 0.5rem;
+    }
+    & tr:nth-child(even) {
+        background: color-mix(in srgb, var(--color-base-content) 4%, transparent);
+    }
+    & :is(.folder-row, .file-row):hover,
+    & .folder-row.selected-folder {
+        background: var(--media-selection);
+    }
+    & .bi-folder-fill,
+    & .bi-folder2-open {
+        color: var(--media-blue);
+    }
+    & .file-row td:first-child i {
+        margin-inline-end: 0.25rem;
+        opacity: 0.75;
+    }
+}
+.row-actions :deep(.file-action) {
+    display: inline-grid;
+    place-items: center;
+    width: 1.625rem;
+    height: 1.625rem;
+    font-size: 1rem;
+    line-height: 1;
+    border-radius: 0.375rem;
+    color: color-mix(in srgb, var(--color-base-content) 75%, transparent);
+    cursor: pointer;
+    &:disabled {
+        opacity: 0.35;
+        cursor: default;
+    }
+    &:enabled:hover {
+        color: var(--media-blue);
+        background: var(--media-selection);
+    }
+    &.delete-action:enabled:hover {
+        color: var(--color-error);
+    }
+}
+@media (width < 30rem) {
+    .browser-panes .file-row {
+        grid-template-columns: minmax(0, 1fr);
+        & td:first-child {
+            padding-bottom: 0;
+        }
+        & .row-actions div {
+            display: block;
+            margin-inline-end: auto;
+        }
+    }
+}
+</style>

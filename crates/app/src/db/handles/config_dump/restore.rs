@@ -105,6 +105,33 @@ pub async fn restore(pool: &Pool, mut dump: ConfigDump) -> Result<(), ProcessErr
         fill_legacy_fields(&mut dump);
     }
 
+    // Development dumps may predate these catalog fields even at schema version 1.
+    if let Some(channels) = dump.tables.get_mut("config_media") {
+        for channel in channels {
+            channel
+                .entry("excluded_folders".into())
+                .or_insert_with(|| Value::from("[]"));
+        }
+    }
+
+    if let Some(files) = dump.tables.get_mut("media_files") {
+        for file in files {
+            file.entry("created_at".into()).or_insert(Value::Null);
+
+            if let Some(digest) = file
+                .get("file_hash")
+                .and_then(Value::as_str)
+                .and_then(|hash| hash.strip_prefix("xxh3-128-sampled-v1:"))
+                && digest.len() == 32
+                && digest
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                file.insert("file_hash".into(), Value::from(digest));
+            }
+        }
+    }
+
     validate(&mut transaction, &dump).await?;
 
     if snapshot(&mut transaction).await?.tables != pristine.tables {

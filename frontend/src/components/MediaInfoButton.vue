@@ -34,6 +34,8 @@ interface MediaInfo {
     bit_rate: number | null
 }
 
+defineOptions({ inheritAttrs: false })
+
 const props = defineProps<{ source: string; inputOptions?: PlaylistItem['input_options']; previewPath?: boolean }>()
 const { t, n } = useI18n()
 const config = useConfig()
@@ -72,7 +74,7 @@ const fields = computed(() => {
     if (!data) return []
 
     return [
-        { key: 'container', value: data.container || '–' },
+        { key: 'container', value: data.container?.replace(/,\s*/g, ', ') || '–' },
         { key: 'duration', value: formatDuration(data.source_duration) },
         {
             key: 'size',
@@ -91,6 +93,7 @@ const tracks = computed(() => {
 
     return [
         ...data.video_tracks.map((track, index) => ({
+            icon: 'bi-film',
             title: t('mediaInfo.videoTrack', { number: index + 1 }),
             fields: [
                 { key: 'codec', value: track.codec },
@@ -103,6 +106,7 @@ const tracks = computed(() => {
             ],
         })),
         ...data.audio_tracks.map((track, index) => ({
+            icon: 'bi-soundwave',
             title: t('mediaInfo.audioTrack', { number: index + 1 }),
             fields: [
                 { key: 'codec', value: track.codec },
@@ -160,6 +164,7 @@ onBeforeUnmount(close)
 
 <template>
     <button
+        v-bind="$attrs"
         type="button"
         class="cursor-pointer hover:text-base-content/70"
         :title="t('mediaInfo.title')"
@@ -174,36 +179,56 @@ onBeforeUnmount(close)
             :title="t('mediaInfo.title')"
             :show="true"
             hide-buttons
-            max-width="400px"
+            class="media-ui backdrop-blur-xs [&>div]:rounded-2xl"
+            role="dialog"
+            aria-modal="true"
+            :aria-label="t('mediaInfo.title')"
+            max-width="46rem"
             panel-width="100%"
             :modal-action="close"
         >
-            <p class="mb-4 break-all rounded bg-base-300 px-2 py-1 font-mono text-sm">{{ info?.path || source }}</p>
-            <p v-if="error" role="alert" class="text-error break-words">{{ error }}</p>
-            <p v-else-if="!info" role="status">{{ t('mediaInfo.loading') }}</p>
-            <div v-else class="space-y-4">
-                <table class="table table-sm table-zebra [&_th]:py-1 [&_td]:py-1">
-                    <tbody>
-                        <tr v-for="field in fields" :key="field.key">
-                            <th scope="row" class="w-1/3">{{ t(`mediaInfo.${field.key}`) }}</th>
-                            <td>{{ field.value }}</td>
-                        </tr>
-                    </tbody>
-                </table>
-
-                <table v-for="track in tracks" :key="track.title" class="table table-sm table-zebra [&_th]:py-1 [&_td]:py-1">
-                    <caption class="pb-2 text-left font-semibold">
-                        {{
-                            track.title
-                        }}
-                    </caption>
-                    <tbody>
-                        <tr v-for="field in track.fields" :key="field.key">
-                            <th scope="row" class="w-1/3">{{ t(`mediaInfo.${field.key}`) }}</th>
-                            <td>{{ field.value ?? '–' }}</td>
-                        </tr>
-                    </tbody>
-                </table>
+            <div class="max-h-[calc(100dvh-9rem)] overflow-y-auto overscroll-contain space-y-4">
+                <p class="flex items-start gap-2 text-sm text-base-content/75">
+                    <i class="bi-folder2-open text-(--media-blue)" aria-hidden="true" />
+                    <span class="wrap-anywhere">{{ info?.path || source }}</span>
+                </p>
+                <p v-if="error" role="alert" class="text-error wrap-anywhere">{{ error }}</p>
+                <p v-else-if="!info" role="status" class="flex items-center gap-2 py-4">
+                    <span class="loading loading-spinner loading-sm text-(--media-blue)" />
+                    {{ t('mediaInfo.loading') }}
+                </p>
+                <template v-else>
+                    <dl
+                        class="grid grid-cols-2 gap-3 border-y border-(--media-line) py-4 md:grid-cols-[1fr_1fr_1.7fr_1fr]"
+                    >
+                        <div v-for="field in fields" :key="field.key" class="min-w-0">
+                            <dt class="text-sm text-base-content/70">{{ t(`mediaInfo.${field.key}`) }}</dt>
+                            <dd class="mt-0.5 text-sm font-medium tabular-nums wrap-anywhere">{{ field.value }}</dd>
+                        </div>
+                    </dl>
+                    <div
+                        v-if="tracks.length"
+                        class="grid items-start gap-3"
+                        :class="{ 'md:grid-cols-2': tracks.length > 1 }"
+                    >
+                        <section v-for="track in tracks" :key="track.title" class="media-panel min-w-0 px-4 py-3">
+                            <h3 class="mb-2 flex items-center gap-2 font-semibold">
+                                <i :class="track.icon" class="text-(--media-blue) text-lg" aria-hidden="true" />
+                                {{ track.title }}
+                            </h3>
+                            <dl class="divide-y divide-(--media-line) text-sm">
+                                <div
+                                    v-for="field in track.fields"
+                                    :key="field.key"
+                                    class="flex justify-between gap-3 py-1.5 wrap-anywhere"
+                                >
+                                    <dt class="text-base-content/75">{{ t(`mediaInfo.${field.key}`) }}</dt>
+                                    <dd class="text-end font-medium tabular-nums">{{ field.value ?? '–' }}</dd>
+                                </div>
+                            </dl>
+                        </section>
+                    </div>
+                </template>
             </div>
         </GenericModal>
     </Teleport>

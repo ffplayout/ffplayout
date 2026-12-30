@@ -455,11 +455,15 @@ the recent job list. File paths are scoped to channel storage. Each directory is
 stored once and each catalog file stores its basename.
 
 The importer fingerprints up to three 256 KiB blocks plus file size with
-XXH3-128. It uses this fingerprint to skip unchanged files at the same path.
+XXH3-128. For an unchanged file at the same path, it reuses valid previews and
+validation results. A repeated catalog import refreshes the display name and
+mapped descriptions and attributes using the current filename rules. A
+thumbnail-only request keeps the existing catalog fields.
 Preview images are written under `00-thumbnails` and `00-sprites`, with the
-source directory layout preserved. The image names contain a filename-derived
-suffix and a fingerprint to avoid collisions and keep an earlier preview usable
-until its replacement is complete. WebVTT cues point to tiles in the WebP sheets.
+source directory layout preserved. A 512 × 288 thumbnail uses the source
+fingerprint and a unique revision in its filename. Sprite sheets and WebVTT
+indexes use a unique revision, with no source fingerprint. WebVTT cues point
+to 160 × 90 tiles in the WebP sheets.
 
 ## Setup Frontend
 

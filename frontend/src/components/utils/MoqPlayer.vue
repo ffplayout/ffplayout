@@ -122,7 +122,6 @@ onBeforeUnmount(() => {
     }
     host.value?.replaceChildren()
 })
-
 </script>
 <template>
     <div class="moq-player relative w-full">

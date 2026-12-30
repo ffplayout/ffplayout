@@ -512,9 +512,11 @@ function runControl(button: PlayerControlButton) {
     <div class="w-full">
         <div
             class="grid"
-            :class="streamCopy
-                ? 'grid-cols-1 md:grid-cols-[auto_360px] lg:grid-cols-[auto_510px] xl:grid-cols-[512px_auto_450px]'
-                : 'grid-cols-[80px_auto] md:grid-cols-[auto_80px_360px] lg:grid-cols-[auto_80px_510px] xl:grid-cols-[512px_auto_80px_450px]'"
+            :class="
+                streamCopy
+                    ? 'grid-cols-1 md:grid-cols-[auto_360px] lg:grid-cols-[auto_510px] xl:grid-cols-[512px_auto_450px]'
+                    : 'grid-cols-[80px_auto] md:grid-cols-[auto_80px_360px] lg:grid-cols-[auto_80px_510px] xl:grid-cols-[512px_auto_80px_450px]'
+            "
         >
             <div class="order-1 col-span-full md:col-span-1 p-1">
                 <div class="bg-base-100 w-full h-full rounded-sm shadow-sm flex items-center p-2">

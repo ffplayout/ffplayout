@@ -37,7 +37,10 @@ async function decodeAacLcSample(): Promise<boolean> {
                     data: Uint8Array.of(0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c),
                 }),
             )
-            void decoder.flush().then(() => resolve(false), () => resolve(false))
+            void decoder.flush().then(
+                () => resolve(false),
+                () => resolve(false),
+            )
         })
     } catch {
         return false

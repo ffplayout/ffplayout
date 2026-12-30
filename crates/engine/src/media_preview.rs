@@ -9,6 +9,8 @@ use ffmpeg_next::{codec, format, frame, media, software::scaling, util::format::
 
 const WIDTH: usize = 160;
 const HEIGHT: usize = 90;
+const POSTER_WIDTH: usize = 512;
+const POSTER_HEIGHT: usize = 288;
 const COLUMNS: usize = 5;
 const PER_SHEET: usize = 40;
 
@@ -44,9 +46,17 @@ struct VideoPreview {
     duration_ms: u64,
 }
 
+fn open_preview_input(
+    source: &str,
+    cancelled: impl Fn() -> bool + Send + 'static,
+) -> Result<format::context::Input> {
+    ensure!(!cancelled(), "Media preview cancelled");
+    Ok(format::input_with_interrupt(source, cancelled)?)
+}
+
 impl VideoPreview {
-    fn open(source: &str) -> Result<Option<Self>> {
-        let input = format::input(&source)?;
+    fn open(source: &str, cancelled: impl Fn() -> bool + Send + 'static) -> Result<Option<Self>> {
+        let input = open_preview_input(source, cancelled)?;
         let Some(stream) = input.streams().best(media::Type::Video) else {
             return Ok(None);
         };
@@ -75,7 +85,7 @@ impl VideoPreview {
         }))
     }
 
-    fn tile_at(&mut self, at: u64) -> Result<Vec<u8>> {
+    fn tile_at(&mut self, at: u64, size: (usize, usize)) -> Result<Vec<u8>> {
         if at > 0 {
             let timestamp = ((self.origin as f64 * self.time_base * 1_000_000.0) as i64)
                 .saturating_add((at as i64).saturating_mul(1000));
@@ -93,22 +103,32 @@ impl VideoPreview {
             self.origin,
             self.time_base,
             at,
+            size,
         )
     }
 }
 
 /// Write one thumbnail at the given fraction of the video timeline.
-pub fn generate_thumbnail(source: &str, position: f64, thumbnail: &Path) -> Result<()> {
-    let mut video = VideoPreview::open(source)?.context("Media has no video stream")?;
+pub fn generate_thumbnail(
+    source: &str,
+    position: f64,
+    thumbnail: &Path,
+    cancelled: impl Fn() -> bool + Send + 'static,
+) -> Result<()> {
+    let mut video = VideoPreview::open(source, cancelled)?.context("Media has no video stream")?;
     ensure!(
         video.duration_ms > 0,
         "Cannot choose a thumbnail position without a video duration"
     );
 
     let at = ((video.duration_ms - 1) as f64 * position.clamp(0.0, 1.0)) as u64;
-    let image = video.tile_at(at)?;
+    write_poster(&mut video, at, thumbnail)
+}
 
-    write_atomic(thumbnail, &webp(&image, WIDTH, HEIGHT)?)
+fn write_poster(video: &mut VideoPreview, at: u64, thumbnail: &Path) -> Result<()> {
+    let image = video.tile_at(at, (POSTER_WIDTH, POSTER_HEIGHT))?;
+
+    write_atomic(thumbnail, &webp(&image, POSTER_WIDTH, POSTER_HEIGHT)?)
 }
 
 /// Generate still images from a video. Paths are caller-validated and versioned.
@@ -118,16 +138,16 @@ pub fn generate(
     thumbnail_position: Option<f64>,
     thumbnail: &Path,
     vtt: &Path,
+    cancelled: impl Fn() -> bool + Clone + Send + 'static,
 ) -> Result<Option<PreviewPaths>> {
-    let Some(mut video) = VideoPreview::open(source)? else {
+    let Some(mut video) = VideoPreview::open(source, cancelled.clone())? else {
         return Ok(None);
     };
 
     let duration = duration_ms.unwrap_or(0);
     let interval = sample_interval(duration);
-    let samples = duration.div_ceil(interval).max(1) as usize;
+    let samples = duration.div_ceil(interval) as usize;
     let mut cues = String::from("WEBVTT\n\n");
-    let mut poster = None;
 
     for start in (0..samples).step_by(PER_SHEET) {
         let count = PER_SHEET.min(samples - start);
@@ -142,18 +162,16 @@ pub fn generate(
         let sheet_uri = url.path().trim_start_matches('/');
 
         for index in 0..count {
+            ensure!(!cancelled(), "Video preview cancelled");
             let from = (start + index) as u64 * interval;
             let to = (from + interval).min(duration);
             let at = from + to.saturating_sub(from) / 2;
-            let image = video.tile_at(at)?;
+            let image = video.tile_at(at, (WIDTH, HEIGHT))?;
             let x = index % COLUMNS * WIDTH;
             let y = index / COLUMNS * HEIGHT;
             for (row, pixels) in image.as_chunks::<{ WIDTH * 3 }>().0.iter().enumerate() {
                 let offset = ((y + row) * sheet_width + x) * 3;
                 sheet[offset..offset + pixels.len()].copy_from_slice(pixels);
-            }
-            if thumbnail_position.is_none() && start + index == samples / 2 {
-                poster = Some(image);
             }
             if to > from {
                 use std::fmt::Write as _;
@@ -174,17 +192,16 @@ pub fn generate(
         }
     }
 
+    ensure!(!cancelled(), "Video preview cancelled");
     if let Some(position) = thumbnail_position {
-        generate_thumbnail(source, position, thumbnail)?;
+        generate_thumbnail(source, position, thumbnail, cancelled)?;
     } else {
-        write_atomic(
-            thumbnail,
-            &webp(
-                &poster.context("video has no preview frame")?,
-                WIDTH,
-                HEIGHT,
-            )?,
-        )?;
+        let at = if video.duration_ms > 0 {
+            video.duration_ms / 2
+        } else {
+            duration / 2
+        };
+        write_poster(&mut video, at, thumbnail)?;
     }
 
     if duration > 0 {
@@ -196,6 +213,102 @@ pub fn generate(
     }))
 }
 
+/// Probe in the default playout stream order and check that its tracks can decode.
+pub fn inspect(
+    source: &str,
+    cancelled: impl Fn() -> bool + Clone + Send + 'static,
+) -> Result<(crate::EngineMediaProbe, Result<Vec<String>>)> {
+    let mut input = open_preview_input(source, cancelled.clone())?;
+    let probe = crate::utils::media_info::probe_open_media(&input, true);
+
+    Ok((probe, check_playback(&mut input, cancelled)))
+}
+
+fn check_playback(
+    input: &mut format::context::Input,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<String>> {
+    use ffmpeg_next::{Error, Packet, util::error::EAGAIN};
+
+    let mut tracks = Vec::new();
+    let mut issues = Vec::new();
+
+    for (kind, label) in [(media::Type::Video, "Video"), (media::Type::Audio, "Audio")] {
+        let Some(stream) = input.streams().best(kind) else {
+            continue;
+        };
+        let open = || -> Result<_> {
+            let parameters = stream.parameters();
+            let codec = codec::decoder::find(parameters.id()).context("decoder unavailable")?;
+
+            Ok(codec::context::Context::from_parameters(parameters)?
+                .decoder()
+                .open_as(codec)?)
+        };
+
+        match open() {
+            Ok(decoder) => tracks.push((stream.index(), label, decoder)),
+            Err(error) => issues.push(format!("{label} cannot be decoded: {error:#}")),
+        }
+    }
+
+    let mut packet = Packet::empty();
+    // The underlying AVFrame can receive either video or audio.
+    let mut frame = frame::Video::empty();
+
+    for _ in 0..4096 {
+        ensure!(!cancelled(), "Playback check cancelled");
+        if tracks.is_empty() {
+            break;
+        }
+
+        match packet.read(input) {
+            Ok(()) => {}
+            Err(Error::Eof) => break,
+            Err(error) => return Err(error.into()),
+        }
+
+        if let Some(position) = tracks
+            .iter()
+            .position(|(index, _, _)| *index == packet.stream())
+        {
+            let (_, label, decoder) = &mut tracks[position];
+            match decoder
+                .send_packet(&packet)
+                .and_then(|()| decoder.receive_frame(&mut frame))
+            {
+                Ok(()) => {
+                    if frame.is_corrupt() {
+                        issues.push(format!("{label} produced a corrupt frame"));
+                    }
+                    tracks.swap_remove(position);
+                }
+                Err(Error::Other { errno }) if errno == EAGAIN => {}
+                Err(error) => {
+                    issues.push(format!("{label} cannot be decoded: {error}"));
+                    tracks.swap_remove(position);
+                }
+            }
+        }
+    }
+
+    for (_, label, mut decoder) in tracks {
+        if decoder
+            .send_eof()
+            .and_then(|()| decoder.receive_frame(&mut frame))
+            .is_err()
+        {
+            issues.push(format!(
+                "{label} did not produce a decodable frame during the playback check"
+            ));
+        } else if frame.is_corrupt() {
+            issues.push(format!("{label} produced a corrupt frame"));
+        }
+    }
+
+    Ok(issues)
+}
+
 fn decode_tile(
     input: &mut format::context::Input,
     decoder: &mut codec::decoder::Video,
@@ -203,29 +316,52 @@ fn decode_tile(
     origin: i64,
     time_base: f64,
     target_ms: u64,
+    size: (usize, usize),
 ) -> Result<Vec<u8>> {
     let mut decoded = frame::Video::empty();
     let mut last = None;
-    for (stream, packet) in input.packets() {
-        if stream.index() != stream_index {
+    let mut packet = ffmpeg_next::Packet::empty();
+    loop {
+        match packet.read(input) {
+            Ok(()) => {}
+            Err(ffmpeg_next::Error::Eof) => break,
+            Err(error) => return Err(error.into()),
+        }
+
+        if packet.stream() != stream_index {
             continue;
         }
         decoder.send_packet(&packet)?;
-        while decoder.receive_frame(&mut decoded).is_ok() {
+        while receive_preview_frame(decoder, &mut decoded)? {
             if reached(&decoded, origin, time_base, target_ms) {
-                return tile(&decoded);
+                return tile(&decoded, size);
             }
             last = Some(std::mem::replace(&mut decoded, frame::Video::empty()));
         }
     }
     decoder.send_eof()?;
-    while decoder.receive_frame(&mut decoded).is_ok() {
+    while receive_preview_frame(decoder, &mut decoded)? {
         if reached(&decoded, origin, time_base, target_ms) {
-            return tile(&decoded);
+            return tile(&decoded, size);
         }
         last = Some(std::mem::replace(&mut decoded, frame::Video::empty()));
     }
-    tile(&last.context("no decoded video frame")?)
+    tile(&last.context("no decoded video frame")?, size)
+}
+
+fn receive_preview_frame(
+    decoder: &mut codec::decoder::Video,
+    frame: &mut frame::Video,
+) -> Result<bool> {
+    use ffmpeg_next::{Error, util::error::EAGAIN};
+
+    match decoder.receive_frame(frame) {
+        Ok(()) if frame.is_corrupt() => bail!("Video decoder produced a corrupt frame"),
+        Ok(()) => Ok(true),
+        Err(Error::Eof) => Ok(false),
+        Err(Error::Other { errno }) if errno == EAGAIN => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn reached(frame: &frame::Video, origin: i64, time_base: f64, target_ms: u64) -> bool {
@@ -234,10 +370,10 @@ fn reached(frame: &frame::Video, origin: i64, time_base: f64, target_ms: u64) ->
     })
 }
 
-fn tile(input: &frame::Video) -> Result<Vec<u8>> {
+fn tile(input: &frame::Video, (canvas_width, canvas_height): (usize, usize)) -> Result<Vec<u8>> {
     let aspect = input.width() as f64 / input.height() as f64;
-    let width = WIDTH.min((HEIGHT as f64 * aspect).round().max(1.0) as usize);
-    let height = HEIGHT.min((WIDTH as f64 / aspect).round().max(1.0) as usize);
+    let width = canvas_width.min((canvas_height as f64 * aspect).round().max(1.0) as usize);
+    let height = canvas_height.min((canvas_width as f64 / aspect).round().max(1.0) as usize);
     let mut scaler = scaling::Context::get(
         input.format(),
         input.width(),
@@ -249,10 +385,11 @@ fn tile(input: &frame::Video) -> Result<Vec<u8>> {
     )?;
     let mut rgb = frame::Video::empty();
     scaler.run(input, &mut rgb)?;
-    let mut tile = vec![0; WIDTH * HEIGHT * 3];
+    let mut tile = vec![0; canvas_width * canvas_height * 3];
     for row in 0..height {
         let start = row * rgb.stride(0);
-        let dest = ((row + (HEIGHT - height) / 2) * WIDTH + (WIDTH - width) / 2) * 3;
+        let dest =
+            ((row + (canvas_height - height) / 2) * canvas_width + (canvas_width - width) / 2) * 3;
         tile[dest..dest + width * 3].copy_from_slice(&rgb.data(0)[start..start + width * 3]);
     }
     Ok(tile)
@@ -296,4 +433,57 @@ fn timestamp(ms: u64) -> String {
         ms / 1000 % 60,
         ms % 1000
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        net::TcpListener,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        thread,
+        time::Duration,
+    };
+
+    use super::*;
+
+    #[test]
+    fn preview_open_observes_cancellation_during_stream_discovery() {
+        ffmpeg_next::init().unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let interrupt = cancelled.clone();
+        let (connected_tx, connected_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            connected_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(8));
+        });
+        let (done_tx, done_rx) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let result = inspect(&format!("tcp://{address}"), move || {
+                interrupt.load(Ordering::Relaxed)
+            });
+            let _ = done_tx.send(
+                result
+                    .err()
+                    .and_then(|error| error.downcast::<ffmpeg_next::Error>().ok()),
+            );
+        });
+
+        connected_rx.recv_timeout(Duration::from_secs(4)).unwrap();
+        cancelled.store(true, Ordering::Relaxed);
+        let result = done_rx.recv_timeout(Duration::from_secs(4));
+        drop(release_tx);
+        reader.join().unwrap();
+        server.join().unwrap();
+
+        assert_eq!(result.unwrap(), Some(ffmpeg_next::Error::Exit));
+    }
 }

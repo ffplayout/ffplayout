@@ -398,15 +398,30 @@ interface HlsVariantRow {
 }
 
 function parseHlsVariant(spec: string): HlsVariantRow {
-    const [name = '', resolution = '', videoBitrate = '', audioBitrate = '', frameRate = '', sampleRate = '', audioLayout = ''] =
-        spec.split(':')
+    const [
+        name = '',
+        resolution = '',
+        videoBitrate = '',
+        audioBitrate = '',
+        frameRate = '',
+        sampleRate = '',
+        audioLayout = '',
+    ] = spec.split(':')
     const [width = '', height = ''] = resolution.split('x')
 
     return { name, width, height, videoBitrate, audioBitrate, frameRate, sampleRate, audioLayout }
 }
 
 function serializeHlsVariant(row: HlsVariantRow): string {
-    return [row.name, `${row.width}x${row.height}`, row.videoBitrate, row.audioBitrate, row.frameRate, row.sampleRate, row.audioLayout]
+    return [
+        row.name,
+        `${row.width}x${row.height}`,
+        row.videoBitrate,
+        row.audioBitrate,
+        row.frameRate,
+        row.sampleRate,
+        row.audioLayout,
+    ]
         .join(':')
         .replace(/:+$/, '')
 }
@@ -435,8 +450,7 @@ const codecOptions = computed<OutputCodecOptions>(() => {
     const videoIds = transportStream ? ['h264'] : ['h264', 'hevc', 'av1']
     return {
         video: hls.video.filter((codec) => videoIds.includes(codec.codec_id)),
-        audio: hls.audio.filter((codec) => codec.codec_id === 'aac' ||
-            (!transportStream && codec.codec_id === 'opus')),
+        audio: hls.audio.filter((codec) => codec.codec_id === 'aac' || (!transportStream && codec.codec_id === 'opus')),
     }
 })
 
@@ -729,7 +743,16 @@ watch(
 function addHlsVariant() {
     hlsVariants.value = [
         ...hlsVariants.value,
-        { name: '', width: '1280', height: '720', videoBitrate: '2500k', audioBitrate: '128k', frameRate: '', sampleRate: '', audioLayout: '' },
+        {
+            name: '',
+            width: '1280',
+            height: '720',
+            videoBitrate: '2500k',
+            audioBitrate: '128k',
+            frameRate: '',
+            sampleRate: '',
+            audioLayout: '',
+        },
     ]
 }
 
@@ -746,7 +769,10 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
 }
 </script>
 <template>
-    <fieldset v-if="output === 'stream' && (!configStore.playout.processing.stream_copy || forwardsIngest)" class="fieldset">
+    <fieldset
+        v-if="output === 'stream' && (!configStore.playout.processing.stream_copy || forwardsIngest)"
+        class="fieldset"
+    >
         <label class="fieldset">
             <span class="fieldset-legend">{{ t('config.outputMediaSource') }}</span>
             <select
@@ -886,7 +912,15 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                 <span v-if="decklink" class="label">1080p{{ programFrameRate }} · UYVY · PCM 48 kHz</span>
             </div>
         </div>
-        <fieldset v-if="output !== 'desktop' && output !== 'device' && !forwardsIngest && (!configStore.playout.processing.stream_copy || usesEncodingSource)" class="fieldset">
+        <fieldset
+            v-if="
+                output !== 'desktop' &&
+                output !== 'device' &&
+                !forwardsIngest &&
+                (!configStore.playout.processing.stream_copy || usesEncodingSource)
+            "
+            class="fieldset"
+        >
             <label class="fieldset">
                 <span class="fieldset-legend">{{ t('config.encodingSource') }}</span>
                 <select
@@ -902,7 +936,12 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                     >
                         {{ t('config.encodingSourceUnavailable') }}
                     </option>
-                    <option v-for="source in encodingSources" :key="source.id" :value="source.id" :disabled="configStore.playout.processing.stream_copy">
+                    <option
+                        v-for="source in encodingSources"
+                        :key="source.id"
+                        :value="source.id"
+                        :disabled="configStore.playout.processing.stream_copy"
+                    >
                         {{ source.label || `${outputModeLabel(source.mode)} #${source.id}` }}
                     </option>
                 </select>
@@ -964,7 +1003,10 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             </div>
         </fieldset>
 
-        <fieldset v-if="showAudioEncoder && (output === 'hls' || output === 'stream' || output === 'moq')" class="fieldset">
+        <fieldset
+            v-if="showAudioEncoder && (output === 'hls' || output === 'stream' || output === 'moq')"
+            class="fieldset"
+        >
             <legend class="fieldset-legend">{{ t('config.encodingSettings') }}</legend>
             <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <label v-if="showEncoder" class="fieldset">
@@ -1447,7 +1489,9 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
             <label class="fieldset">
                 <span class="fieldset-legend">{{ t('config.hlsPackager') }}</span>
                 <select v-model="hlsPackager" class="select select-sm w-full">
-                    <option value="ffmpeg" :disabled="configStore.playout.processing.stream_copy">{{ t('config.hlsPackagerLegacy') }}</option>
+                    <option value="ffmpeg" :disabled="configStore.playout.processing.stream_copy">
+                        {{ t('config.hlsPackagerLegacy') }}
+                    </option>
                     <option value="native">{{ t('config.hlsPackagerNative') }}</option>
                 </select>
                 <span v-if="hlsPackager === 'native'" class="fieldset-label">{{ t('config.hlsPackagerHelp') }}</span>
@@ -1465,7 +1509,14 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                 class="fieldset"
             >
                 <span class="flex items-center gap-2">
-                    <input v-model="hlsSharedAudio" :disabled="hlsCopySourceVariants && configStore.playout.processing.stream_copy && !fixedCopyLadder" type="checkbox" class="toggle toggle-primary toggle-sm" />
+                    <input
+                        v-model="hlsSharedAudio"
+                        :disabled="
+                            hlsCopySourceVariants && configStore.playout.processing.stream_copy && !fixedCopyLadder
+                        "
+                        type="checkbox"
+                        class="toggle toggle-primary toggle-sm"
+                    />
                     <span>{{ t('config.hlsSharedAudio') }}</span>
                 </span>
                 <span class="fieldset-label">{{ t('config.hlsSharedAudioHelp') }}</span>
@@ -1474,7 +1525,13 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                 <span class="flex items-center gap-2">
                     <input
                         v-model="hlsCopyCodecSwitch"
-                        :disabled="!hlsCopyCodecSwitch && (hlsSegmentType !== 'fmp4' || hlsSharedAudio || hlsCopySourceVariants || hlsCopyFixedProfile)"
+                        :disabled="
+                            !hlsCopyCodecSwitch &&
+                            (hlsSegmentType !== 'fmp4' ||
+                                hlsSharedAudio ||
+                                hlsCopySourceVariants ||
+                                hlsCopyFixedProfile)
+                        "
                         type="checkbox"
                         class="toggle toggle-sm"
                     />
@@ -1488,7 +1545,8 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                         :checked="hlsCopyTranscodeFallback"
                         type="checkbox"
                         class="toggle toggle-sm"
-                        @change="changeHlsCopyFallback" />
+                        @change="changeHlsCopyFallback"
+                    />
                     {{ t('config.hlsCopyTranscodeFallback') }}
                 </span>
                 <span class="fieldset-label">{{ t('config.hlsCopyTranscodeFallbackHelp') }}</span>
@@ -1497,15 +1555,25 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                 <span class="flex items-center gap-2">
                     <input
                         v-model="hlsCopySourceVariants"
-                        :disabled="!hlsCopySourceVariants && ((hlsSharedAudio && !hlsCopyTranscodeFallback) || hlsCopyCodecSwitch)"
+                        :disabled="
+                            !hlsCopySourceVariants &&
+                            ((hlsSharedAudio && !hlsCopyTranscodeFallback) || hlsCopyCodecSwitch)
+                        "
                         type="checkbox"
                         class="toggle toggle-sm"
                     />
                     {{ t('config.hlsCopySourceVariants') }}
                 </span>
-                <span class="fieldset-label">{{ t(fixedCopyLadder ? 'config.hlsConfiguredCopyLadderHelp' : 'config.hlsCopySourceVariantsHelp') }}</span>
+                <span class="fieldset-label">{{
+                    t(fixedCopyLadder ? 'config.hlsConfiguredCopyLadderHelp' : 'config.hlsCopySourceVariantsHelp')
+                }}</span>
             </label>
-            <label v-if="configStore.playout.processing.stream_copy && hlsPackager === 'native' && hlsCopyTranscodeFallback" class="fieldset">
+            <label
+                v-if="
+                    configStore.playout.processing.stream_copy && hlsPackager === 'native' && hlsCopyTranscodeFallback
+                "
+                class="fieldset"
+            >
                 <span class="flex items-center gap-2">
                     <input v-model="hlsCopyFixedProfile" type="checkbox" class="toggle toggle-sm" />
                     {{ t('config.hlsCopyFixedProfile') }}
@@ -1523,17 +1591,27 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                         <input
                             :value="track.source_track"
                             :aria-label="t('config.hlsCopyAudioSourceTrack')"
-                            type="number" min="1" max="64" required
+                            type="number"
+                            min="1"
+                            max="64"
+                            required
                             class="input input-sm w-20"
-                            @change="updateHlsCopyAudio(index, { source_track: Number(($event.target as HTMLInputElement).value) })"
+                            @change="
+                                updateHlsCopyAudio(index, {
+                                    source_track: Number(($event.target as HTMLInputElement).value),
+                                })
+                            "
                         />
                         <input
                             :value="track.title"
                             :aria-label="t('config.audioTrackTitle')"
                             :placeholder="t('config.audioTrackTitle')"
-                            maxlength="128" required
+                            maxlength="128"
+                            required
                             class="input input-sm w-40"
-                            @change="updateHlsCopyAudio(index, { title: ($event.target as HTMLInputElement).value.trim() })"
+                            @change="
+                                updateHlsCopyAudio(index, { title: ($event.target as HTMLInputElement).value.trim() })
+                            "
                         />
                         <input
                             :value="track.language"
@@ -1541,9 +1619,17 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                             placeholder="de-DE"
                             maxlength="35"
                             class="input input-sm w-24"
-                            @change="updateHlsCopyAudio(index, { language: ($event.target as HTMLInputElement).value.trim() })"
+                            @change="
+                                updateHlsCopyAudio(index, {
+                                    language: ($event.target as HTMLInputElement).value.trim(),
+                                })
+                            "
                         />
-                        <button class="btn btn-sm btn-outline btn-error" type="button" @click="hlsCopyAudio = hlsCopyAudio.filter((_, i) => i !== index)">
+                        <button
+                            class="btn btn-sm btn-outline btn-error"
+                            type="button"
+                            @click="hlsCopyAudio = hlsCopyAudio.filter((_, i) => i !== index)"
+                        >
                             {{ t('config.remove') }}
                         </button>
                     </div>
@@ -1553,7 +1639,9 @@ function updateHlsVariant(index: number, field: keyof HlsVariantRow, value: stri
                         class="btn btn-sm btn-outline"
                         type="button"
                         @click="addHlsCopyAudio"
-                    >{{ t('config.hlsCopyAddAudioRendition') }}</button>
+                    >
+                        {{ t('config.hlsCopyAddAudioRendition') }}
+                    </button>
                 </div>
             </details>
             <details

@@ -613,6 +613,7 @@ CREATE TABLE media_files (
         AND json_type (metadata) = 'object'
     ),
     description TEXT NOT NULL DEFAULT '',
+    created_at INTEGER,
     UNIQUE (source_id, filename)
 );
 
@@ -698,5 +699,9 @@ CREATE TABLE config_media (
     filename_rules TEXT NOT NULL DEFAULT '[]' CHECK (
         json_valid (filename_rules)
         AND json_type (filename_rules) = 'array'
+    ),
+    excluded_folders TEXT NOT NULL DEFAULT '[]' CHECK (
+        json_valid (excluded_folders)
+        AND json_type (excluded_folders) = 'array'
     )
 );

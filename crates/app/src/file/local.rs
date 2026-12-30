@@ -63,6 +63,14 @@ fn protect_playlist_paths(path: &Path, protected: &[PathBuf]) -> Result<(), Serv
     Ok(())
 }
 
+fn browser_name_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    let padded = |name: &str| matches!(name.as_bytes(), [b'0', b'0'..=b'9', ..]);
+
+    padded(right)
+        .cmp(&padded(left))
+        .then_with(|| natural_lexical_cmp(left, right))
+}
+
 impl LocalStorage {
     pub async fn new(root: PathBuf, extensions: Vec<String>) -> Result<Self, ServiceError> {
         if !root.is_dir() {
@@ -113,7 +121,7 @@ impl LocalStorage {
                 }
             }
 
-            parent_folders.path_sort(natural_lexical_cmp);
+            parent_folders.path_sort(browser_name_cmp);
 
             obj.parent_folders = Some(parent_folders);
         }
@@ -153,8 +161,13 @@ impl LocalStorage {
             }
         }
 
-        folders.path_sort(natural_lexical_cmp);
-        files.path_sort(natural_lexical_cmp);
+        folders.path_sort(browser_name_cmp);
+        files.sort_by(|left, right| {
+            browser_name_cmp(
+                &left.file_name().unwrap_or_default().to_string_lossy(),
+                &right.file_name().unwrap_or_default().to_string_lossy(),
+            )
+        });
         let mut media_files = vec![];
 
         for file in files {
@@ -610,6 +623,29 @@ async fn copy_and_delete(source: &PathBuf, target: &PathBuf) -> Result<MoveObjec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn browser_sorts_zero_padded_prefixes_before_regular_numbers() {
+        let mut names = [
+            "10 - Ten",
+            "3 - Three",
+            "00-sprites",
+            "02 - Two",
+            "00-thumbnails",
+        ];
+        names.sort_by(|left, right| super::browser_name_cmp(left, right));
+
+        assert_eq!(
+            names,
+            [
+                "00-sprites",
+                "00-thumbnails",
+                "02 - Two",
+                "3 - Three",
+                "10 - Ten"
+            ]
+        );
+    }
+
     use super::*;
 
     #[tokio::test]

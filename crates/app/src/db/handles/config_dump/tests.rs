@@ -92,9 +92,9 @@ async fn restores_media_catalog_with_metadata_and_custom_attributes() {
     storage::raw_sql(
         r#"INSERT INTO media_sources (id, channel_id, path, name)
             VALUES (17, 1, 'programs', 'Programs');
-           INSERT INTO media_files (id, source_id, filename, name, duration_ms, width, height, size_bytes, file_hash, metadata, description)
+           INSERT INTO media_files (id, source_id, filename, name, duration_ms, width, height, size_bytes, file_hash, metadata, description, created_at)
             VALUES (24, 17, 'episode.mp4', 'Episode 1', 42500, 1280, 720, 950272, 'sample-hash',
-                    '{"codec":"h264"}', 'Interview');
+                    '{"codec":"h264"}', 'Interview', 1767225600000);
            INSERT INTO media_files (id, source_id, filename, name, file_hash)
             VALUES (25, 17, 'second.mp4', 'Episode 2', 'second-hash');
            INSERT INTO media_attributes (id, key, name, input_type, options)
@@ -112,6 +112,7 @@ async fn restores_media_catalog_with_metadata_and_custom_attributes() {
     assert_eq!(file["duration_ms"], 42500);
     assert_eq!(file["width"], 1280);
     assert_eq!(file["height"], 720);
+    assert_eq!(file["created_at"], 1767225600000_i64);
 
     let mut invalid = dump.clone();
     invalid.tables.get_mut("media_files").unwrap()[0]
@@ -128,6 +129,24 @@ async fn restores_media_catalog_with_metadata_and_custom_attributes() {
     let target = pool().await;
     restore(&target, dump.clone()).await.unwrap();
     assert_eq!(export(&target).await.unwrap(), dump);
+
+    let mut previous = dump.clone();
+    previous.schema_version = 2;
+
+    for row in previous.tables.get_mut("media_files").unwrap() {
+        row.remove("created_at");
+    }
+
+    let digest = "0123456789abcdef0123456789abcdef";
+    previous.tables.get_mut("media_files").unwrap()[0].insert(
+        "file_hash".into(),
+        Value::from(format!("xxh3-128-sampled-v1:{digest}")),
+    );
+    let previous_target = pool().await;
+    restore(&previous_target, previous).await.unwrap();
+    let migrated = export(&previous_target).await.unwrap();
+    assert!(migrated.tables["media_files"][0]["created_at"].is_null());
+    assert_eq!(migrated.tables["media_files"][0]["file_hash"], digest);
 
     let missing_hash = storage::query(
         "INSERT INTO media_files (source_id, filename, name) VALUES (17, 'second.mp4', 'Episode 2')",
@@ -241,15 +260,40 @@ async fn restores_channel_filename_extraction_rules() {
         .await
         .unwrap();
 
+    crate::db::handles::media_catalog::save_excluded_folders(
+        &source,
+        1,
+        vec!["Archive/Raw".into()],
+    )
+    .await
+    .unwrap();
     let dump = export(&source).await.unwrap();
     let target = pool().await;
-    restore(&target, dump).await.unwrap();
+    restore(&target, dump.clone()).await.unwrap();
     let actual: String =
         storage::query_scalar("SELECT filename_rules FROM config_media WHERE channel_id = 1")
             .fetch_one(&target)
             .await
             .unwrap();
+    let folders = crate::db::handles::media_catalog::excluded_folders(&target, 1)
+        .await
+        .unwrap();
+
     assert_eq!(actual, rules);
+    assert_eq!(folders, ["Archive/Raw"]);
+
+    let mut previous = dump;
+    previous.schema_version = 1;
+    previous.tables.get_mut("config_media").unwrap()[0].remove("excluded_folders");
+    let previous_target = pool().await;
+
+    restore(&previous_target, previous).await.unwrap();
+    assert!(
+        crate::db::handles::media_catalog::excluded_folders(&previous_target, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     assert!(
         storage::query("UPDATE config_media SET filename_rules = '{}' WHERE channel_id = 1")

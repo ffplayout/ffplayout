@@ -122,6 +122,20 @@ pub fn probe_media_with_options(
     options: &crate::SourceInputOptions,
 ) -> Result<MediaProbe> {
     let ictx = options.open(path, None)?;
+    Ok(probe_open_media(&ictx, false))
+}
+
+pub(crate) fn probe_open_media(
+    ictx: &format::context::Input,
+    prioritize_playout: bool,
+) -> MediaProbe {
+    let preferred = |kind| {
+        prioritize_playout
+            .then(|| ictx.streams().best(kind).map(|stream| stream.index()))
+            .flatten()
+    };
+    let preferred_audio = preferred(media::Type::Audio);
+    let preferred_video = preferred(media::Type::Video);
     let format = ProbeFormat {
         name: ictx.format().name().to_owned(),
         duration: (ictx.duration() > 0).then_some(ictx.duration() as f64 / 1_000_000.0),
@@ -134,17 +148,23 @@ pub fn probe_media_with_options(
 
     for stream in ictx.streams() {
         match stream.parameters().medium() {
+            media::Type::Audio if Some(stream.index()) == preferred_audio => {
+                audio.insert(0, probe_audio_stream(&stream));
+            }
             media::Type::Audio => audio.push(probe_audio_stream(&stream)),
+            media::Type::Video if Some(stream.index()) == preferred_video => {
+                video.insert(0, probe_video_stream(&stream));
+            }
             media::Type::Video => video.push(probe_video_stream(&stream)),
             _ => {}
         }
     }
 
-    Ok(MediaProbe {
+    MediaProbe {
         format,
         audio,
         video,
-    })
+    }
 }
 
 pub fn detect_audio_silence(

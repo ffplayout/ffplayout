@@ -4,28 +4,31 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
 use anyhow::{Context, Result, ensure};
 use ff_engine::media_preview;
-use regex::Regex;
+use regex::{Regex, RegexSet};
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use walkdir::WalkDir;
-use xxhash_rust::xxh3::{Xxh3, xxh3_64};
+use xxhash_rust::xxh3::Xxh3;
 
 use crate::{
     db::{
         handles::media_catalog::{self, Capture, CatalogFile, FilenameRule},
-        storage::Pool,
+        storage::{self, Pool},
     },
     file::ensure_path_within_root,
+    player::utils::json_validate::av_duration_mismatch,
     utils::errors::ServiceError,
 };
 
-const PREVIEW_DIRS: [&str; 2] = ["00-thumbnails", "00-sprites"];
+pub(crate) const PREVIEW_DIRS: [&str; 2] = ["00-thumbnails", "00-sprites"];
 
 #[derive(Clone, Serialize)]
 pub(crate) struct ImportEvent {
@@ -33,6 +36,10 @@ pub(crate) struct ImportEvent {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
 }
 
 pub struct ImportJob {
@@ -40,15 +47,36 @@ pub struct ImportJob {
     pub user: i32,
     events: Mutex<Vec<ImportEvent>>,
     revision: watch::Sender<usize>,
+    cancellation: CancellationToken,
+}
+
+#[derive(Serialize)]
+pub struct ImportResume {
+    id: String,
+    after: usize,
 }
 
 impl ImportJob {
-    fn push(&self, status: &'static str, path: String, detail: Option<String>) {
+    pub(crate) fn cancel(&self) {
+        self.cancellation.cancel();
+    }
+
+    fn push(
+        &self,
+        status: &'static str,
+        path: String,
+        detail: Option<String>,
+        total: Option<usize>,
+    ) {
         let mut events = self.events.lock().unwrap();
+        let current = total.map(|_| events.len());
+
         events.push(ImportEvent {
             status,
             path,
             detail,
+            current,
+            total,
         });
         self.revision.send_replace(events.len());
     }
@@ -102,14 +130,18 @@ impl CatalogImports {
             user: request.user,
             events: Mutex::default(),
             revision: watch::channel(0).0,
+            cancellation: CancellationToken::new(),
         });
         jobs.push_back((id, job.clone()));
 
         tokio::spawn(async move {
-            if let Err(error) = run(request, &job).await {
-                job.push("failed", String::new(), Some(error.to_string()));
+            let result = run(request, &job).await;
+            if job.cancellation.is_cancelled() {
+                job.push("cancelled", String::new(), None, None);
+            } else if let Err(error) = result {
+                job.push("failed", String::new(), Some(error.to_string()), None);
             }
-            job.push("finished", String::new(), None);
+            job.push("finished", String::new(), None, None);
         });
         Ok(id)
     }
@@ -122,6 +154,28 @@ impl CatalogImports {
             .rev()
             .find(|(_, job)| job.channel == channel && job.user == user)
             .map(|(id, _)| *id)
+    }
+
+    pub(crate) fn active(&self, channel: i32, user: i32) -> Option<ImportResume> {
+        let jobs = self.jobs.lock().unwrap();
+        let (id, job) = jobs
+            .iter()
+            .rev()
+            .find(|(_, job)| job.channel == channel && job.user == user)?;
+        let events = job.events.lock().unwrap();
+
+        if events
+            .last()
+            .is_some_and(|event| event.status == "finished")
+        {
+            return None;
+        }
+
+        // Replay at most the last five records to refill the notification stack.
+        Some(ImportResume {
+            id: id.to_string(),
+            after: events.len().saturating_sub(5),
+        })
     }
 
     pub(crate) fn get(&self, id: Uuid) -> Option<Arc<ImportJob>> {
@@ -140,25 +194,8 @@ struct Rule {
 }
 
 fn compile_rule(rule: FilenameRule) -> Result<Rule> {
-    let regex = Regex::new(&rule.pattern)?;
-    for (name, capture) in &rule.captures {
-        ensure!(
-            regex.capture_names().flatten().any(|key| key == name),
-            "Unknown capture group {name}"
-        );
-        match capture {
-            Capture::File { file_field } => ensure!(
-                matches!(file_field.as_str(), "name" | "description"),
-                "Unsupported media file field {file_field}"
-            ),
-            Capture::Attribute { separator, .. } | Capture::Entry { separator, .. } => {
-                ensure!(
-                    separator.as_deref() != Some(""),
-                    "Empty filename value separator"
-                );
-            }
-        }
-    }
+    let regex = media_catalog::validate_rule(&rule)?;
+
     Ok(Rule {
         regex,
         captures: rule.captures,
@@ -166,6 +203,10 @@ fn compile_rule(rule: FilenameRule) -> Result<Rule> {
 }
 
 async fn run(request: ImportRequest, job: &ImportJob) -> Result<()> {
+    if job.cancellation.is_cancelled() {
+        return Ok(());
+    }
+
     let rules = media_catalog::rules(&request.pool, request.channel)
         .await?
         .into_iter()
@@ -174,15 +215,28 @@ async fn run(request: ImportRequest, job: &ImportJob) -> Result<()> {
     let root = request.root.clone();
     let path = request.path.clone();
     let extensions = request.extensions.clone();
-    let files = tokio::task::spawn_blocking(move || scan(&root, &path, &extensions)).await??;
-    if request.path.is_dir() && files.iter().all(Result::is_ok) {
+    let folders = media_catalog::excluded_folders(&request.pool, request.channel).await?;
+    let excluded = Arc::new(media_catalog::excluded_folders_pattern(&folders)?);
+    let scan_exclusions = excluded.clone();
+    let cancellation = job.cancellation.clone();
+    let files = tokio::task::spawn_blocking(move || {
+        scan(&root, &path, &extensions, &scan_exclusions, &cancellation)
+    })
+    .await??;
+    if job.cancellation.is_cancelled() {
+        return Ok(());
+    }
+
+    let missing = if request.path.is_dir() && files.iter().all(Result::is_ok) {
         let catalog = media_catalog::catalog_paths(&request.pool, request.channel).await?;
         let root = request.root.clone();
         let scanned = request.path.clone();
-        let missing = tokio::task::spawn_blocking(move || {
+        let cancellation = job.cancellation.clone();
+        tokio::task::spawn_blocking(move || {
             catalog
                 .into_iter()
-                .filter_map(|(folder, filename)| {
+                .take_while(|_| !cancellation.is_cancelled())
+                .filter_map(|(id, folder, filename)| {
                     if !media_catalog::valid_filename(&filename)
                         || (folder != "." && !media_catalog::valid_relative_path(&folder))
                     {
@@ -191,22 +245,26 @@ async fn run(request: ImportRequest, job: &ImportJob) -> Result<()> {
                     let relative =
                         Path::new(if folder == "." { "" } else { &folder }).join(filename);
                     let path = root.join(&relative);
-                    (path.starts_with(&scanned) && matches!(path.try_exists(), Ok(false)))
-                        .then(|| relative.display().to_string())
+                    (path.starts_with(&scanned)
+                        && !excluded_folder(relative.parent().unwrap_or(Path::new("")), &excluded)
+                        && matches!(path.try_exists(), Ok(false))
+                        && validate_path(&root, &path).is_ok())
+                    .then_some((id, relative))
                 })
                 .collect::<Vec<_>>()
         })
-        .await?;
-        for path in missing {
-            job.push(
-                "failed",
-                path,
-                Some("Catalog file is missing from storage".into()),
-            );
-        }
-    }
+        .await?
+    } else {
+        Vec::new()
+    };
+    let total = Some(files.len() + missing.len());
+
+    job.push("started", String::new(), None, total);
 
     for file in files {
+        if job.cancellation.is_cancelled() {
+            return Ok(());
+        }
         match file {
             Ok(path) => {
                 let display = path
@@ -214,26 +272,82 @@ async fn run(request: ImportRequest, job: &ImportJob) -> Result<()> {
                     .unwrap_or(&path)
                     .display()
                     .to_string();
-                match import_file(&request, &rules, path).await {
-                    Ok(status) => job.push(status, display, None),
-                    Err(error) => job.push("failed", display, Some(format!("{error:#}"))),
+                let result = import_file(&request, &rules, path, &job.cancellation).await;
+                if job.cancellation.is_cancelled() {
+                    return Ok(());
+                }
+                match result {
+                    Ok((status, issues)) => job.push(
+                        status,
+                        display,
+                        (!issues.is_empty()).then(|| issues.join("\n")),
+                        total,
+                    ),
+                    Err(error) => job.push("failed", display, Some(format!("{error:#}")), total),
                 }
             }
-            Err(error) => job.push("failed", String::new(), Some(error.to_string())),
+            Err(error) => job.push("failed", String::new(), Some(error.to_string()), total),
+        }
+    }
+    for (id, relative) in missing {
+        if job.cancellation.is_cancelled() {
+            break;
+        }
+        let path = request.root.join(&relative);
+        let display = relative.display().to_string();
+        if request.path.is_dir()
+            && validate_path(&request.root, &path).is_ok()
+            && matches!(path.try_exists(), Ok(false))
+        {
+            match remove_catalog_file(&request.pool, Some(&request.root), request.channel, id).await
+            {
+                Ok(true) => job.push("removed", display, None, total),
+                Ok(false) => job.push("exists", display, None, total),
+                Err(error) => job.push("failed", display, Some(error.to_string()), total),
+            }
+        } else {
+            job.push("exists", display, None, total);
         }
     }
     Ok(())
 }
 
-fn scan(root: &Path, path: &Path, extensions: &[String]) -> Result<Vec<walkdir::Result<PathBuf>>> {
-    ensure!(path.starts_with(root), "Import path is outside storage");
-    let reserved = |path: &Path| {
-        path.strip_prefix(root)
-            .ok()
-            .and_then(|path| path.components().next())
-            .is_some_and(|part| PREVIEW_DIRS.iter().any(|dir| part.as_os_str() == *dir))
+fn excluded_folder(relative: &Path, excluded: &RegexSet) -> bool {
+    if relative.as_os_str().is_empty() {
+        return false;
+    }
+
+    let path = relative.to_string_lossy();
+    #[cfg(windows)]
+    let path = path.replace('\\', "/");
+
+    PREVIEW_DIRS
+        .iter()
+        .any(|folder| relative.starts_with(folder))
+        || excluded.is_match(&path)
+}
+
+fn scan(
+    root: &Path,
+    path: &Path,
+    extensions: &[String],
+    excluded: &RegexSet,
+    cancellation: &CancellationToken,
+) -> Result<Vec<walkdir::Result<PathBuf>>> {
+    let relative = path
+        .strip_prefix(root)
+        .context("Import path is outside storage")?;
+    let is_file = path.is_file();
+    let folder = if is_file {
+        relative.parent().unwrap_or(Path::new(""))
+    } else {
+        relative
     };
-    ensure!(!reserved(path), "Generated previews cannot be imported");
+
+    ensure!(
+        !excluded_folder(folder, excluded),
+        "Path is excluded from media imports"
+    );
     let allowed = |path: &Path| {
         path.extension()
             .and_then(|ext| ext.to_str())
@@ -243,7 +357,7 @@ fn scan(root: &Path, path: &Path, extensions: &[String]) -> Result<Vec<walkdir::
                     .any(|allowed| allowed.trim_start_matches('.').eq_ignore_ascii_case(ext))
             })
     };
-    if path.is_file() {
+    if is_file {
         ensure!(allowed(path), "Unsupported media extension");
         return Ok(vec![Ok(path.to_owned())]);
     }
@@ -252,7 +366,14 @@ fn scan(root: &Path, path: &Path, extensions: &[String]) -> Result<Vec<walkdir::
         .follow_links(false)
         .sort_by_file_name()
         .into_iter()
-        .filter_entry(|entry| !reserved(entry.path()))
+        .filter_entry(|entry| {
+            !entry.file_type().is_dir()
+                || entry
+                    .path()
+                    .strip_prefix(root)
+                    .is_ok_and(|relative| !excluded_folder(relative, excluded))
+        })
+        .take_while(|_| !cancellation.is_cancelled())
         .filter_map(|entry| match entry {
             Ok(entry) if entry.file_type().is_file() && allowed(entry.path()) => {
                 Some(Ok(entry.into_path()))
@@ -267,7 +388,8 @@ async fn import_file(
     request: &ImportRequest,
     rules: &[Rule],
     path: PathBuf,
-) -> Result<&'static str> {
+    cancellation: &CancellationToken,
+) -> Result<(&'static str, Vec<String>)> {
     let root = &request.root;
     validate_path(root, &path)?;
     let relative = path.strip_prefix(root)?;
@@ -296,14 +418,14 @@ async fn import_file(
         .unwrap_or("Storage");
 
     let hash_path = path.clone();
-    let (hash, size, modified) =
+    let (hash, size, modified, created_at) =
         tokio::task::spawn_blocking(move || fingerprint(&hash_path)).await??;
 
     let previous =
         media_catalog::existing_file(&request.pool, request.channel, &folder, filename).await?;
     let matching = previous.as_ref().filter(|file| file.hash == hash);
     let storyboard_ready = matching.is_some_and(|file| {
-        if !file.has_video || file.duration_ms == 0 {
+        if file.width.is_none() || file.duration_ms == 0 {
             return file.vtt.is_none();
         }
 
@@ -322,18 +444,18 @@ async fn import_file(
             preview_path(root, path, PREVIEW_DIRS[0]).is_some_and(|path| path.is_file())
         });
 
-    if !request.random_thumbnail
-        && storyboard_ready
-        && matching.is_some_and(|file| {
-            if file.has_video {
-                matching_thumbnail.is_some()
-            } else {
-                file.thumbnail.is_none()
-            }
-        })
-    {
-        return Ok("exists");
-    }
+    let current_thumbnail = matching_thumbnail.filter(|path| {
+        Path::new(path)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.rsplit_once("--512-"))
+            .is_some_and(|(_, version)| version.len() == 65 && version.as_bytes()[32] == b'-')
+    });
+
+    let cached_issues = matching
+        .filter(|file| file.validation_complete)
+        .and_then(|file| file.validation_issues.as_ref());
+    let saved_vtt = matching.and_then(|file| file.vtt.as_deref());
 
     let stem = relative
         .file_stem()
@@ -350,32 +472,13 @@ async fn import_file(
                         let value = values.name(name)?.as_str().trim();
                         (!value.is_empty()).then_some((target, value))
                     })
-                    .collect(),
+                    .collect::<Vec<_>>(),
             )
         })
         .unwrap_or_default();
 
-    // Each attempt owns its files until the database points to them.
-    let stem = &stem[..stem.floor_char_boundary(144)];
-    let base = format!(
-        "{stem}--{:016x}-{}",
-        xxh3_64(filename.as_bytes()),
-        Uuid::new_v4().simple()
-    );
-    let mut generated = GeneratedPreviews {
-        root: root.clone(),
-        paths: Vec::new(),
-    };
-    let thumb = root
-        .join(PREVIEW_DIRS[0])
-        .join(folder_path)
-        .join(format!("{base}.webp"));
-    let vtt = root
-        .join(PREVIEW_DIRS[1])
-        .join(folder_path)
-        .join(format!("{base}.vtt"));
-    let asset = |path: &Path| -> Result<String> { portable_path(path.strip_prefix(root)?) };
     let confirm_source = || -> Result<()> {
+        ensure!(!cancellation.is_cancelled(), "Media import cancelled");
         let current = fs::metadata(&path)?;
 
         ensure!(
@@ -386,17 +489,65 @@ async fn import_file(
         Ok(())
     };
 
-    if storyboard_ready && request.random_thumbnail && matching.is_some_and(|file| file.has_video) {
+    if !request.random_thumbnail
+        && let Some(issues) = cached_issues
+        && storyboard_ready
+        && let Some(matched) = matching
+        && (if matched.width.is_some() {
+            current_thumbnail.is_some()
+        } else {
+            matched.thumbnail.is_none()
+        })
+    {
+        confirm_source()?;
+        let name = media_catalog::extracted_name(stem, &captures);
+        media_catalog::refresh_file_fields(
+            &request.pool,
+            matched.id,
+            &hash,
+            name,
+            created_at,
+            captures,
+        )
+        .await?;
+
+        return Ok(("updated", issues.clone()));
+    }
+
+    // Each attempt owns its files until the database points to them.
+    let stem = &stem[..stem.floor_char_boundary(144)];
+    let revision = Uuid::new_v4().simple();
+
+    let mut generated = GeneratedPreviews {
+        root: root.clone(),
+        paths: Vec::new(),
+    };
+    let thumb = root
+        .join(PREVIEW_DIRS[0])
+        .join(folder_path)
+        .join(format!("{stem}--512-{hash}-{revision}.webp"));
+    let vtt = root
+        .join(PREVIEW_DIRS[1])
+        .join(folder_path)
+        .join(format!("{stem}--{revision}.vtt"));
+    let asset = |path: &Path| -> Result<String> { portable_path(path.strip_prefix(root)?) };
+    if storyboard_ready
+        && request.random_thumbnail
+        && matching.is_some_and(|file| file.width.is_some())
+        && let Some(issues) = cached_issues
+    {
         let input = path.clone();
         let target = thumb.clone();
         let thumbnail = asset(&thumb)?;
 
         generated.prepare(&thumb)?;
+        let cancelled = cancellation.clone();
         tokio::task::spawn_blocking(move || {
             media_preview::generate_thumbnail(
                 input.to_str().context("Media path is not UTF-8")?,
                 rand::random::<f64>(),
                 &target,
+                move || cancelled.is_cancelled(),
             )
         })
         .await??;
@@ -420,64 +571,168 @@ async fn import_file(
         )
         .await;
 
-        return Ok("updated");
+        return Ok(("updated", issues.clone()));
     }
 
     let input = path.clone();
     let random_thumbnail = request.random_thumbnail;
-    let (probe, previews, mut generated) = tokio::task::spawn_blocking(move || {
-        let input = input.to_str().context("Media path is not UTF-8")?;
-        let probe = ff_engine::probe_media(input)?;
-        let duration = probe
-            .format
-            .duration
-            .map(|duration| (duration * 1000.0).round() as u64);
-        let previews = if probe.video.is_empty() {
-            ensure!(!random_thumbnail, "Media has no video stream");
-            None
-        } else {
-            generated.prepare(&thumb)?;
-            generated.prepare(&vtt)?;
-            for sheet in media_preview::sprite_sheets(&vtt, duration.unwrap_or_default()) {
-                generated.prepare(&sheet)?;
+    let keep_thumbnail = current_thumbnail.is_some();
+    let reuse_storyboard = storyboard_ready && (saved_vtt.is_some() || keep_thumbnail);
+    let preview_cancellation = cancellation.clone();
+    let (probe, previews, mut generated, issues, validation_complete) =
+        tokio::task::spawn_blocking(move || {
+            let input = input.to_str().context("Media path is not UTF-8")?;
+            let mut issues = Vec::new();
+            let mut validation_complete = false;
+            let cancelled = move || preview_cancellation.is_cancelled();
+            let probe = match media_preview::inspect(input, cancelled.clone()) {
+                Ok((probe, playback)) => {
+                    match playback {
+                        Ok(playback_issues) => {
+                            validation_complete = true;
+                            issues.extend(playback_issues);
+                        }
+                        Err(error) => issues.push(format!("Playback check failed: {error:#}")),
+                    }
+                    Some(probe)
+                }
+                Err(error) => {
+                    issues.push(format!("Media could not be opened: {error:#}"));
+                    None
+                }
+            };
+            ensure!(!cancelled(), "Media import cancelled");
+            let duration = probe
+                .as_ref()
+                .and_then(|probe| probe.format.duration)
+                .map(|duration| (duration * 1000.0).round() as u64);
+            let mut previews = None;
+
+            if let Some(probe) = &probe {
+                if probe.audio.is_empty() {
+                    issues.push("No audio stream".into());
+                }
+                if probe.audio.is_empty() && probe.video.is_empty() {
+                    issues.push("No playable audio or video stream".into());
+                }
+
+                if let Some(video) = probe.video.first()
+                    && let Some(audio) = probe.audio.first()
+                {
+                    match (video.duration, audio.duration) {
+                        (Some(video), Some(audio)) if video.is_finite() && audio.is_finite() => {
+                            issues.extend(av_duration_mismatch(video, audio));
+                        }
+                        _ => {
+                            issues.push(
+                                "Audio and video stream durations could not be compared".into(),
+                            );
+                        }
+                    }
+                }
+
+                if !probe.video.is_empty() {
+                    if reuse_storyboard {
+                        if random_thumbnail || !keep_thumbnail {
+                            generated.prepare(&thumb)?;
+                            let position = if random_thumbnail {
+                                rand::random::<f64>()
+                            } else {
+                                0.5
+                            };
+
+                            match media_preview::generate_thumbnail(
+                                input,
+                                position,
+                                &thumb,
+                                cancelled.clone(),
+                            ) {
+                                Ok(()) => {
+                                    previews = Some(media_preview::PreviewPaths {
+                                        thumbnail: thumb,
+                                        vtt: None,
+                                    });
+                                }
+                                Err(error) => issues.push(format!(
+                                    "Video preview could not be generated: {error:#}"
+                                )),
+                            }
+                        }
+                    } else {
+                        generated.prepare(&thumb)?;
+                        generated.prepare(&vtt)?;
+                        for sheet in
+                            media_preview::sprite_sheets(&vtt, duration.unwrap_or_default())
+                        {
+                            generated.prepare(&sheet)?;
+                        }
+
+                        let position = random_thumbnail.then(rand::random::<f64>);
+
+                        match media_preview::generate(
+                            input,
+                            duration,
+                            position,
+                            &thumb,
+                            &vtt,
+                            cancelled.clone(),
+                        ) {
+                            Ok(paths) => previews = paths,
+                            Err(error) => issues
+                                .push(format!("Video preview could not be generated: {error:#}")),
+                        }
+                    }
+                } else if random_thumbnail {
+                    issues.push("Thumbnail requires a video stream".into());
+                }
             }
-            let position = random_thumbnail.then(rand::random::<f64>);
 
-            media_preview::generate(input, duration, position, &thumb, &vtt)?
-        };
-
-        Ok::<_, anyhow::Error>((probe, previews, generated))
-    })
-    .await??;
+            Ok::<_, anyhow::Error>((probe, previews, generated, issues, validation_complete))
+        })
+        .await??;
     confirm_source()?;
 
-    let video = probe.video.first();
+    let video = probe.as_ref().and_then(|probe| probe.video.first());
     let duration = probe
-        .format
-        .duration
-        .map(|duration| (duration * 1000.0).round() as i64);
+        .as_ref()
+        .and_then(|probe| probe.format.duration)
+        .map(|duration| (duration * 1000.0).round() as i64)
+        .or_else(|| {
+            if probe.is_none() {
+                matching
+                    .and_then(|file| i64::try_from(file.duration_ms).ok())
+                    .filter(|duration| *duration > 0)
+            } else {
+                None
+            }
+        });
     let metadata = json!({
-        "format": probe.format.name,
+        "format": probe.as_ref().map(|probe| &probe.format.name),
         "video_codec": video.and_then(|stream| stream.codec_name.as_deref()),
         "frame_rate": video.map(|stream| stream.frame_rate.as_str()),
-        "audio": probe.audio.iter().map(|stream| json!({
+        "audio": probe.iter().flat_map(|probe| &probe.audio).map(|stream| json!({
             "codec": stream.codec_name, "channels": stream.channels, "sample_rate": stream.sample_rate
         })).collect::<Vec<_>>(),
+        "validation_issues": issues,
+        "validation_complete": validation_complete,
     }).to_string();
     let thumbnail = previews
         .as_ref()
         .map(|paths| asset(&paths.thumbnail))
         .transpose()?;
     let thumbnail = if request.random_thumbnail {
-        thumbnail.as_deref()
+        thumbnail.as_deref().or(matching_thumbnail)
     } else {
-        matching_thumbnail.or(thumbnail.as_deref())
+        current_thumbnail
+            .or(thumbnail.as_deref())
+            .or(matching_thumbnail)
     };
     let sprite_vtt = previews
         .as_ref()
         .and_then(|paths| paths.vtt.as_deref())
         .map(asset)
         .transpose()?;
+    let sprite_vtt = sprite_vtt.as_deref().or(saved_vtt);
     let new = media_catalog::save_file(
         &request.pool,
         CatalogFile {
@@ -487,23 +742,34 @@ async fn import_file(
             filename,
             hash: &hash,
             size,
+            created_at,
             duration,
-            width: video.and_then(|stream| stream.width),
-            height: video.and_then(|stream| stream.height),
+            width: video.and_then(|stream| stream.width).or_else(|| {
+                matching
+                    .filter(|_| probe.is_none())
+                    .and_then(|file| file.width)
+            }),
+            height: video.and_then(|stream| stream.height).or_else(|| {
+                matching
+                    .filter(|_| probe.is_none())
+                    .and_then(|file| file.height)
+            }),
             metadata: &metadata,
             thumbnail,
-            sprite_vtt: sprite_vtt.as_deref(),
+            sprite_vtt,
             captures,
+            refresh_extracted_fields: !request.random_thumbnail,
         },
     )
     .await?;
     // Keep the new storyboard and discard its unused poster during a repair.
     generated.paths.retain(|path| {
-        matching_thumbnail.is_some()
-            && !request.random_thumbnail
-            && previews
-                .as_ref()
-                .is_some_and(|previews| *path == previews.thumbnail)
+        previews.is_none()
+            || (current_thumbnail.is_some()
+                && !request.random_thumbnail
+                && previews
+                    .as_ref()
+                    .is_some_and(|previews| *path == previews.thumbnail))
     });
     if let Some(previous) = previous.as_ref() {
         if previous.thumbnail.as_deref() != thumbnail {
@@ -526,7 +792,7 @@ async fn import_file(
         .await;
     }
 
-    Ok(if new { "imported" } else { "updated" })
+    Ok((if new { "imported" } else { "updated" }, issues))
 }
 
 struct GeneratedPreviews {
@@ -564,12 +830,56 @@ fn preview_path(root: &Path, path: &str, directory: &str) -> Option<PathBuf> {
 }
 
 fn remove_preview(root: &Path, path: &Path) {
-    if validate_path(root, path).is_ok()
-        && let Err(error) = fs::remove_file(path)
+    // A symlink in a preview directory must not redirect deletion into media storage.
+    let Ok(relative) = path.strip_prefix(root) else {
+        return;
+    };
+    let Some(directory) = PREVIEW_DIRS
+        .iter()
+        .find(|directory| relative.starts_with(directory))
+    else {
+        return;
+    };
+    let (Ok(root), Some(parent)) = (root.canonicalize(), path.parent()) else {
+        return;
+    };
+    if !parent
+        .canonicalize()
+        .is_ok_and(|parent| parent.starts_with(root.join(directory)))
+    {
+        return;
+    }
+
+    if let Err(error) = fs::remove_file(path)
         && error.kind() != std::io::ErrorKind::NotFound
     {
         log::warn!("Could not remove media preview {}: {error}", path.display());
     }
+}
+
+pub(crate) async fn remove_catalog_file(
+    pool: &Pool,
+    root: Option<&Path>,
+    channel: i32,
+    id: i64,
+) -> storage::Result<bool> {
+    let Some(file) = media_catalog::delete_file(pool, channel, id).await? else {
+        return Ok(false);
+    };
+
+    if let Some(root) = root {
+        cleanup_preview(pool, root, file.thumbnail.as_deref(), PREVIEW_DIRS[0], 0).await;
+        cleanup_preview(
+            pool,
+            root,
+            file.sprite_vtt.as_deref(),
+            PREVIEW_DIRS[1],
+            file.duration_ms.unwrap_or_default().max(0) as u64,
+        )
+        .await;
+    }
+
+    Ok(true)
 }
 
 async fn cleanup_preview(
@@ -611,12 +921,19 @@ fn validate_path(root: &Path, path: &Path) -> Result<()> {
     ensure_path_within_root(root, path).map_err(|error| anyhow::anyhow!("{error}"))
 }
 
-fn fingerprint(path: &Path) -> Result<(String, i64, std::time::SystemTime)> {
+// xxh3-128-sampled-v1 hashes the little-endian file length followed by
+// the whole file up to 768 KiB, or three 256 KiB samples from larger files.
+fn fingerprint(path: &Path) -> Result<(String, i64, SystemTime, Option<i64>)> {
     const BLOCK: u64 = 256 * 1024;
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
     let len = metadata.len();
     let modified = metadata.modified()?;
+    let created_at = metadata
+        .created()
+        .ok()
+        .and_then(|time| jiff::Timestamp::try_from(time).ok())
+        .map(jiff::Timestamp::as_millisecond);
     let mut hash = Xxh3::new();
     hash.update(&len.to_le_bytes());
     if len <= BLOCK * 3 {
@@ -632,9 +949,10 @@ fn fingerprint(path: &Path) -> Result<(String, i64, std::time::SystemTime)> {
         }
     }
     Ok((
-        format!("xxh3-128-sampled-v1:{:032x}", hash.digest128()),
+        format!("{:032x}", hash.digest128()),
         len.try_into()?,
         modified,
+        created_at,
     ))
 }
 
@@ -646,8 +964,40 @@ mod tests {
         db::storage::{self, PoolOptions},
     };
 
+    #[test]
+    fn active_import_resumes_with_the_recent_results_and_ignores_finished_jobs() {
+        let imports = CatalogImports::default();
+        let id = Uuid::new_v4();
+        let job = Arc::new(ImportJob {
+            channel: 1,
+            user: 2,
+            events: Mutex::default(),
+            revision: watch::channel(0).0,
+            cancellation: CancellationToken::new(),
+        });
+
+        imports.jobs.lock().unwrap().push_back((id, job.clone()));
+        assert_eq!(imports.active(1, 2).unwrap().after, 0);
+        assert!(imports.active(1, 1).is_none());
+        assert!(imports.active(2, 2).is_none());
+
+        job.push("started", String::new(), None, Some(12));
+        for index in 1..=8 {
+            job.push("imported", format!("clip-{index}.mp4"), None, Some(12));
+        }
+
+        let resume = imports.active(1, 2).unwrap();
+        assert_eq!(resume.id, id.to_string());
+        assert_eq!(resume.after, 4);
+        assert_eq!(job.event(resume.after).unwrap().path, "clip-4.mp4");
+
+        job.push("finished", String::new(), None, None);
+        assert!(imports.active(1, 2).is_none());
+        assert_eq!(imports.latest(1, 2), Some(id));
+    }
+
     #[tokio::test]
-    async fn imports_previews_and_reuses_entries_without_replacing_editorial_data() {
+    async fn reimports_extracted_fields_and_reuses_previews_and_shared_entries() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let folder = root.join("Programs");
@@ -694,29 +1044,121 @@ mod tests {
             random_thumbnail: false,
         };
 
+        let import_start = jiff::Timestamp::now().as_millisecond();
+        let filesystem_date = fingerprint(&first).unwrap().3;
+
         assert_eq!(
-            import_file(&request, &rules, first.clone()).await.unwrap(),
+            import_file(&request, &rules, first.clone(), &CancellationToken::new())
+                .await
+                .unwrap()
+                .0,
             "imported"
         );
         assert_eq!(
-            import_file(&request, &rules, second).await.unwrap(),
+            import_file(&request, &rules, second, &CancellationToken::new())
+                .await
+                .unwrap()
+                .0,
             "imported"
         );
+        let recorded = media_catalog::file_detail(&pool, 1, 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .created_at
+            .unwrap();
+
+        if let Some(filesystem_date) = filesystem_date {
+            assert_eq!(recorded, filesystem_date);
+        } else {
+            assert!((import_start..=jiff::Timestamp::now().as_millisecond()).contains(&recorded));
+        }
+
+        // Reimporting without a filesystem timestamp retains the date already stored.
+        media_catalog::refresh_file_fields(
+            &pool,
+            1,
+            &fingerprint(&first).unwrap().0,
+            "Episode",
+            None,
+            vec![],
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            import_file(&request, &rules, first.clone()).await.unwrap(),
-            "exists"
+            media_catalog::file_detail(&pool, 1, 1)
+                .await
+                .unwrap()
+                .unwrap()
+                .created_at,
+            Some(recorded)
         );
+
+        let before = media_catalog::existing_file(
+            &pool,
+            1,
+            "Programs",
+            first.file_name().unwrap().to_str().unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        storage::raw_sql(
+            r#"UPDATE media_files SET name = 'Stale', description = 'Keep this description' WHERE id = 1;
+               UPDATE media_file_attributes SET value = '"Stale"' WHERE file_id = 1;
+               INSERT INTO media_attribute_entries (type_id, values_json) VALUES (12, '{"first_name":"Old","last_name":"Speaker"}');
+               UPDATE media_file_attribute_entries SET entry_id = 2 WHERE file_id = 1;"#,
+        ).execute(&pool).await.unwrap();
+
+        assert_eq!(
+            import_file(&request, &rules, first.clone(), &CancellationToken::new())
+                .await
+                .unwrap()
+                .0,
+            "updated"
+        );
+
+        let after = media_catalog::existing_file(
+            &pool,
+            1,
+            "Programs",
+            first.file_name().unwrap().to_str().unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let fields: (String, String, String) = storage::query_as(
+            "SELECT f.name, f.description, a.value FROM media_files f
+             JOIN media_file_attributes a ON a.file_id = f.id WHERE f.id = 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            fields,
+            (
+                "Episode".into(),
+                "Keep this description".into(),
+                "\"Series\"".into()
+            )
+        );
+        assert_eq!(before.hash, after.hash);
+        assert_eq!(before.thumbnail, after.thumbnail);
+        assert_eq!(before.vtt, after.vtt);
 
         let sources: Vec<String> = storage::query_scalar("SELECT path FROM media_sources")
             .fetch_all(&pool)
             .await
             .unwrap();
         assert_eq!(sources, ["Programs"]);
-        let links: Vec<i64> =
-            storage::query_scalar("SELECT entry_id FROM media_file_attribute_entries ORDER BY id")
-                .fetch_all(&pool)
-                .await
-                .unwrap();
+        let links: Vec<i64> = storage::query_scalar(
+            "SELECT entry_id FROM media_file_attribute_entries ORDER BY file_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
         assert_eq!(links, [1, 1]);
         let previews: Vec<(String, String, String)> = storage::query_as(
             "SELECT filename, thumbnail_path, sprite_vtt_path FROM media_files ORDER BY id",
@@ -729,6 +1171,12 @@ mod tests {
             assert!(!filename.contains('/'));
             assert!(thumbnail.starts_with("00-thumbnails/Programs/"));
             assert!(vtt.starts_with("00-sprites/Programs/"));
+            let digest = fingerprint(&folder.join(filename)).unwrap().0;
+            assert!(thumbnail.contains(&digest));
+            assert!(!vtt.contains(&digest));
+            let poster = ff_engine::probe_media(root.join(thumbnail).to_str().unwrap()).unwrap();
+            assert_eq!(poster.video[0].width, Some(512));
+            assert_eq!(poster.video[0].height, Some(288));
             assert_eq!(&fs::read(root.join(thumbnail)).unwrap()[8..12], b"WEBP");
             let contents = fs::read_to_string(root.join(vtt)).unwrap();
             assert!(contents.starts_with("WEBVTT\n\n00:00:00.000 --> "));
@@ -744,7 +1192,10 @@ mod tests {
 
         fs::remove_file(&missing_sheet).unwrap();
         assert_eq!(
-            import_file(&request, &rules, first.clone()).await.unwrap(),
+            import_file(&request, &rules, first.clone(), &CancellationToken::new())
+                .await
+                .unwrap()
+                .0,
             "updated"
         );
         assert!(original_thumbnail.is_file());
@@ -762,9 +1213,19 @@ mod tests {
                 .all(|path| path.is_file())
         );
 
+        // A catalog entry from before validation still has a usable storyboard.
+        storage::query("UPDATE media_files SET metadata = '{}' WHERE filename = ?1")
+            .bind(&previews[0].0)
+            .execute(&pool)
+            .await
+            .unwrap();
+
         request.random_thumbnail = true;
         assert_eq!(
-            import_file(&request, &rules, first.clone()).await.unwrap(),
+            import_file(&request, &rules, first.clone(), &CancellationToken::new())
+                .await
+                .unwrap()
+                .0,
             "updated"
         );
 
@@ -782,7 +1243,7 @@ mod tests {
         let invalid = folder.join("Unknown # Episode # Ada Example.mp4");
         fs::copy(&fixture, &invalid).unwrap();
 
-        let error = import_file(&request, &rules, invalid.clone())
+        let error = import_file(&request, &rules, invalid.clone(), &CancellationToken::new())
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains("configured choices"));
@@ -811,7 +1272,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            import_file(&request, &rules, first).await.unwrap(),
+            import_file(&request, &rules, first, &CancellationToken::new())
+                .await
+                .unwrap()
+                .0,
             "updated"
         );
         assert!(!manual_thumbnail.exists());
@@ -825,8 +1289,143 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(name, "Edited");
-        assert_eq!(scan(&root, &root, &request.extensions).unwrap().len(), 2);
+        assert_eq!(name, "Episode");
+        assert_eq!(
+            scan(
+                &root,
+                &root,
+                &request.extensions,
+                &media_catalog::excluded_folders_pattern(&[]).unwrap(),
+                &CancellationToken::new()
+            )
+            .unwrap()
+            .len(),
+            2
+        );
+
+        let renamed = serde_json::from_value(json!({
+            "key": "speaker", "name": "Speaker",
+            "fields": [
+                {"previous_key":"first_name","key":"given_name","name":"Given name","input_type":"text"},
+                {"previous_key":"last_name","key":"family_name","name":"Family name","input_type":"text"}
+            ]
+        })).unwrap();
+        media_catalog::update_type(&pool, 12, renamed)
+            .await
+            .unwrap();
+
+        let first = folder.join("Series # Episode # Ada Example.mp4");
+        import_file(&request, &rules, first.clone(), &CancellationToken::new())
+            .await
+            .unwrap();
+        let file = media_catalog::file_detail(&pool, 1, 1)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(file.entries[0].id, 1);
+        assert_eq!(
+            file.entries[0].values,
+            json!({"given_name":"Ada","family_name":"Example"})
+        );
+
+        let missing = folder.join("Series # Episode # Ada Example.mkv");
+        fs::remove_file(missing).unwrap();
+        request.random_thumbnail = false;
+        let job = ImportJob {
+            channel: 1,
+            user: 1,
+            events: Mutex::default(),
+            revision: watch::channel(0).0,
+            cancellation: CancellationToken::new(),
+        };
+        job.cancel();
+        run(request, &job).await.unwrap();
+        assert!(job.event(0).is_none());
+        assert_eq!(
+            media_catalog::catalog_paths(&pool, 1).await.unwrap().len(),
+            2
+        );
+
+        let thumbnail = root.join(file.summary.thumbnail.unwrap());
+        let vtt: String =
+            storage::query_scalar("SELECT sprite_vtt_path FROM media_files WHERE id = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let vtt = root.join(vtt);
+        let sheets: Vec<_> =
+            media_preview::sprite_sheets(&vtt, file.summary.duration_ms.unwrap() as u64).collect();
+
+        assert!(thumbnail.is_file() && vtt.is_file() && sheets.iter().all(|sheet| sheet.is_file()));
+        assert!(remove_catalog_file(&pool, Some(&root), 1, 1).await.unwrap());
+        assert!(first.is_file());
+        assert!(!thumbnail.exists() && !vtt.exists() && sheets.iter().all(|sheet| !sheet.exists()));
+    }
+
+    #[tokio::test]
+    async fn catalog_validation_records_unreadable_files_and_accepts_playable_media() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let broken = root.join("broken.mp4");
+        let playable = root.join("playable.mp4");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests_assets/storage/media_mix/short_audio.mp4");
+        let pool = PoolOptions::new()
+            .max_connections(1)
+            .connect(":memory:")
+            .await
+            .unwrap();
+        let request = ImportRequest {
+            pool: pool.clone(),
+            root: root.clone(),
+            path: root,
+            extensions: vec!["mp4".into()],
+            channel: 1,
+            user: 1,
+            random_thumbnail: false,
+        };
+
+        db_migrate(&pool).await.unwrap();
+        fs::copy(fixture, &playable).unwrap();
+        fs::write(&broken, b"not an MP4 file").unwrap();
+
+        let (status, issues) = import_file(&request, &[], playable, &CancellationToken::new())
+            .await
+            .unwrap();
+
+        assert_eq!(status, "imported");
+        assert!(issues.is_empty(), "{issues:?}");
+
+        let (status, issues) =
+            import_file(&request, &[], broken.clone(), &CancellationToken::new())
+                .await
+                .unwrap();
+        let stored = media_catalog::existing_file(&pool, 1, ".", "broken.mp4")
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(status, "imported");
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.starts_with("Media could not be opened"))
+        );
+        assert_eq!(stored.validation_issues, Some(issues));
+        assert!(stored.thumbnail.is_none() && stored.vtt.is_none());
+        assert!(!stored.validation_complete);
+
+        let (status, issues) = import_file(&request, &[], broken, &CancellationToken::new())
+            .await
+            .unwrap();
+
+        assert_eq!(status, "updated");
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.starts_with("Media could not be opened"))
+        );
     }
 
     #[test]
@@ -835,6 +1434,8 @@ mod tests {
         let path = directory.path().join("small.mp4");
         fs::write(&path, "x").unwrap();
         let first = fingerprint(&path).unwrap().0;
+        assert_eq!(first.len(), 32);
+        assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
         fs::write(&path, "y").unwrap();
         assert_ne!(fingerprint(&path).unwrap().0, first);
     }

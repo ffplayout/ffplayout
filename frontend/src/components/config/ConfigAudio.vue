@@ -409,10 +409,7 @@ const edit = ref<AudioEdit>()
 const restartRequest = ref<Partial<Pick<Audio, 'loudness_scope' | 'program_layout'>>>()
 
 const programLayout = computed({
-    get: () =>
-        restartRequest.value?.program_layout
-        ?? edit.value?.saved.program_layout
-        ?? 'stereo',
+    get: () => restartRequest.value?.program_layout ?? edit.value?.saved.program_layout ?? 'stereo',
 
     set: (value: Audio['program_layout']) => {
         restartRequest.value = {
@@ -683,11 +680,7 @@ async function confirmRestart(confirmed: boolean) {
             />
             <label class="fieldset mt-5 max-w-30">
                 <span class="fieldset-legend">{{ t('audio.programLayout') }}</span>
-                <select
-                    class="select select-sm"
-                    v-model="programLayout"
-                    :disabled="applyingRestart"
-                >
+                <select class="select select-sm" v-model="programLayout" :disabled="applyingRestart">
                     <option value="mono" :disabled="configStore.playout.processing.stream_copy">Mono</option>
                     <option value="stereo">Stereo</option>
                     <option value="5.1" :disabled="configStore.playout.processing.stream_copy">5.1</option>

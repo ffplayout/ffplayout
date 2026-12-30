@@ -230,8 +230,14 @@ mod tests {
                 .contains("Checksum mismatch for ffplayout migration 1")
         );
 
-        storage::query("UPDATE _ff_migrations SET version = 99 WHERE version = ?1")
+        storage::query("UPDATE _ff_migrations SET checksum = ?1 WHERE version = ?2")
+            .bind(MIGRATIONS[0].checksum())
             .bind(INITIAL_SCHEMA_VERSION)
+            .execute(&pool)
+            .await
+            .unwrap();
+        storage::query("UPDATE _ff_migrations SET version = 99 WHERE version = ?1")
+            .bind(MIGRATIONS.last().unwrap().version)
             .execute(&pool)
             .await
             .unwrap();

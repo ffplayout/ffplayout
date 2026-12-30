@@ -137,6 +137,10 @@ fn av_duration_error(node: &Media) -> Option<String> {
         node.probe_audio.as_ref()?.audio.first()?.duration?
     };
 
+    av_duration_mismatch(video_duration, audio_duration)
+}
+
+pub(crate) fn av_duration_mismatch(video_duration: f64, audio_duration: f64) -> Option<String> {
     if !video_duration.is_finite() || !audio_duration.is_finite() {
         return None;
     }

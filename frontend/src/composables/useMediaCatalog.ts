@@ -1,5 +1,6 @@
 import { computed, shallowRef, ref, watch, type Ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 
 import { authFetch } from '@/composables/authFetch'
 import { useConfig } from '@/stores/config'
@@ -16,6 +17,8 @@ export interface CatalogFile {
     filename: string
     folder: string
     duration_ms: number | null
+    thumbnail: string | null
+    validation_issues: string[] | null
 }
 
 export interface AttributeType {
@@ -39,8 +42,8 @@ export interface CatalogFileDetail extends CatalogFile {
     width: number | null
     height: number | null
     size_bytes: number | null
+    created_at: number | null
     file_hash: string
-    thumbnail: string | null
     metadata: Record<string, unknown>
     attributes: (AttributeField & { value: unknown })[]
     entries: CatalogEntry[]
@@ -102,4 +105,11 @@ export function catalogValue(value: unknown): string {
     if (value == null || value === '') return '—'
     if (Array.isArray(value)) return value.length ? value.map(catalogValue).join(', ') : '—'
     return typeof value === 'object' ? JSON.stringify(value) : String(value)
+}
+
+export function useMediaDraftGuard(dirty: Ref<boolean>) {
+    const { t } = useI18n()
+    const confirmLeave = () => !dirty.value || window.confirm(t('mediaLibrary.discardChanges'))
+    onBeforeRouteLeave(confirmLeave)
+    onBeforeRouteUpdate(confirmLeave)
 }

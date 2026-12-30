@@ -109,9 +109,12 @@ onBeforeUnmount(() => {
         <p v-if="saved" role="status" class="text-success">{{ t('config.updatePlayoutSuccess') }}</p>
         <fieldset :disabled="busy || !loaded || auth.role === 'user'" class="grid gap-4">
             <label class="flex gap-2 items-center"
-                ><input v-model="form.add_logo" :disabled="form.stream_copy && !form.add_logo" type="checkbox" class="toggle" />{{
-                    t('graphicsPage.enableLogo')
-                }}</label
+                ><input
+                    v-model="form.add_logo"
+                    :disabled="form.stream_copy && !form.add_logo"
+                    type="checkbox"
+                    class="toggle"
+                />{{ t('graphicsPage.enableLogo') }}</label
             >
             <label class="fieldset"
                 ><span>{{ t('graphicsEditor.source') }}</span>

@@ -5,13 +5,17 @@ type FileAccessResponse = {
     expires_in_seconds: number
 }
 
-function fileUrl(channelId: number, path: string, access: string, storageRelative: boolean): string {
+function storageFileUrl(channelId: number, path: string, query: URLSearchParams): string {
     const encodedPath = encodeURIComponent(`/file/${channelId}/${path.replace(/^\/+/, '')}`).replace(/%2F/g, '/')
 
-    const query = new URLSearchParams({ access })
-    if (storageRelative) query.set('storage_relative', 'true')
-
     return `${encodedPath}?${query}`
+}
+
+export function fetchStorageImage(channelId: number, path: string, signal: AbortSignal): Promise<Blob> {
+    return authFetch<Blob>(storageFileUrl(channelId, path, new URLSearchParams({ storage_relative: 'true' })), {
+        signal,
+        responseType: 'blob',
+    })
 }
 
 export async function createFilePreviewUrl(
@@ -33,7 +37,10 @@ export async function createFilePreviewUrl(
         signal,
     })
 
-    return fileUrl(channelId, path, token.access, storageRelative)
+    const query = new URLSearchParams({ access: token.access })
+    if (storageRelative) query.set('storage_relative', 'true')
+
+    return storageFileUrl(channelId, path, query)
 }
 
 /** Playlist paths are storage-relative; browser names also include its current folder. */

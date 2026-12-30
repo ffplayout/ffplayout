@@ -3,7 +3,8 @@ type Output = PlayoutConfigExt['output']
 export function hasConfiguredCopyLadder(output: Output) {
     return (
         output.mode === 'hls' &&
-        (output.muxer_options.hls_copy_source_variants === '1' || output.muxer_options.hls_copy_fixed_profile === '1') &&
+        (output.muxer_options.hls_copy_source_variants === '1' ||
+            output.muxer_options.hls_copy_fixed_profile === '1') &&
         output.muxer_options.hls_copy_transcode_fallback === '1'
     )
 }

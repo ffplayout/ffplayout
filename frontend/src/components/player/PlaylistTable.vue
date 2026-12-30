@@ -68,7 +68,10 @@ const activeRowIndex = computed(() => {
         (saved.infinit ? '' : broadcastPosition(Date.now(), configStore.timezone, saved.startInSec ?? 0).date)
     const index = currentIndex.value
 
-    return listDate.value === activeDate && Number.isInteger(index) && index >= 0 && index < playlistStore.playlist.length
+    return listDate.value === activeDate &&
+        Number.isInteger(index) &&
+        index >= 0 &&
+        index < playlistStore.playlist.length
         ? index
         : -1
 })
@@ -231,7 +234,6 @@ async function getPlaylist(replaceDraft = false) {
     if (generation !== loadGeneration) return
 
     scrollPending.value = true
-
 }
 
 function selectItem(uid: string, event: MouseEvent) {

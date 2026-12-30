@@ -95,6 +95,18 @@ pub async fn latest_catalog_import(
     ))
 }
 
+pub async fn active_catalog_import(
+    State(state): State<AppState>,
+    Path(channel): Path<i32>,
+    user: AuthUser,
+    details: AuthDetails<Role>,
+) -> Result<Json<Option<crate::file::catalog_import::ImportResume>>, ServiceError> {
+    ensure_any_authority(&details, &[&Role::GlobalAdmin, &Role::ChannelAdmin])?;
+    user.ensure_channel_or_admin(channel)?;
+
+    Ok(Json(state.catalog_imports.active(channel, user.id)))
+}
+
 #[derive(Deserialize)]
 pub struct Cursor {
     #[serde(default)]
@@ -110,12 +122,7 @@ pub async fn catalog_import_events(
 ) -> Result<impl IntoResponse, ServiceError> {
     ensure_any_authority(&details, &[&Role::GlobalAdmin, &Role::ChannelAdmin])?;
     user.ensure_channel_or_admin(channel)?;
-    let job = Uuid::parse_str(&id)
-        .ok()
-        .and_then(|id| state.catalog_imports.get(id))
-        .filter(|job| job.channel == channel)
-        .ok_or_else(|| ServiceError::BadRequest("Unknown media import".into()))?;
-    user.ensure_self_or_admin(job.user)?;
+    let job = import_job(&state, channel, &id, &user)?;
 
     let revision = job.subscribe();
     let events = stream::unfold(
@@ -147,4 +154,33 @@ pub async fn catalog_import_events(
         },
     );
     Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(Duration::from_secs(10))))
+}
+
+pub async fn cancel_catalog_import(
+    State(state): State<AppState>,
+    Path((channel, id)): Path<(i32, String)>,
+    user: AuthUser,
+    details: AuthDetails<Role>,
+) -> Result<axum::http::StatusCode, ServiceError> {
+    ensure_any_authority(&details, &[&Role::GlobalAdmin, &Role::ChannelAdmin])?;
+    user.ensure_channel_or_admin(channel)?;
+    import_job(&state, channel, &id, &user)?.cancel();
+
+    Ok(axum::http::StatusCode::ACCEPTED)
+}
+
+fn import_job(
+    state: &AppState,
+    channel: i32,
+    id: &str,
+    user: &AuthUser,
+) -> Result<std::sync::Arc<crate::file::catalog_import::ImportJob>, ServiceError> {
+    let job = Uuid::parse_str(id)
+        .ok()
+        .and_then(|id| state.catalog_imports.get(id))
+        .filter(|job| job.channel == channel)
+        .ok_or_else(|| ServiceError::BadRequest("Unknown media import".into()))?;
+    user.ensure_self_or_admin(job.user)?;
+
+    Ok(job)
 }

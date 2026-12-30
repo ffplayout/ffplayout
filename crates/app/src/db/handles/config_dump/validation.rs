@@ -106,7 +106,9 @@ pub(super) async fn validate(
 }
 
 fn validate_media_paths(dump: &ConfigDump) -> Result<(), ProcessError> {
-    use crate::db::handles::media_catalog::{valid_filename, valid_relative_path};
+    use crate::db::handles::media_catalog::{
+        valid_excluded_folder, valid_filename, valid_relative_path,
+    };
 
     if dump.tables["media_sources"].iter().any(|row| {
         !row["path"]
@@ -115,9 +117,23 @@ fn validate_media_paths(dump: &ConfigDump) -> Result<(), ProcessError> {
     }) {
         return Err(invalid("Invalid media source folder"));
     }
+    for row in &dump.tables["config_media"] {
+        let folders: Vec<String> =
+            serde_json::from_str(row["excluded_folders"].as_str().unwrap_or_default())
+                .map_err(|_| invalid("Invalid media import exclusions"))?;
+        if folders.len() > 100 || folders.iter().any(|folder| !valid_excluded_folder(folder)) {
+            return Err(invalid("Invalid media import exclusions"));
+        }
+    }
+
     for file in &dump.tables["media_files"] {
         if !file["filename"].as_str().is_some_and(valid_filename) {
             return Err(invalid("Invalid media filename"));
+        }
+        if let Some(date) = file["created_at"].as_i64()
+            && jiff::Timestamp::from_millisecond(date).is_err()
+        {
+            return Err(invalid("Invalid media creation date"));
         }
         for (field, dir) in [
             ("thumbnail_path", "00-thumbnails/"),

@@ -3,7 +3,10 @@ import { test } from 'node:test'
 import { maxRepeatedPlaylistEntries, repeatedPlaylistSize } from '../playlistRepeat.ts'
 
 test('counts full cycles and only the clips needed from the final cycle', () => {
-    const clips = [{ in: 3, out: 7 }, { in: 2, out: 4 }]
+    const clips = [
+        { in: 3, out: 7 },
+        { in: 2, out: 4 },
+    ]
     assert.equal(repeatedPlaylistSize(clips, 12), 4)
     assert.equal(repeatedPlaylistSize(clips, 13), 5)
 })

@@ -52,6 +52,12 @@ const router = createRouter({
             children: [
                 { path: '', name: 'media', component: () => import('@/components/media/FileBrowser.vue') },
                 {
+                    path: 'filename-rules',
+                    name: 'media-filename-rules',
+                    component: () => import('@/components/media/FilenameRules.vue'),
+                    meta: { roles: ['global_admin', 'channel_admin'] },
+                },
+                {
                     path: 'catalog',
                     name: 'media-catalog',
                     component: () => import('@/components/media/MediaCatalog.vue'),

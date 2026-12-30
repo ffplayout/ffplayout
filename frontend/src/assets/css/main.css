@@ -104,6 +104,19 @@
     --shadow-glow: 0 0 10px rgba(0, 0, 0, 0.3);
 }
 
+.media-ui {
+    --media-blue: light-dark(#095fbb, #83bfff);
+    --media-selection: color-mix(in srgb, var(--media-blue) 13%, transparent);
+    --media-line: color-mix(in srgb, var(--color-base-content) 12%, transparent);
+    --media-surface: color-mix(in srgb, var(--color-base-200) 60%, var(--color-base-100));
+
+    & .media-panel {
+        border: 1px solid var(--media-line);
+        border-radius: 0.875rem;
+        background: var(--media-surface);
+    }
+}
+
 /* daisyUI paints the current menu item with the dark neutral color, unreadable under dark text. */
 [data-theme='ffp-light'] .navbar .menu {
     --menu-active-bg: var(--color-base-300);

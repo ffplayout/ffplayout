@@ -316,7 +316,13 @@ async function onSubmitPlayout() {
                         {{ t('config.processingHelp') }}
                     </div>
                 </label>
-                <fieldset v-if="configStore.playout.program && (!configStore.playout.processing.stream_copy || configuredCopyLadder)" class="fieldset grid gap-3 sm:grid-cols-3">
+                <fieldset
+                    v-if="
+                        configStore.playout.program &&
+                        (!configStore.playout.processing.stream_copy || configuredCopyLadder)
+                    "
+                    class="fieldset grid gap-3 sm:grid-cols-3"
+                >
                     <legend class="fieldset-legend">{{ t('config.programFormat') }}</legend>
                     <label v-for="field in ['width', 'height'] as const" :key="field" class="fieldset">
                         <span class="fieldset-legend">{{ t(`config.${field}`) }}</span>
@@ -343,7 +349,14 @@ async function onSubmitPlayout() {
 
                 <fieldset class="fieldset mt-2 rounded-box w-full">
                     <label class="fieldset-label text-base-content">
-                        <input v-model="configStore.playout.processing.vtt_enable" :disabled="configStore.playout.processing.stream_copy && !configStore.playout.processing.vtt_enable" type="checkbox" class="checkbox" />
+                        <input
+                            v-model="configStore.playout.processing.vtt_enable"
+                            :disabled="
+                                configStore.playout.processing.stream_copy && !configStore.playout.processing.vtt_enable
+                            "
+                            type="checkbox"
+                            class="checkbox"
+                        />
                         {{ t('config.enableVtt') }}
                     </label>
                     <p class="fieldset-label items-baseline">{{ t('config.processingVTTEnable') }}</p>
@@ -576,7 +589,9 @@ async function onSubmitPlayout() {
         :show="true"
         :modal-action="confirmStreamCopy"
     >
-        <p>{{ t(hasCopyDestination(copyConfirmation) ? 'config.streamCopyConfirm' : 'config.streamCopyNeedsOutput') }}</p>
+        <p>
+            {{ t(hasCopyDestination(copyConfirmation) ? 'config.streamCopyConfirm' : 'config.streamCopyNeedsOutput') }}
+        </p>
         <ul v-if="copyConflicts.length" class="mt-3 list-disc ps-5">
             <li v-for="reason in copyConflicts" :key="reason">{{ t(`config.streamCopyConflicts.${reason}`) }}</li>
         </ul>

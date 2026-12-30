@@ -336,6 +336,43 @@ export default {
         cuts: 'Schnitte',
     },
     mediaLibrary: {
+        exclusionSaveFailed: 'Dateinamenregeln gespeichert. Ordnerausschlüsse konnten nicht gespeichert werden. {error}',
+        discardChanges: 'Ungespeicherte Änderungen verwerfen?',
+        fileDate: 'Dateidatum',
+        editFile: 'Katalogeintrag bearbeiten',
+        deleteFileConfirm: 'Diesen Eintrag aus dem Katalog entfernen? Die Mediendatei bleibt auf dem Datenträger.',
+        deleteDefinitionConfirm:
+            'Diese Definition samt Werten, Medienzuordnungen und Verweisen in Importregeln löschen?',
+        removeTypeFieldConfirm:
+            'Beim Speichern wird das Feld samt Werten aus den Einträgen dieses Typs entfernt. Fortfahren?',
+        cancelImport: 'Import abbrechen',
+        clearSearch: 'Suche leeren',
+        importSettings: 'Importeinstellungen',
+        excludedFolders: 'Ausgeschlossene Ordner',
+        reservedFolders: 'Immer ausgeschlossen',
+        excludedFoldersHelp:
+            'Ein Pfad pro Zeile, relativ zum Speicherstamm. * und ? sind Platzhalter in Ordnernamen, etwa 00-* oder Archiv/20??. Unterordner werden ebenfalls ausgeschlossen.',
+        editAttribute: 'Bearbeiten',
+        choices: 'Auswahlwerte (einer pro Zeile)',
+        extraction: 'Dateinamenregeln',
+        ruleHelp:
+            'Die erste passende Regel gilt für den Dateinamen ohne Endung. Ordne benannte Regex-Gruppen Katalogfeldern oder Attributen zu.',
+        rule: 'Regel {index}',
+        pattern: 'Regulärer Ausdruck',
+        capture: 'Gruppe',
+        target: 'Ziel',
+        separator: 'Listentrennzeichen',
+        addMapping: 'Zuordnung hinzufügen',
+        addRule: 'Regel hinzufügen',
+        moveUp: 'Nach oben',
+        moveDown: 'Nach unten',
+        saved: 'Gespeichert',
+        duplicateGroup: 'Die Gruppe {name} wurde doppelt zugeordnet.',
+        createAttribute: 'Attribut erstellen',
+        definitionKind: 'Definition',
+        addField: 'Feld hinzufügen',
+        description: 'Beschreibung',
+        validationIssues: 'Probleme bei der Medienprüfung',
         browser: 'Dateibrowser',
         catalog: 'Medienkatalog',
         attributes: 'Attribute',
@@ -367,6 +404,8 @@ export default {
         catalogClose: 'Schließen',
         catalogReconnect: 'Erneut verbinden',
         catalogStatus: {
+            removed: 'Aus dem Katalog entfernt',
+            cancelled: 'Import abgebrochen',
             imported: 'Importiert',
             updated: 'Aktualisiert',
             exists: 'Bereits vorhanden',
@@ -605,23 +644,32 @@ export default {
         mail: 'E-Mail',
         logging: 'Protokollierung',
         input: 'Eingabe',
-        hlsCopyDisableFallbackConfirm: 'Transkodierung als Fallback ausschalten und inkompatible HLS-Varianten, Encoder- und Audioeinstellungen entfernen?',
+        hlsCopyDisableFallbackConfirm:
+            'Transkodierung als Fallback ausschalten und inkompatible HLS-Varianten, Encoder- und Audioeinstellungen entfernen?',
         hlsCopyFixedProfile: 'Ausgabeprofil festlegen',
         hlsCopyFixedProfileHelp: 'Verwendet die Video- und Audioeinstellungen dieses Ausgangs für die Transkodierung.',
         hlsCopySourceVariants: 'HLS-Quellvarianten übernehmen',
-        hlsCopySourceVariantsHelp: 'Erfordert lokale oder per HTTP(S) erreichbare fMP4- oder MPEG-TS-Master mit übereinstimmenden Varianten und höchstens einer gemeinsamen Audiospur.',
+        hlsCopySourceVariantsHelp:
+            'Erfordert lokale oder per HTTP(S) erreichbare fMP4- oder MPEG-TS-Master mit übereinstimmenden Varianten und höchstens einer gemeinsamen Audiospur.',
         hlsCopyAudioRenditions: 'Zusätzliche HLS-Audiospuren',
-        hlsCopyAudioRenditionsHelp: 'Wähle die Quellspuren anhand ihrer Nummer. Fehlt eine Spur, spielt sie für diesen Clip Stille.',
+        hlsCopyAudioRenditionsHelp:
+            'Wähle die Quellspuren anhand ihrer Nummer. Fehlt eine Spur, spielt sie für diesen Clip Stille.',
         hlsCopyAudioSourceTrack: 'Nummer der Quell-Audiospur',
         hlsCopyAddAudioRendition: 'Audiospur hinzufügen',
-        hlsConfiguredCopyLadderHelp: 'Sind beide Optionen aktiv, bestimmen die Ausgabeeinstellungen die Varianten. Passende HLS-Master werden kopiert, andere Clips transkodiert.',
+        hlsConfiguredCopyLadderHelp:
+            'Sind beide Optionen aktiv, bestimmen die Ausgabeeinstellungen die Varianten. Passende HLS-Master werden kopiert, andere Clips transkodiert.',
         hlsCopyTranscodeFallback: 'Inkompatible Clips neu kodieren',
-        hlsCopyTranscodeFallbackHelp: 'Erfordert eine native HLS-Ausgabe. Unterstützt H.264, HEVC oder AV1 mit AAC oder Opus in Mono oder Stereo.',
-        streamCopyTranscodeFallbackHelp: 'Erfordert eine einzelne RTMP-, SRT- oder UDP-Ausgabe. Bei geänderten Codec-Parametern wird die Verbindung neu geöffnet.',
+        hlsCopyTranscodeFallbackHelp:
+            'Erfordert eine native HLS-Ausgabe. Unterstützt H.264, HEVC oder AV1 mit AAC oder Opus in Mono oder Stereo.',
+        streamCopyTranscodeFallbackHelp:
+            'Erfordert eine einzelne RTMP-, SRT- oder UDP-Ausgabe. Bei geänderten Codec-Parametern wird die Verbindung neu geöffnet.',
         hlsCopyCodecSwitch: 'Codecwechsel zulassen',
-        hlsCopyCodecSwitchHelp: 'Erfordert fMP4 mit eingebettetem Audio. Der Player muss beide Codecs und den Wechsel unterstützen.',
-        streamCopyNeedsOutput: 'Aktiviere einen HLS- oder Stream-Ausgang mit gültigem Ziel, bevor du den Kopiermodus einschaltest.',
-        streamCopyConfirm: 'Sollen diese Einstellungen automatisch angepasst werden? Speichere anschließend die Änderungen.',
+        hlsCopyCodecSwitchHelp:
+            'Erfordert fMP4 mit eingebettetem Audio. Der Player muss beide Codecs und den Wechsel unterstützen.',
+        streamCopyNeedsOutput:
+            'Aktiviere einen HLS- oder Stream-Ausgang mit gültigem Ziel, bevor du den Kopiermodus einschaltest.',
+        streamCopyConfirm:
+            'Sollen diese Einstellungen automatisch angepasst werden? Speichere anschließend die Änderungen.',
         streamCopyConflicts: {
             overlays: 'Logo-, Text- oder WebVTT-Einblendungen',
             programAudio: 'Programmlautstärke, Lautheitsverarbeitung oder Kanallayout',
@@ -642,7 +690,8 @@ export default {
         streamCopyClearOptions: 'Encoder- und Audiospuroptionen entfernen',
         streamCopyClearAudioTracks: 'Audiospuroptionen entfernen',
         streamCopyAudioTrack: 'Nummer der Quell-Audiospur',
-        streamCopyHelp: 'Medien aus einer Playlist oder einem Ordner ohne Neukodierung umpacken. Varianten und Transkodierung lassen sich bei nativem HLS konfigurieren.',
+        streamCopyHelp:
+            'Medien aus einer Playlist oder einem Ordner ohne Neukodierung umpacken. Varianten und Transkodierung lassen sich bei nativem HLS konfigurieren.',
         processing: 'Verarbeitung',
         ingest: 'Live-Eingang',
         playlist: 'Wiedergabeliste',
@@ -749,7 +798,8 @@ export default {
         generalSettings: 'Allgemeine Einstellungen',
         ingestLogLevel: 'Ingest-Log-Level',
         moqCanvas2d: 'Canvas2D für die Vorschau verwenden',
-        moqCanvas2dHelp: 'Aktiviere Canvas2D, wenn das Vorschaubild flackert oder kurz schwarz wird. Die Änderung greift beim nächsten Laden des Players.',
+        moqCanvas2dHelp:
+            'Aktiviere Canvas2D, wenn das Vorschaubild flackert oder kurz schwarz wird. Die Änderung greift beim nächsten Laden des Players.',
         moqPublicPlayer: 'Öffentlichen Player erlauben',
         moqPublicPlayerHelp:
             'Jeder mit dem Link kann diesen Kanal ohne Anmeldung ansehen. Der Zugriff ist standardmäßig aus; Speichern übernimmt die Freigabe sofort. Bei aktivierter Freigabe läuft die MoQ-Ausgabe auch ohne Zuschauer dauerhaft.',
@@ -774,8 +824,10 @@ export default {
         moqAudioSource: 'Audioquelle für MoQ',
         moqInheritAudio: 'Audio der Quellausgabe übernehmen',
         moqEncodeAudio: 'Audio separat für MoQ encodieren',
-        moqIncompatibleSourceAudio: 'MoQ unterstützt den Audio-Codec der Quellausgabe nicht. Wähle „Audio separat für MoQ encodieren“.',
-        moqAacLcProbeFailed: 'Der Browser konnte die AAC-LC-Testprobe nicht decodieren. Falls es in der MoQ-Vorschau Tonprobleme gibt, wähle Opus.',
+        moqIncompatibleSourceAudio:
+            'MoQ unterstützt den Audio-Codec der Quellausgabe nicht. Wähle „Audio separat für MoQ encodieren“.',
+        moqAacLcProbeFailed:
+            'Der Browser konnte die AAC-LC-Testprobe nicht decodieren. Falls es in der MoQ-Vorschau Tonprobleme gibt, wähle Opus.',
         encodingSourceHelp:
             'Die ausgewählte Quelle liefert Auflösung, Codecs und Bitraten. Eigene Kodierungseinstellungen werden ausgeblendet. Neue Ausgaben zuerst speichern, damit sie als Quelle auswählbar sind.',
         outputSharingHelp:

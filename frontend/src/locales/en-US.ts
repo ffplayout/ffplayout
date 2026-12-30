@@ -333,6 +333,42 @@ export default {
         cuts: 'Cuts',
     },
     mediaLibrary: {
+        exclusionSaveFailed: 'Filename rules saved. Could not save folder exclusions. {error}',
+        discardChanges: 'Discard unsaved changes?',
+        fileDate: 'File date',
+        editFile: 'Edit catalog entry',
+        deleteFileConfirm: 'Remove this entry from the catalog? The media file stays on disk.',
+        deleteDefinitionConfirm:
+            'Delete this definition and its stored values, media links, and references in import rules?',
+        removeTypeFieldConfirm: 'Saving will remove this field and its values from entries of this type. Continue?',
+        cancelImport: 'Cancel import',
+        clearSearch: 'Clear search',
+        importSettings: 'Import settings',
+        excludedFolders: 'Excluded folders',
+        reservedFolders: 'Always excluded',
+        excludedFoldersHelp:
+            'One path per line, relative to storage. Use * or ? in folder names, for example 00-* or Archive/20??. Subfolders are included.',
+        editAttribute: 'Edit',
+        choices: 'Choices (one per line)',
+        extraction: 'Filename rules',
+        ruleHelp:
+            'The first matching rule applies to the filename without its extension. Map named regex groups to catalog fields or attributes.',
+        rule: 'Rule {index}',
+        pattern: 'Regular expression',
+        capture: 'Capture group',
+        target: 'Destination',
+        separator: 'List separator',
+        addMapping: 'Add mapping',
+        addRule: 'Add rule',
+        moveUp: 'Move up',
+        moveDown: 'Move down',
+        saved: 'Saved',
+        duplicateGroup: 'Capture group {name} is mapped twice.',
+        createAttribute: 'Create attribute',
+        definitionKind: 'Definition',
+        addField: 'Add field',
+        description: 'Description',
+        validationIssues: 'Media validation issues',
         browser: 'File browser',
         catalog: 'Media catalog',
         attributes: 'Attributes',
@@ -364,6 +400,8 @@ export default {
         catalogClose: 'Close',
         catalogReconnect: 'Reconnect',
         catalogStatus: {
+            removed: 'Removed from catalog',
+            cancelled: 'Import cancelled',
             imported: 'Imported',
             updated: 'Updated',
             exists: 'Already present',
@@ -596,21 +634,27 @@ export default {
         mail: 'Email',
         logging: 'Logging',
         input: 'Input',
-        hlsCopyDisableFallbackConfirm: 'Turn off transcoding fallback and remove incompatible HLS variants, encoder settings and audio options?',
+        hlsCopyDisableFallbackConfirm:
+            'Turn off transcoding fallback and remove incompatible HLS variants, encoder settings and audio options?',
         hlsCopyFixedProfile: 'Use configured output profile',
         hlsCopyFixedProfileHelp: 'Use the video and audio settings of this output for transcoding.',
         hlsCopySourceVariants: 'Keep HLS source variants',
-        hlsCopySourceVariantsHelp: 'Requires a local or HTTP(S) fMP4 or MPEG-TS master with matching variants and at most one shared audio rendition.',
+        hlsCopySourceVariantsHelp:
+            'Requires a local or HTTP(S) fMP4 or MPEG-TS master with matching variants and at most one shared audio rendition.',
         hlsCopyAudioRenditions: 'Additional HLS audio tracks',
         hlsCopyAudioRenditionsHelp: 'Choose source tracks by number. A missing track plays silence for that clip.',
         hlsCopyAudioSourceTrack: 'Source audio track number',
         hlsCopyAddAudioRendition: 'Add audio track',
-        hlsConfiguredCopyLadderHelp: 'With both options enabled, the output settings define the variants. Matching HLS masters are copied and other clips are transcoded.',
+        hlsConfiguredCopyLadderHelp:
+            'With both options enabled, the output settings define the variants. Matching HLS masters are copied and other clips are transcoded.',
         hlsCopyTranscodeFallback: 'Transcode incompatible clips',
-        hlsCopyTranscodeFallbackHelp: 'Requires one native HLS output. Supported profiles use H.264, HEVC or AV1 with mono or stereo AAC or Opus.',
-        streamCopyTranscodeFallbackHelp: 'Requires a single RTMP, SRT, or UDP output. The connection reopens when codec parameters change.',
+        hlsCopyTranscodeFallbackHelp:
+            'Requires one native HLS output. Supported profiles use H.264, HEVC or AV1 with mono or stereo AAC or Opus.',
+        streamCopyTranscodeFallbackHelp:
+            'Requires a single RTMP, SRT, or UDP output. The connection reopens when codec parameters change.',
         hlsCopyCodecSwitch: 'Allow codec changes',
-        hlsCopyCodecSwitchHelp: 'Requires fMP4 with muxed audio. Playback depends on the client supporting both codecs and switching between them.',
+        hlsCopyCodecSwitchHelp:
+            'Requires fMP4 with muxed audio. Playback depends on the client supporting both codecs and switching between them.',
         streamCopyNeedsOutput: 'Enable an HLS or stream output with a valid destination before turning on stream copy.',
         streamCopyConfirm: 'Adjust these settings automatically? Save to apply the changes.',
         streamCopyConflicts: {
@@ -633,7 +677,8 @@ export default {
         streamCopyClearOptions: 'Clear encoder and audio track options',
         streamCopyClearAudioTracks: 'Clear audio track options',
         streamCopyAudioTrack: 'Source audio track number',
-        streamCopyHelp: 'Repackage media from a playlist or folder without re-encoding. Native HLS offers configurable variants and transcoding.',
+        streamCopyHelp:
+            'Repackage media from a playlist or folder without re-encoding. Native HLS offers configurable variants and transcoding.',
         processing: 'Processing',
         ingest: 'Ingest',
         playlist: 'Playlist',
@@ -736,7 +781,8 @@ export default {
         generalSettings: 'General settings',
         ingestLogLevel: 'Ingest log level',
         moqCanvas2d: 'Use Canvas2D for the preview',
-        moqCanvas2dHelp: 'Enable Canvas2D if the preview flickers or briefly goes black. The change applies the next time the player loads.',
+        moqCanvas2dHelp:
+            'Enable Canvas2D if the preview flickers or briefly goes black. The change applies the next time the player loads.',
         moqPublicPlayer: 'Allow public player',
         moqPublicPlayerHelp:
             'Anyone with the link can watch this channel without signing in. Access is disabled by default; saving applies this permission immediately. While public access is enabled, the MoQ output runs continuously even without viewers.',
@@ -762,7 +808,8 @@ export default {
         moqInheritAudio: 'Reuse audio from the source output',
         moqEncodeAudio: 'Encode separate audio for MoQ',
         moqIncompatibleSourceAudio: 'The source audio codec is unsupported by MoQ. Choose separate audio encoding.',
-        moqAacLcProbeFailed: 'The AAC-LC test sample could not be decoded in this browser. If the MoQ preview has audio problems, choose Opus.',
+        moqAacLcProbeFailed:
+            'The AAC-LC test sample could not be decoded in this browser. If the MoQ preview has audio problems, choose Opus.',
         encodingSourceHelp:
             'A selected source supplies resolution, codecs and bitrates. Own encoding settings are hidden. Save new outputs before selecting them as sources.',
         outputSharingHelp:

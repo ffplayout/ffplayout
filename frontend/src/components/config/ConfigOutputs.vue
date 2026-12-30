@@ -232,10 +232,13 @@ onUnmounted(() => {
                     <p v-if="runtime(item)?.runtime_stream_copy" class="text-sm mb-3">
                         {{ t('config.streamCopy') }}
                         <span v-if="runtime(item)?.runtime_copy_tracks">
-                            · {{ runtime(item)?.runtime_copy_tracks?.video_codec }}
-                            #{{ runtime(item)?.runtime_copy_tracks?.video_stream_index }}
-                            · {{ t('config.streamCopyAudioTrack') }} {{ runtime(item)?.runtime_copy_tracks?.audio_track }}
-                            ({{ runtime(item)?.runtime_copy_tracks?.audio_codec }})
+                            · {{ runtime(item)?.runtime_copy_tracks?.video_codec }} #{{
+                                runtime(item)?.runtime_copy_tracks?.video_stream_index
+                            }}
+                            · {{ t('config.streamCopyAudioTrack') }}
+                            {{ runtime(item)?.runtime_copy_tracks?.audio_track }} ({{
+                                runtime(item)?.runtime_copy_tracks?.audio_codec
+                            }})
                         </span>
                     </p>
                     <button

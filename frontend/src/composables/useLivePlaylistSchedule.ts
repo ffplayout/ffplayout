@@ -27,9 +27,10 @@ export function useLivePlaylistSchedule(
         const config = options()
         if (!config.active || loadedDate.value !== schedule.value.date) return undefined
         if (!config.channel) return undefined
-        const elapsed = config.infinite && loopStart.value !== undefined
-            ? Math.max(0, (tick.value + serverOffset.value - loopStart.value) / 1000)
-            : schedule.value.elapsed
+        const elapsed =
+            config.infinite && loopStart.value !== undefined
+                ? Math.max(0, (tick.value + serverOffset.value - loopStart.value) / 1000)
+                : schedule.value.elapsed
         const position = scheduledClipAt(program.value, elapsed, config.length, config.infinite)
         return position ? { ...position, channel: config.channel, date: fileDate.value } : undefined
     })

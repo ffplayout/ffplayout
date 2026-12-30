@@ -22,10 +22,10 @@ async function discoverInputs(backend: string) {
 
     discovering.value = true
     try {
-        const sources = await authFetch<[string, string][]>(
-            `/api/playout/inputs/${id}/${backend}`,
-            { method: 'GET', headers: authStore.authHeader },
-        )
+        const sources = await authFetch<[string, string][]>(`/api/playout/inputs/${id}/${backend}`, {
+            method: 'GET',
+            headers: authStore.authHeader,
+        })
         if (configStore.channels[configStore.i]?.id === id) captureSources.value[backend] = sources
     } catch (error) {
         indexStore.msgAlert('error', error instanceof Error ? error.message : String(error), 3)
@@ -77,7 +77,11 @@ function changeLiveBackend(index: number) {
     if (!listener) return
 
     const device = deviceBackend(listener.backend)
-    listener.identifier = device ? '' : listener.backend === 'srt' ? 'srt://127.0.0.1:9000' : 'rtmp://127.0.0.1:1936/live/stream'
+    listener.identifier = device
+        ? ''
+        : listener.backend === 'srt'
+          ? 'srt://127.0.0.1:9000'
+          : 'rtmp://127.0.0.1:1936/live/stream'
     if (device) listener.auto_takeover = false
     listener.options = {}
     listener.demuxer_options = {}
@@ -195,7 +199,12 @@ async function onSubmitPlayout() {
                 >
                     <div class="flex items-center justify-between gap-3">
                         <label class="fieldset-label text-base-content">
-                            <input v-model="listener.enabled" :disabled="configStore.playout.processing.stream_copy && !listener.enabled" type="checkbox" class="checkbox" />
+                            <input
+                                v-model="listener.enabled"
+                                :disabled="configStore.playout.processing.stream_copy && !listener.enabled"
+                                type="checkbox"
+                                class="checkbox"
+                            />
                             {{ t('config.liveListenerEnabled') }}
                         </label>
                         <button type="button" class="btn btn-ghost btn-sm" @click="removeLiveListener(index)">
@@ -221,7 +230,9 @@ async function onSubmitPlayout() {
                         <input v-model="listener.auto_takeover" type="checkbox" class="toggle toggle-primary" />
                         <span>{{ t('config.ingestAutoTakeover') }}</span>
                     </label>
-                    <p v-if="!deviceBackend(listener.backend)" class="text-sm mb-4 text-base-content/70">{{ t('config.ingestAutoTakeoverHelp') }}</p>
+                    <p v-if="!deviceBackend(listener.backend)" class="text-sm mb-4 text-base-content/70">
+                        {{ t('config.ingestAutoTakeoverHelp') }}
+                    </p>
                     <div class="grid gap-3 md:grid-cols-2">
                         <label class="fieldset">
                             <span class="fieldset-legend">{{ t('config.liveListenerName') }}</span>
@@ -236,12 +247,26 @@ async function onSubmitPlayout() {
                             >
                                 <option value="rtmp">RTMP</option>
                                 <option value="srt">SRT</option>
-                                <option v-if="configStore.outputCodecs.ndi_available || listener.backend === 'ndi'" value="ndi">NDI</option>
-                                <option v-if="configStore.outputCodecs.decklink_available || listener.backend === 'decklink'" value="decklink">DeckLink</option>
+                                <option
+                                    v-if="configStore.outputCodecs.ndi_available || listener.backend === 'ndi'"
+                                    value="ndi"
+                                >
+                                    NDI
+                                </option>
+                                <option
+                                    v-if="
+                                        configStore.outputCodecs.decklink_available || listener.backend === 'decklink'
+                                    "
+                                    value="decklink"
+                                >
+                                    DeckLink
+                                </option>
                             </select>
                         </label>
                         <div v-if="deviceBackend(listener.backend)" class="fieldset">
-                            <label class="fieldset-legend" :for="`capture-source-${index}`">{{ t('config.captureSource') }}</label>
+                            <label class="fieldset-legend" :for="`capture-source-${index}`">{{
+                                t('config.captureSource')
+                            }}</label>
                             <div class="flex gap-2">
                                 <input
                                     :id="`capture-source-${index}`"

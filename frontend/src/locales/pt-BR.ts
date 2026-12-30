@@ -336,6 +336,43 @@ export default {
         cuts: 'Cortes',
     },
     mediaLibrary: {
+        exclusionSaveFailed: 'Regras de nome de arquivo salvas. Não foi possível salvar as exclusões de pastas. {error}',
+        discardChanges: 'Descartar alterações não salvas?',
+        fileDate: 'Data do arquivo',
+        editFile: 'Editar item do catálogo',
+        deleteFileConfirm: 'Remover este item do catálogo? O arquivo de mídia permanece no disco.',
+        deleteDefinitionConfirm:
+            'Excluir esta definição, seus valores, vínculos e referências nas regras de importação?',
+        removeTypeFieldConfirm:
+            'Ao salvar, este campo e seus valores serão removidos dos registros deste tipo. Continuar?',
+        cancelImport: 'Cancelar importação',
+        clearSearch: 'Limpar busca',
+        importSettings: 'Configurações de importação',
+        excludedFolders: 'Pastas excluídas',
+        reservedFolders: 'Sempre excluídas',
+        excludedFoldersHelp:
+            'Um caminho por linha, relativo à raiz. Use * ou ? nos nomes, por exemplo 00-* ou Arquivo/20??. As subpastas também são excluídas.',
+        editAttribute: 'Editar',
+        choices: 'Opções (uma por linha)',
+        extraction: 'Regras de nomes de arquivo',
+        ruleHelp:
+            'A primeira regra correspondente se aplica ao nome sem extensão. Associe os grupos nomeados a campos ou atributos do catálogo.',
+        rule: 'Regra {index}',
+        pattern: 'Expressão regular',
+        capture: 'Grupo de captura',
+        target: 'Destino',
+        separator: 'Separador da lista',
+        addMapping: 'Adicionar associação',
+        addRule: 'Adicionar regra',
+        moveUp: 'Mover para cima',
+        moveDown: 'Mover para baixo',
+        saved: 'Salvo',
+        duplicateGroup: 'O grupo {name} foi associado duas vezes.',
+        createAttribute: 'Criar atributo',
+        definitionKind: 'Definição',
+        addField: 'Adicionar campo',
+        description: 'Descrição',
+        validationIssues: 'Problemas na validação de mídia',
         browser: 'Navegador de arquivos',
         catalog: 'Catálogo de mídia',
         attributes: 'Atributos',
@@ -367,6 +404,8 @@ export default {
         catalogClose: 'Fechar',
         catalogReconnect: 'Reconectar',
         catalogStatus: {
+            removed: 'Removido do catálogo',
+            cancelled: 'Importação cancelada',
             imported: 'Importado',
             updated: 'Atualizado',
             exists: 'Já existente',
@@ -610,27 +649,35 @@ export default {
         mail: 'Email',
         logging: 'Registro',
         input: 'Entrada',
-        hlsCopyDisableFallbackConfirm: 'Desativar a transcodificação de fallback e remover variantes HLS e configurações incompatíveis de codificação e áudio?',
+        hlsCopyDisableFallbackConfirm:
+            'Desativar a transcodificação de fallback e remover variantes HLS e configurações incompatíveis de codificação e áudio?',
         hlsCopyFixedProfile: 'Usar o perfil de saída configurado',
         hlsCopyFixedProfileHelp: 'Usa as configurações de vídeo e áudio desta saída para a transcodificação.',
         hlsCopySourceVariants: 'Manter variantes HLS da fonte',
-        hlsCopySourceVariantsHelp: 'Requer playlists mestras fMP4 ou MPEG-TS locais ou via HTTP(S), com variantes compatíveis e no máximo uma faixa de áudio compartilhada.',
+        hlsCopySourceVariantsHelp:
+            'Requer playlists mestras fMP4 ou MPEG-TS locais ou via HTTP(S), com variantes compatíveis e no máximo uma faixa de áudio compartilhada.',
         hlsCopyAudioRenditions: 'Faixas de áudio HLS adicionais',
-        hlsCopyAudioRenditionsHelp: 'Escolha as faixas de origem por número. Uma faixa ausente reproduz silêncio durante o clipe.',
+        hlsCopyAudioRenditionsHelp:
+            'Escolha as faixas de origem por número. Uma faixa ausente reproduz silêncio durante o clipe.',
         hlsCopyAudioSourceTrack: 'Número da faixa de áudio de origem',
         hlsCopyAddAudioRendition: 'Adicionar faixa de áudio',
-        hlsConfiguredCopyLadderHelp: 'Com as duas opções ativadas, as configurações da saída definem as variantes. Playlists mestras HLS compatíveis são copiadas e os demais clipes são transcodificados.',
+        hlsConfiguredCopyLadderHelp:
+            'Com as duas opções ativadas, as configurações da saída definem as variantes. Playlists mestras HLS compatíveis são copiadas e os demais clipes são transcodificados.',
         hlsCopyTranscodeFallback: 'Recodificar clipes incompatíveis',
-        hlsCopyTranscodeFallbackHelp: 'Requer uma saída HLS nativa. Aceita H.264, HEVC ou AV1 com AAC ou Opus mono ou estéreo.',
-        streamCopyTranscodeFallbackHelp: 'Requer uma única saída RTMP, SRT ou UDP. A conexão é reaberta quando os parâmetros do codec mudam.',
+        hlsCopyTranscodeFallbackHelp:
+            'Requer uma saída HLS nativa. Aceita H.264, HEVC ou AV1 com AAC ou Opus mono ou estéreo.',
+        streamCopyTranscodeFallbackHelp:
+            'Requer uma única saída RTMP, SRT ou UDP. A conexão é reaberta quando os parâmetros do codec mudam.',
         hlsCopyCodecSwitch: 'Permitir troca de codec',
-        hlsCopyCodecSwitchHelp: 'Requer fMP4 com áudio multiplexado. O player precisa aceitar os codecs e a troca entre eles.',
+        hlsCopyCodecSwitchHelp:
+            'Requer fMP4 com áudio multiplexado. O player precisa aceitar os codecs e a troca entre eles.',
         streamCopy: 'Cópia de fluxo',
         streamCopyClearOptions: 'Limpar opções do codificador e das faixas de áudio',
         streamCopyClearAudioTracks: 'Limpar opções das faixas de áudio',
         streamCopyAudioTrack: 'Número da faixa de áudio de origem',
         streamCopyConfirm: 'Ajustar estas configurações automaticamente? Salve para aplicar as alterações.',
-        streamCopyNeedsOutput: 'Ative uma saída HLS ou de streaming com um destino válido antes de ativar a cópia de fluxo.',
+        streamCopyNeedsOutput:
+            'Ative uma saída HLS ou de streaming com um destino válido antes de ativar a cópia de fluxo.',
         streamCopyConflicts: {
             overlays: 'Sobreposições de logotipo, texto ou WebVTT',
             programAudio: 'Volume do programa, processamento de loudness ou layout de canais',
@@ -647,7 +694,8 @@ export default {
             extraAudio: 'Faixas de áudio HLS adicionais',
             fallback: 'Configurações de transcodificação de fallback',
         },
-        streamCopyHelp: 'Reempacote a mídia da playlist ou da pasta sem recodificar. O HLS nativo oferece variantes e transcodificação configuráveis.',
+        streamCopyHelp:
+            'Reempacote a mídia da playlist ou da pasta sem recodificar. O HLS nativo oferece variantes e transcodificação configuráveis.',
         processing: 'Processamento',
         ingest: 'Ingestão',
         playlist: 'Playlist',
@@ -753,7 +801,8 @@ export default {
         generalSettings: 'Configurações gerais',
         ingestLogLevel: 'Nível de log da ingestão',
         moqCanvas2d: 'Usar Canvas2D na prévia',
-        moqCanvas2dHelp: 'Ative o Canvas2D se a prévia piscar ou ficar preta por instantes. A alteração será aplicada ao recarregar o player.',
+        moqCanvas2dHelp:
+            'Ative o Canvas2D se a prévia piscar ou ficar preta por instantes. A alteração será aplicada ao recarregar o player.',
         moqPublicPlayer: 'Permitir player público',
         moqPublicPlayerHelp:
             'Qualquer pessoa com o link pode assistir sem entrar. O acesso fica desativado por padrão; salvar aplica a permissão imediatamente. Com o acesso público ativado, a saída MoQ funciona continuamente, mesmo sem espectadores.',
@@ -778,8 +827,10 @@ export default {
         moqAudioSource: 'Fonte de áudio do MoQ',
         moqInheritAudio: 'Reutilizar o áudio da saída de origem',
         moqEncodeAudio: 'Codificar áudio separado para o MoQ',
-        moqIncompatibleSourceAudio: 'O MoQ não suporta o codec de áudio da origem. Escolha a codificação de áudio separada.',
-        moqAacLcProbeFailed: 'O navegador não conseguiu decodificar a amostra de teste AAC-LC. Se houver problemas de áudio na prévia MoQ, escolha Opus.',
+        moqIncompatibleSourceAudio:
+            'O MoQ não suporta o codec de áudio da origem. Escolha a codificação de áudio separada.',
+        moqAacLcProbeFailed:
+            'O navegador não conseguiu decodificar a amostra de teste AAC-LC. Se houver problemas de áudio na prévia MoQ, escolha Opus.',
         encodingSourceHelp:
             'A origem selecionada fornece resolução, codecs e taxas de bits. Os parâmetros de codificação próprios ficam ocultos. Salve novas saídas antes de selecioná-las como origem.',
         outputSharingHelp:

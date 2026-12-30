@@ -324,9 +324,22 @@ rejected.
 | `PUT` | `/api/file/{id}/import?file=list.m3u&date=YYYY-MM-DD` | `multipart/form-data` with a file field |
 | `POST` | `/api/file/{id}/catalog-import` | `{ "source": "folder/clip.mp4" }` or a directory path. Starts a catalog import and returns its job ID as a JSON string. |
 | `GET` | `/api/file/{id}/catalog-import` | Returns the requesting user’s latest job ID for the channel, or JSON `null`. |
+| `GET` | `/api/file/{id}/catalog-import/active` | Returns the requesting user’s active job as `{ "id": "...", "after": 0 }`, or JSON `null`. The cursor replays at most five recent records before continuing live. |
 | `GET` | `/api/file/{id}/catalog-import/{job}?after=0` | SSE stream of file results for the job. |
-| `GET` | `/api/file/{id}/catalog?search=&offset=0` | Channel media files, up to 50 at a time. Search matches file name, display name, or folder. |
-| `GET` | `/api/file/{id}/catalog/{file}` | File metadata, preview path, and assigned attributes and entries. |
+| `DELETE` | `/api/file/{id}/catalog-import/{job}` | Requests cancellation of a running job. |
+| `GET` | `/api/file/{id}/catalog?search=&offset=0` | Channel media files, up to 50 at a time. Returns the filtered `total` and `page_size`. Search matches file name, display name, or folder. |
+| `GET` | `/api/file/{id}/catalog/{file}` | File metadata, preview path, and assigned attributes and entries. `created_at` is the filesystem creation time in Unix milliseconds, with import time as fallback. Older entries may have a null date until reimported. |
+| `PUT` | `/api/file/{id}/catalog/{file}` | Channel and global administrators can update the display `name` and `description`. |
+| `DELETE` | `/api/file/{id}/catalog/{file}` | Channel and global administrators can remove the database entry and its attribute assignments. Unreferenced generated previews are cleaned up. The media file remains on disk. |
+| `GET` | `/api/file/{id}/catalog-excluded-folders` | Channel and global administrators can read the reserved and configured import exclusions. |
+| `PUT` | `/api/file/{id}/catalog-excluded-folders` | Save additional storage-relative folder paths as a JSON array. Exclusions also apply to descendants and direct imports. Within a folder name, `*` matches any number of characters and `?` matches one character. |
+| `GET` | `/api/file/{id}/catalog-filename-rules` | Read the channel’s ordered filename rules as a channel or global administrator. |
+| `PUT` | `/api/file/{id}/catalog-filename-rules` | Replace the channel’s rules with a JSON array, or clear them with `[]`. Invalid patterns and unknown capture targets are rejected. |
+| `POST` | `/api/file/{id}/catalog-attributes/fields` | Global administrators create a field with `key`, `name`, `input_type`, and optional `options`. Returns the definition ID. |
+| `POST` | `/api/file/{id}/catalog-attributes/types` | Global administrators create a structured type with `key`, `name`, and an array of `fields`. Returns the definition ID. |
+| `PUT` | `/api/file/{id}/catalog-attributes/fields/{attribute}` | Global administrators update the field definition. Renaming the key updates filename rules. |
+| `PUT` | `/api/file/{id}/catalog-attributes/types/{attribute}` | Global administrators update the type and its fields. Use `previous_key` for renamed fields and `removed_fields` for explicit deletions. Stored entry values and filename rules follow the changes. |
+| `DELETE` | `/api/file/{id}/catalog-attributes/{kind}/{attribute}` | Global administrators can delete a definition, its values and associations, and references in filename rules. |
 | `GET` | `/api/file/{id}/catalog-attributes` | Attribute field and structured type definitions. |
 | `GET` | `/api/file/{id}/catalog-attributes/fields/{attribute}` | Field definition and its options. |
 | `GET` | `/api/file/{id}/catalog-attributes/types/{attribute}?offset=0` | Structured type and its paginated entries. Global administrators see all entries; other users see entries linked to files in the channel. |
@@ -335,9 +348,24 @@ rejected.
 Catalog imports require channel-administrator access and permission to create
 media directories. Subscribe to results with a bearer token. Each SSE event has a
 numeric ID and contains a JSON object with `status`, `path`, and an optional
-`detail`. The file statuses are `imported`, `updated`, `exists`, and `failed`.
+`detail`. The file statuses are `imported`, `updated`, `exists`, `removed`, and `failed`.
+Once scanning completes, a `started` event reports `current: 0` and the
+`total` number of work items. File results include the same total and the
+number processed so far, including failures.
+After a successful folder scan, the import removes catalog entries for files that
+are missing within the scanned, non-excluded folders. A single-file import
+does not reconcile the folder. Cancellation stops new work and leaves committed
+changes in place. A cancelled job emits `cancelled` before `finished`.
 A final `finished` event ends the stream. Pass the last event ID as `after` to
 resume without replaying it. Jobs and their events are held in memory.
+
+Import checks whether the primary video and audio tracks can start decoding.
+A video without audio, a playback problem, or a difference of more than four
+seconds between known audio and video durations is reported in the SSE
+event's `detail`. If both tracks exist but their durations are unknown, the
+import reports that it could not compare them. Catalog files retain these
+results in `validation_issues`; validation findings can accompany a successful
+catalog import.
 
 For a single video, add `"random_thumbnail": true` to the POST body to choose
 a random frame for its WebP thumbnail. If the file needs importing or its

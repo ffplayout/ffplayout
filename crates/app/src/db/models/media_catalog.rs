@@ -8,6 +8,8 @@ pub struct MediaFileSummary {
     pub filename: String,
     pub folder: String,
     pub duration_ms: Option<i64>,
+    pub thumbnail: Option<String>,
+    pub validation_issues: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -18,8 +20,8 @@ pub struct MediaFileDetail {
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub size_bytes: Option<i64>,
+    pub created_at: Option<i64>,
     pub file_hash: String,
-    pub thumbnail: Option<String>,
     pub metadata: Value,
     pub attributes: Vec<MediaValue>,
     pub entries: Vec<MediaEntry>,
@@ -47,6 +49,8 @@ pub struct MediaTypeField {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Value>,
 }
 
 #[derive(Serialize)]

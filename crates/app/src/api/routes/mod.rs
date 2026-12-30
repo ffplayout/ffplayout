@@ -42,7 +42,10 @@ mod setup;
 mod system;
 mod user;
 
-pub use catalog_import::{catalog_import_events, latest_catalog_import, start_catalog_import};
+pub use catalog_import::{
+    active_catalog_import, cancel_catalog_import, catalog_import_events, latest_catalog_import,
+    start_catalog_import,
+};
 pub use channel::*;
 pub use control::*;
 pub use file::*;
@@ -51,7 +54,11 @@ pub use graphics::{graphics_command, graphics_status};
 pub use log::*;
 pub use media_catalog::{
     catalog_attribute_detail, catalog_attribute_type_detail, catalog_attributes,
-    catalog_file_detail, catalog_files,
+    catalog_excluded_folders, catalog_file_detail, catalog_filename_rules, catalog_files,
+    create_catalog_attribute, create_catalog_attribute_type, delete_catalog_attribute,
+    delete_catalog_attribute_type, delete_catalog_file, update_catalog_attribute,
+    update_catalog_attribute_type, update_catalog_excluded_folders, update_catalog_file,
+    update_catalog_filename_rules,
 };
 pub use playlist::*;
 pub use playout_config::*;

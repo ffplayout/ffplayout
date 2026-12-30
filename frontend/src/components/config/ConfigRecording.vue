@@ -3,7 +3,12 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { useOutputLabels } from '@/composables/useOutputLabels'
-import { moqOwnAudioEnabled, outputVariantNames, updateVideoOption, videoChoiceDisabled } from '@/composables/outputEncoding'
+import {
+    moqOwnAudioEnabled,
+    outputVariantNames,
+    updateVideoOption,
+    videoChoiceDisabled,
+} from '@/composables/outputEncoding'
 
 import GenericModal from '@/components/utils/GenericModal.vue'
 
@@ -163,7 +168,12 @@ async function saveRecording() {
         <form v-if="configStore.playout.recording" class="mt-10 max-w-3xl" @submit.prevent="saveRecording">
             <fieldset class="fieldset rounded-box border border-base-300 p-4">
                 <label class="fieldset-label text-base-content">
-                    <input v-model="configStore.playout.recording.enable" :disabled="configStore.playout.processing.stream_copy && !configStore.playout.recording.enable" type="checkbox" class="checkbox" />
+                    <input
+                        v-model="configStore.playout.recording.enable"
+                        :disabled="configStore.playout.processing.stream_copy && !configStore.playout.recording.enable"
+                        type="checkbox"
+                        class="checkbox"
+                    />
                     {{ t('config.recordingEnable') }}
                 </label>
             </fieldset>
