@@ -131,7 +131,7 @@ fn write_poster(video: &mut VideoPreview, at: u64, thumbnail: &Path) -> Result<(
     write_atomic(thumbnail, &webp(&image, POSTER_WIDTH, POSTER_HEIGHT)?)
 }
 
-/// Generate still images from a video. Paths are caller-validated and versioned.
+/// Generate still images from a video at caller-validated paths.
 pub fn generate(
     source: &str,
     duration_ms: Option<u64>,
@@ -193,7 +193,7 @@ pub fn generate(
     }
 
     ensure!(!cancelled(), "Video preview cancelled");
-    if let Some(position) = thumbnail_position {
+    if let Some(position) = thumbnail_position.filter(|_| video.duration_ms > 0) {
         generate_thumbnail(source, position, thumbnail, cancelled)?;
     } else {
         let at = if video.duration_ms > 0 {

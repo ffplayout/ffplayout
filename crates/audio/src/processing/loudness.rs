@@ -249,7 +249,7 @@ pub struct LiveLoudnessMetrics {
     pub limiter_gain_reduction_db: f64,
 }
 
-type BufferedMeasurements = SmallVec<[(usize, LiveLoudnessMetrics); 1]>;
+type BufferedMeasurements = SmallVec<(usize, LiveLoudnessMetrics), 1>;
 
 /// Source measurements associated with positions in one buffered audio frame.
 /// Gain and limiter state remain on the playback timeline, not the decode timeline.
@@ -414,7 +414,7 @@ impl LiveLoudnessProcessor {
 
     /// Analyze ahead of playback, retaining the exact 100 ms control boundaries.
     pub fn analyze_buffered(&mut self, frame: &mut impl StereoBuffer) -> BufferedLoudnessAnalysis {
-        let mut measurements = BufferedMeasurements::from_buf([(0, self.analysis_control_metrics)]);
+        let mut measurements = BufferedMeasurements::inline([(0, self.analysis_control_metrics)]);
         self.analyze_frame(frame, false, false, Some(&mut measurements));
 
         BufferedLoudnessAnalysis { measurements }

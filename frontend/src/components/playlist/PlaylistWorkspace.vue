@@ -11,10 +11,6 @@ import 'dayjs/locale/es'
 import 'dayjs/locale/pt-br'
 import 'dayjs/locale/ru'
 
-import { VueDatePicker } from '@vuepic/vue-datepicker'
-import { de, enUS, ptBR, ru, zhCN } from 'date-fns/locale'
-import '@vuepic/vue-datepicker/dist/main.css'
-
 import { computed, ref, onBeforeMount, onBeforeUnmount, onMounted, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
 import { cloneDeep } from 'es-toolkit/object'
@@ -28,6 +24,7 @@ dayjs.extend(LocalizedFormat)
 dayjs.extend(timezone)
 dayjs.extend(utc)
 
+import DatePicker from '@/components/utils/DatePicker.vue'
 import PlaylistTable from '@/components/playlist/PlaylistTable.vue'
 import ClipTrimPreview from '@/components/player/ClipTrimPreview.vue'
 import PlaylistGraphicsEditor from '@/components/graphics/PlaylistGraphicsEditor.vue'
@@ -55,10 +52,9 @@ import { useConfig } from '@/stores/config'
 import { useMedia } from '@/stores/media'
 import { usePlaylist } from '@/stores/playlist'
 
-const { locale, t } = useI18n()
+const { t } = useI18n()
 const props = defineProps<{
     schedule?: boolean
-    referenceOpen?: boolean
     insertCatalog?: (files: CatalogFile[], index: number) => string[] | undefined
 }>()
 const emit = defineEmits<{ replaceCatalog: [uid: string] }>()
@@ -81,7 +77,6 @@ const playlistTable = ref()
 const editId = ref(-1)
 const importFile = ref<File>()
 const importTitle = computed(() => t(database.value ? 'player.importDatabase' : 'player.import'))
-const lang = ref()
 
 const showPreviewModal = ref(false)
 const showSourceModal = ref(false)
@@ -221,23 +216,6 @@ watch([listDate, () => configStore.channels[configStore.i]?.id], () => {
     importFile.value = undefined
 })
 
-switch (locale.value) {
-    case 'de':
-        lang.value = de
-        break
-    case 'pt-br':
-        lang.value = ptBR
-        break
-    case 'ru':
-        lang.value = ru
-        break
-    case 'zh':
-        lang.value = zhCN
-        break
-    default:
-        lang.value = enUS
-}
-
 useHead({
     title: computed(() => t(props.schedule ? 'schedule.title' : 'button.player')),
     bodyAttrs: {
@@ -316,6 +294,8 @@ function copiedClips(clips: PlaylistItem[]) {
             delete clip.block_title
             delete clip.media_file_id
             delete clip.audio_file_id
+            delete clip.media_archive_id
+            delete clip.audio_archive_id
         } else if (clip.block_id) {
             const id = blocks.get(clip.block_id) ?? randomId()
             blocks.set(clip.block_id, id)
@@ -444,8 +424,17 @@ function processSource(process: boolean) {
 
     if (process) {
         const existing = playlistStore.playlist[editId.value]
-        if (existing?.source !== newSource.value.source) delete newSource.value.media_file_id
-        if (existing?.audio !== newSource.value.audio) delete newSource.value.audio_file_id
+        if (existing?.source !== newSource.value.source) {
+            delete newSource.value.media_file_id
+            delete newSource.value.media_archive_id
+            delete newSource.value.media_name
+            newSource.value.warnings = newSource.value.warnings?.filter((warning) => warning !== 'missing')
+        }
+        if (existing?.audio !== newSource.value.audio) {
+            delete newSource.value.audio_file_id
+            delete newSource.value.audio_archive_id
+            newSource.value.warnings = newSource.value.warnings?.filter((warning) => warning !== 'missing_audio')
+        }
 
         if (splitCount.value > 0) {
             splitSource(editId.value)
@@ -613,8 +602,9 @@ async function savePlaylist(save: boolean) {
         const clips = update ? cloneDeep(snapshot) : copiedClips(snapshot)
         const saveList = database.value ? clips : processPlaylist(editorDate, clips, true)
         const blocks = new Map<string, string>()
-        if (database.value) {
-            for (const item of saveList) {
+        for (const item of saveList) {
+            delete item.media_name
+            if (database.value) {
                 if (item.block_id && item.block_title) blocks.set(item.block_id, item.block_title)
                 delete item.block_title
             }
@@ -753,21 +743,14 @@ async function deletePlaylist(del: boolean) {
             </div>
             <slot name="tools" />
             <div class="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
-                <VueDatePicker
+                <DatePicker
                     v-if="!configStore.playout.playlist.infinit"
                     :model-value="listDate"
-                    :hide-navigation="['time']"
-                    :action-row="{ showCancel: false, showSelect: false, showPreview: false }"
-                    :formats="{ day: 'dd', input: 'EEEE dd. LLL yyyy' }"
-                    :time-config="{ enableTimePicker: false }"
-                    model-type="yyyy-MM-dd"
-                    auto-apply
+                    :label="t('graphicsSchedule.date')"
+                    format="EEEE dd. LLL yyyy"
+                    input-class="text-right pe-3!"
                     class="w-60! min-w-0 max-w-full flex-none"
-                    :locale="lang"
-                    :dark="indexStore.darkMode"
-                    :ui="{ input: 'input input-sm text-right pe-3!' }"
-                    required
-                    @update:model-value="changeDate($event as string | null)"
+                    @update:model-value="changeDate"
                 />
                 <fieldset
                     :disabled="playlistStore.isLoading"
@@ -865,10 +848,7 @@ async function deletePlaylist(del: boolean) {
             class="grid min-h-0 flex-1 gap-3"
             :class="
                 schedule
-                    ? [
-                          'grid-rows-[minmax(0,2fr)_minmax(0,3fr)] lg:grid-rows-[minmax(0,1fr)] lg:grid-cols-[minmax(18rem,1fr)_minmax(0,2fr)]',
-                          { 'xl:grid-cols-2': referenceOpen },
-                      ]
+                    ? 'grid-rows-[minmax(0,2fr)_minmax(0,3fr)] lg:grid-rows-[minmax(0,1fr)] lg:grid-cols-[minmax(18rem,1fr)_minmax(0,2fr)]'
                     : 'grid-cols-1 grid-rows-[minmax(0,1fr)]'
             "
         >
@@ -905,20 +885,13 @@ async function deletePlaylist(del: boolean) {
         </GenericModal>
 
         <GenericModal :show="showCopyModal" :title="t('player.copyTo')" :modal-action="savePlaylist">
-            <VueDatePicker
-                v-model="targetDate"
-                :clearable="false"
-                :hide-navigation="['time']"
-                :action-row="{ showCancel: false, showSelect: false, showPreview: false }"
-                :formats="{ day: 'dd', input: 'EEEE dd. LLL yyyy' }"
-                :time-config="{ enableTimePicker: false }"
-                model-type="yyyy-MM-dd"
-                auto-apply
+            <DatePicker
+                :model-value="targetDate"
+                :label="t('player.copyTo')"
+                format="EEEE dd. LLL yyyy"
+                input-class="text-right pe-3!"
                 class="w-full"
-                :locale="lang"
-                :dark="indexStore.darkMode"
-                :ui="{ input: 'input input-sm w-full text-right pe-3' }"
-                required
+                @update:model-value="targetDate = $event ?? targetDate"
             />
         </GenericModal>
 

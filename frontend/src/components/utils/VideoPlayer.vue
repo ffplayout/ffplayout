@@ -21,6 +21,7 @@ const props = withDefaults(
         audio?: boolean
         preload?: 'none' | 'auto' | 'metadata'
         poster?: string
+        storyboard?: string
     }>(),
     { live: false, audio: false, preload: 'auto' },
 )
@@ -122,7 +123,9 @@ onBeforeUnmount(() => {
                 :poster="poster"
                 playsinline
                 @volumechange="saveVolume"
-            />
+            >
+                <track v-if="storyboard && !live" kind="metadata" label="thumbnails" :src="storyboard" default />
+            </video>
         </component>
     </component>
 </template>

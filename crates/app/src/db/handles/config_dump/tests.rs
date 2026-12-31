@@ -152,7 +152,9 @@ async fn restores_media_catalog_with_metadata_and_custom_attributes() {
             VALUES (17, 1, '2026-12-28', 'revision', 1767225600000, 1767225600000);
            INSERT INTO playlist_items (playlist_id, id, position, media_file_id, clip)
             VALUES (17, '8d8150ad-0380-41bd-b261-374641014f58', 0, 24,
-                    '{"source":"programs/episode.mp4","in":0,"out":42.5,"duration":42.5}');"#,
+                    '{"source":"programs/episode.mp4","in":0,"out":42.5,"duration":42.5}');
+           INSERT INTO playout_airings (id, channel_id, broadcast_date, item_id, media_file_id, started_at)
+            VALUES ('history', 1, '2026-12-28', '8d8150ad-0380-41bd-b261-374641014f58', 24, 1767225600000);"#,
     )
     .execute(&source)
     .await
@@ -184,8 +186,23 @@ async fn restores_media_catalog_with_metadata_and_custom_attributes() {
     restore(&target, dump.clone()).await.unwrap();
     assert_eq!(export(&target).await.unwrap(), dump);
 
+    let mut incomplete = dump.clone();
+    incomplete.tables.remove("playout_airings");
+    assert!(restore(&bad_target, incomplete).await.is_err());
+    let mut incomplete = dump.clone();
+    incomplete.tables.get_mut("config_playlist").unwrap()[0].remove("database");
+    assert!(restore(&bad_target, incomplete).await.is_err());
+
     let mut previous = dump.clone();
-    previous.schema_version = 2;
+    previous.tables.remove("media_archive");
+    let previous_target = pool().await;
+    assert!(restore(&previous_target, previous.clone()).await.is_err());
+
+    previous.schema_version = 1;
+    let item = &mut previous.tables.get_mut("playlist_items").unwrap()[0];
+    item.remove("media_archive_id");
+    item.remove("audio_archive_id");
+    previous.tables.get_mut("playout_airings").unwrap()[0].remove("media_archive_id");
 
     for row in previous.tables.get_mut("media_files").unwrap() {
         row.remove("created_at");
@@ -196,9 +213,16 @@ async fn restores_media_catalog_with_metadata_and_custom_attributes() {
         "file_hash".into(),
         Value::from(format!("xxh3-128-sampled-v1:{digest}")),
     );
-    let previous_target = pool().await;
     restore(&previous_target, previous).await.unwrap();
     let migrated = export(&previous_target).await.unwrap();
+    assert_eq!(
+        migrated.tables["playlist_items"],
+        dump.tables["playlist_items"]
+    );
+    assert_eq!(
+        migrated.tables["playout_airings"],
+        dump.tables["playout_airings"]
+    );
     assert!(migrated.tables["media_files"][0]["created_at"].is_null());
     assert_eq!(migrated.tables["media_files"][0]["file_hash"], digest);
 
@@ -341,7 +365,7 @@ async fn restores_channel_filename_extraction_rules() {
     assert_eq!(folders, ["Archive/Raw"]);
 
     let mut previous = dump;
-    previous.schema_version = 1;
+    previous.tables.remove("media_archive");
     previous.tables.get_mut("config_media").unwrap()[0].remove("excluded_folders");
     let previous_target = pool().await;
 

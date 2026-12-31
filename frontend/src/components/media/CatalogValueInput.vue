@@ -2,6 +2,8 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import DatePicker from '@/components/utils/DatePicker.vue'
+
 const props = defineProps<{ kind: string; label: string; options?: unknown }>()
 const value = defineModel<unknown>()
 const { t } = useI18n()
@@ -18,7 +20,7 @@ const numeric = computed(() => props.kind === 'number' || props.kind === 'range'
 const type = computed(() =>
     numeric.value
         ? 'number'
-        : ['date', 'datetime-local', 'time', 'month', 'week', 'email', 'tel', 'url', 'password'].includes(props.kind)
+        : ['datetime-local', 'time', 'month', 'week', 'email', 'tel', 'url', 'password'].includes(props.kind)
           ? props.kind
           : 'text',
 )
@@ -30,7 +32,16 @@ function change(event: Event) {
 </script>
 
 <template>
-    <label class="fieldset min-w-0">
+    <div v-if="kind === 'date'" class="fieldset min-w-0">
+        <span class="label">{{ label }}</span>
+        <DatePicker
+            :model-value="typeof value === 'string' ? value : null"
+            :label="label"
+            clearable
+            @update:model-value="value = $event"
+        />
+    </div>
+    <label v-else class="fieldset min-w-0">
         <span class="label">{{ label }}</span>
         <select
             v-if="kind === 'multiselect'"

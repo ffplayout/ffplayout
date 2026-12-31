@@ -3,10 +3,9 @@
 import MediaInfoButton from '@/components/MediaInfoButton.vue'
 import { Splitpanes, Pane } from 'splitpanes'
 
-import { computed, ref, onMounted, watch } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { storeToRefs } from 'pinia'
 import { useWindowSize } from '@vueuse/core'
 
 import { useAuth } from '@/stores/auth'
@@ -15,12 +14,13 @@ import { useConfig } from '@/stores/config'
 import { useMedia } from '@/stores/media'
 
 import CatalogImportNotifications from '@/components/media/CatalogImportNotifications.vue'
+import CatalogThumbnail from '@/components/media/CatalogThumbnail.vue'
 import GenericModal from '@/components/utils/GenericModal.vue'
 import VideoPlayer from '@/components/utils/VideoPlayer.vue'
 
 import { authFetch } from '@/composables/authFetch'
 import { stringFormatter } from '@/composables/helper'
-import { createFilePreviewUrl } from '@/composables/fileAccess'
+import { createFilePreviewUrl, fetchStorageImage } from '@/composables/fileAccess'
 import { useFileUpload } from '@/composables/useFileUpload'
 import { useCatalogImport } from '@/composables/useCatalogImport'
 
@@ -31,9 +31,10 @@ const configStore = useConfig()
 const indexStore = useIndex()
 const mediaStore = useMedia()
 const { toMin, mediaType, filename, parent, dir_file } = stringFormatter()
-const { i } = storeToRefs(useConfig())
+const channelId = computed(() => configStore.channels[configStore.i]?.id)
 const {
     uploadTask,
+    uploading,
     currentNumber,
     currentProgress,
     overallProgress,
@@ -74,6 +75,7 @@ function importCatalog(name?: string, randomThumbnail = false, force = false) {
 
 const horizontal = computed(() => width.value < 640)
 const deleteName = ref('')
+const deleteIsFolder = ref(false)
 const recursive = ref(false)
 const renameOldName = ref('')
 const renameOldPath = ref('')
@@ -88,29 +90,22 @@ const showPreviewModal = ref(false)
 const showRenameModal = ref(false)
 const showCreateModal = ref(false)
 const showUploadModal = ref(false)
-const extensions = ref('')
-const extensionsArr = ref([] as string[])
+const extensions = computed(() => {
+    const extra = configStore.channels[configStore.i]?.extra_extensions ?? []
+    return [...configStore.playout.storage.extensions, ...(typeof extra === 'string' ? extra.split(',') : extra)]
+        .map((ext) => ext.trim().replace(/^\./, '').toLowerCase())
+        .filter(Boolean)
+})
+const acceptedFiles = computed(() => extensions.value.map((ext) => `.${ext}`).join(', '))
 const folderName = ref({} as Folder)
 const inputFiles = ref([] as File[])
-const fileInputName = ref()
-const lastPath = ref('')
+const uploadCloseTimer = ref<ReturnType<typeof setTimeout>>()
+let previewRequest: AbortController | undefined
+let previewObjectUrl: string | undefined
 
 document.title = `${t('button.media')} | ffplayout`
 
 onMounted(async () => {
-    const config_extensions = configStore.playout.storage.extensions
-    let extra_extensions = configStore.channels[configStore.i]?.extra_extensions || []
-
-    if (typeof extra_extensions === 'string') {
-        extra_extensions = extra_extensions.split(',')
-    }
-
-    extensionsArr.value = [...config_extensions, ...extra_extensions].map((ext) => {
-        return `.${ext}`
-    })
-
-    extensions.value = extensionsArr.value.join(', ')
-
     if (
         mediaStore.folderTreeChannel !== configStore.channels[configStore.i]?.id ||
         !mediaStore.folderTree.parent ||
@@ -142,8 +137,26 @@ function showMoreFiles(event: Event) {
     }
 }
 
-watch([i], () => {
-    mediaStore.getTree('')
+watch(showUploadModal, (open) => {
+    if (open) return
+    clearTimeout(uploadCloseTimer.value)
+    uploadCloseTimer.value = undefined
+    inputFiles.value = []
+    if (!uploading.value) resetUploadState()
+})
+
+watch(channelId, (channel) => {
+    closePlayer()
+    showDeleteModal.value = false
+    showRenameModal.value = false
+    showCreateModal.value = false
+    showUploadModal.value = false
+    folderName.value = {} as Folder
+    if (channel != null) void mediaStore.getTree('')
+})
+onBeforeUnmount(() => {
+    clearTimeout(uploadCloseTimer.value)
+    closePlayer()
 })
 
 function handleDragStart(event: any, itemData: any) {
@@ -193,38 +206,62 @@ async function handleDrop(event: any, targetFolder: any, isParent: boolean | nul
     }
 }
 
-async function setPreviewData(path: string) {
-    /*
-        Set path and player options for video preview.
-    */
-    let fullPath = path
-    if (!path.includes('/')) {
-        fullPath = `/${mediaStore.folderTree.parent}/${mediaStore.folderTree.source}/${path}`.replace(/\/[/]+/g, '/')
-    }
+function browserPath(name: string) {
+    return [mediaStore.folderTree.source, name].filter(Boolean).join('/')
+}
 
-    previewName.value = fullPath.split('/').slice(-1)[0] || ''
+function isWebp(name: string) {
+    return /\.webp$/i.test(name)
+}
+
+function canImportFile(name: string) {
+    if (!canImportCatalog.value) return false
+    if (!isWebp(name)) return true
+
+    return (
+        extensions.value.includes('webp') &&
+        !['00-thumbnails', '00-sprites'].includes(mediaStore.folderTree.source.split('/')[0] ?? '')
+    )
+}
+
+async function setPreviewData(name: string) {
+    closePlayer()
+    const request = new AbortController()
+    previewRequest = request
+    previewName.value = name
+    showPreviewModal.value = true
 
     try {
-        previewUrl.value = await createFilePreviewUrl(configStore.channels[configStore.i]?.id, fullPath)
+        const channel = channelId.value
+        if (channel != null && isWebp(name)) {
+            const image = await fetchStorageImage(channel, browserPath(name), request.signal)
+            if (request.signal.aborted) return
+            previewObjectUrl = URL.createObjectURL(image)
+            previewUrl.value = previewObjectUrl
+            return
+        }
+
+        const url = await createFilePreviewUrl(channel, browserPath(name), request.signal, true)
+        if (request.signal.aborted) return
+
+        const ext = name.split('.').pop()?.toLowerCase()
+        const kind = mediaType(name)
+        const fileType = kind === 'audio' ? `audio/${ext}` : kind === 'live' ? 'application/x-mpegURL' : `video/${ext}`
+        isVideo.value = kind !== 'image' && configStore.playout.storage.extensions.includes(`${ext}`)
+        previewSource.value = isVideo.value ? { src: url, type: fileType } : undefined
+        previewUrl.value = url
     } catch (error) {
+        if (request.signal.aborted) return
+        closePlayer()
         indexStore.msgAlert('error', error instanceof Error ? error.message : String(error), 5)
-        return
     }
+}
 
-    const ext = previewName.value.split('.').slice(-1)[0]?.toLowerCase()
-    const fileType =
-        mediaType(previewName.value) === 'audio'
-            ? `audio/${ext}`
-            : mediaType(previewName.value) === 'live'
-              ? 'application/x-mpegURL'
-              : `video/${ext}`
-
-    if (configStore.playout.storage.extensions.includes(`${ext}`)) {
-        isVideo.value = true
-        previewSource.value = { src: previewUrl.value, type: fileType }
-    } else {
-        isVideo.value = false
-    }
+function confirmDelete(name: string, isFolder: boolean) {
+    deleteName.value = browserPath(name)
+    deleteIsFolder.value = isFolder
+    recursive.value = false
+    showDeleteModal.value = true
 }
 
 async function deleteFileOrFolder(del: boolean) {
@@ -238,7 +275,7 @@ async function deleteFileOrFolder(del: boolean) {
         await authFetch<void>(`/api/file/${configStore.channels[configStore.i]?.id}/remove`, {
             method: 'POST',
             headers: { ...configStore.contentType, ...authStore.authHeader },
-            body: JSON.stringify({ source: deleteName.value, recursive: recursive.value }),
+            body: JSON.stringify({ source: deleteName.value, recursive: deleteIsFolder.value && recursive.value }),
         })
             .then(() => {
                 mediaStore.getTree(mediaStore.folderTree.source)
@@ -294,8 +331,14 @@ async function renameFile(ren: boolean) {
 }
 
 function closePlayer() {
+    previewRequest?.abort()
+    previewRequest = undefined
+    if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl)
+    previewObjectUrl = undefined
     showPreviewModal.value = false
     isVideo.value = false
+    previewUrl.value = ''
+    previewSource.value = undefined
 }
 
 async function createFolder(create: boolean) {
@@ -304,7 +347,8 @@ async function createFolder(create: boolean) {
 
     if (create) {
         const path = `${mediaStore.folderTree.source}/${folderName.value.name}`.replace(/\/[/]+/g, '/')
-        lastPath.value = mediaStore.folderTree.source
+        const channel = channelId.value
+        const lastPath = mediaStore.folderTree.source
 
         if (mediaStore.folderTree.folders.includes(folderName.value)) {
             indexStore.msgAlert('warning', `${t('media.folderExists')}! "${folderName.value.name}"`, 2)
@@ -325,7 +369,7 @@ async function createFolder(create: boolean) {
                 indexStore.alertVariant = 'error'
             })
 
-        mediaStore.getTree(lastPath.value)
+        if (channel === channelId.value) void mediaStore.getTree(lastPath)
     }
 
     folderName.value = {} as Folder
@@ -342,10 +386,23 @@ function onFileChange(evt: any) {
 }
 
 async function uploadFiles(upl: boolean) {
-    if (!configStore.permissions?.media.upload) return
-    if (upl) {
+    if (!upl) {
+        showUploadModal.value = false
+        return
+    }
+    if (configStore.permissions?.media.upload && !uploading.value) {
+        const channel = channelId.value
+        if (channel == null || channel !== mediaStore.folderTreeChannel) return
+        const path = mediaStore.folderTree.source
+        const url = `/api/file/${channel}/upload?path=${encodeURIComponent(mediaStore.crumbs.at(-1)?.path ?? '')}`
         await authStore.inspectToken()
-        lastPath.value = mediaStore.folderTree.source
+        if (
+            channel !== channelId.value ||
+            path !== mediaStore.folderTree.source ||
+            !showUploadModal.value ||
+            uploading.value
+        )
+            return
 
         const filesToUpload = Array.from(inputFiles.value).filter((file) => {
             if (mediaStore.folderTree.files.find((f) => f.name === file.name)) {
@@ -358,9 +415,7 @@ async function uploadFiles(upl: boolean) {
         try {
             await uploadFilesComposable(filesToUpload, {
                 buildRequest: (_file, currentIndex, batchCount) => ({
-                    url: `/api/file/${configStore.channels[configStore.i]?.id}/upload?path=${encodeURIComponent(
-                        mediaStore.crumbs[mediaStore.crumbs.length - 1]?.path ?? '',
-                    )}`,
+                    url,
                     headers: authStore.authHeader,
                     method: 'PUT',
                     currentIndex,
@@ -369,22 +424,19 @@ async function uploadFiles(upl: boolean) {
             })
         } catch (err: any) {
             indexStore.msgAlert('error', err.message || t('media.folderError'), 3)
+            return
         }
 
-        uploadTask.value = t('media.uploadDone')
-        mediaStore.getTree(lastPath.value)
-
-        setTimeout(() => {
-            fileInputName.value = null
-            inputFiles.value = []
+        if (channel !== channelId.value || !showUploadModal.value) {
             resetUploadState()
+            return
+        }
+        uploadTask.value = t('media.uploadDone')
+        void mediaStore.getTree(path)
+
+        uploadCloseTimer.value = setTimeout(() => {
             showUploadModal.value = false
         }, 1500)
-    } else {
-        fileInputName.value = null
-        inputFiles.value = []
-        resetUploadState()
-        showUploadModal.value = false
     }
 }
 </script>
@@ -453,7 +505,7 @@ async function uploadFiles(upl: boolean) {
                         <button
                             class="btn btn-sm btn-square"
                             :title="t('media.upload')"
-                            :disabled="!configStore.permissions?.media.upload"
+                            :disabled="!configStore.permissions?.media.upload || uploading"
                             @click="showUploadModal = true"
                         >
                             <i class="bi-upload" />
@@ -594,14 +646,7 @@ async function uploadFiles(upl: boolean) {
                                                     class="file-action delete-action"
                                                     :title="t('media.delete')"
                                                     :disabled="!configStore.permissions?.media.delete"
-                                                    @click="
-                                                        ;((showDeleteModal = true),
-                                                            (deleteName =
-                                                                `/${mediaStore.folderTree.source}/${folder.name}`.replace(
-                                                                    /\/[/]+/g,
-                                                                    '/',
-                                                                )))
-                                                    "
+                                                    @click="confirmDelete(folder.name, true)"
                                                 >
                                                     <i class="bi-x-circle-fill" />
                                                 </button>
@@ -615,9 +660,18 @@ async function uploadFiles(upl: boolean) {
                                             draggable="true"
                                             @dragstart="handleDragStart($event, element)"
                                         >
-                                            <td :title="element.name" class="px-2 py-1.5 truncate cursor-grab">
+                                            <td :title="element.name" class="flex items-center px-2 py-1.5 cursor-grab">
+                                                <div
+                                                    v-if="isWebp(element.name)"
+                                                    class="me-2 w-14 shrink-0 overflow-hidden rounded"
+                                                >
+                                                    <CatalogThumbnail
+                                                        :channel="channelId"
+                                                        :path="browserPath(element.name)"
+                                                    />
+                                                </div>
                                                 <i
-                                                    v-if="mediaType(element.name) === 'audio'"
+                                                    v-else-if="mediaType(element.name) === 'audio'"
                                                     class="bi-music-note-beamed"
                                                 />
                                                 <i v-else-if="mediaType(element.name) === 'video'" class="bi-film" />
@@ -627,7 +681,7 @@ async function uploadFiles(upl: boolean) {
                                                 />
                                                 <i v-else class="bi-file-binary" />
 
-                                                {{ element.name }}
+                                                <span class="truncate">{{ element.name }}</span>
                                             </td>
                                             <td class="row-actions flex items-center justify-end gap-1 px-2 py-1">
                                                 <div
@@ -637,7 +691,7 @@ async function uploadFiles(upl: boolean) {
                                                 </div>
 
                                                 <button
-                                                    v-if="canImportCatalog"
+                                                    v-if="canImportFile(element.name)"
                                                     type="button"
                                                     class="file-action"
                                                     :title="t('media.catalogImport')"
@@ -671,11 +725,19 @@ async function uploadFiles(upl: boolean) {
                                                 />
 
                                                 <button
+                                                    type="button"
                                                     class="file-action"
                                                     :title="t('media.preview')"
-                                                    @click=";((showPreviewModal = true), setPreviewData(element.name))"
+                                                    :aria-label="t('media.preview')"
+                                                    @click="setPreviewData(element.name)"
                                                 >
-                                                    <i class="bi-play-fill text-lg" />
+                                                    <i
+                                                        :class="
+                                                            mediaType(element.name) === 'image'
+                                                                ? 'bi-image'
+                                                                : 'bi-play-fill'
+                                                        "
+                                                    />
                                                 </button>
 
                                                 <button
@@ -699,14 +761,7 @@ async function uploadFiles(upl: boolean) {
                                                     class="file-action delete-action"
                                                     :title="t('media.delete')"
                                                     :disabled="!configStore.permissions?.media.delete"
-                                                    @click="
-                                                        ;((showDeleteModal = true),
-                                                            (deleteName =
-                                                                `/${mediaStore.folderTree.source}/${element.name}`.replace(
-                                                                    /\/[/]+/g,
-                                                                    '/',
-                                                                )))
-                                                    "
+                                                    @click="confirmDelete(element.name, false)"
                                                 >
                                                     <i class="bi-x-circle-fill" />
                                                 </button>
@@ -725,9 +780,7 @@ async function uploadFiles(upl: boolean) {
             destructive
             :confirm-label="t('media.delete')"
             :show="showDeleteModal"
-            :title="`${t('media.delete')} ${
-                extensionsArr.some((suffix) => deleteName.endsWith(suffix)) ? t('media.file') : t('media.folder')
-            }`"
+            :title="`${t('media.delete')} ${deleteIsFolder ? t('media.folder') : t('media.file')}`"
             :text="`${t('media.deleteQuestion')}:\n${deleteName}`"
             :modal-action="deleteFileOrFolder"
         >
@@ -738,7 +791,7 @@ async function uploadFiles(upl: boolean) {
                     :value="dir_file(deleteName).file"
                     disabled
                 />
-                <div v-if="!extensionsArr.some((suffix) => deleteName.endsWith(suffix))" class="form-control mt-3">
+                <div v-if="deleteIsFolder" class="form-control mt-3">
                     <fieldset class="fieldset rounded-box w-full">
                         <label class="fieldset-label text-base-content">
                             <input v-model="recursive" type="checkbox" class="checkbox checkbox-sm" />
@@ -758,7 +811,13 @@ async function uploadFiles(upl: boolean) {
         >
             <div class="aspect-video overflow-hidden rounded-xl bg-black flex items-center justify-center">
                 <VideoPlayer v-if="isVideo && previewSource" :src="previewSource.src" :type="previewSource.type" />
-                <img v-else :src="previewUrl" class="max-h-full object-contain" :alt="previewName" />
+                <img v-else-if="previewUrl" :src="previewUrl" class="max-h-full object-contain" :alt="previewName" />
+                <span
+                    v-else
+                    class="loading loading-spinner text-white"
+                    role="status"
+                    :aria-label="t('mediaLibrary.loading')"
+                />
             </div>
         </GenericModal>
 
@@ -782,16 +841,18 @@ async function uploadFiles(upl: boolean) {
             max-width="46rem"
             :show="showUploadModal"
             :title="t('media.upload')"
-            :confirm-disabled="!configStore.permissions?.media.upload"
+            :confirm-disabled="
+                !configStore.permissions?.media.upload || uploading || !!uploadCloseTimer || !inputFiles.length
+            "
             :confirm-label="t('media.upload')"
             :modal-action="uploadFiles"
         >
             <div class="grid gap-2">
                 <input
-                    ref="fileInputName"
                     type="file"
                     class="file-input file-input-sm w-full rounded-lg border-(--media-line)"
-                    :accept="extensions"
+                    :accept="acceptedFiles"
+                    :disabled="uploading || !!uploadCloseTimer"
                     multiple
                     @change="onFileChange"
                 />

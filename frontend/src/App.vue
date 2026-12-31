@@ -72,10 +72,15 @@ const mainClass = computed(() => (showHeader.value ? 'h-[calc(100%-52px)]' : 'h-
             <HeaderMenu />
         </div>
 
+        <div
+            class="pointer-events-none fixed end-3 top-16 z-50 flex max-h-[calc(100dvh-5rem)] w-[min(30rem,calc(100vw-1.5rem))] flex-col items-end gap-2"
+        >
+            <div id="catalog-import-notifications" class="contents" />
+            <AlertMsg />
+        </div>
+
         <main :class="mainClass">
             <RouterView />
         </main>
-
-        <AlertMsg />
     </div>
 </template>

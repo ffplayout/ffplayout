@@ -301,6 +301,22 @@ pub async fn validate_playlist(
 
         checked += 1;
 
+        if let Some(occurrence) = &item.occurrence
+            && (occurrence.missing_video || occurrence.missing_audio)
+        {
+            for (missing, path) in [
+                (occurrence.missing_video, &item.source),
+                (occurrence.missing_audio, &item.audio),
+            ] {
+                if missing {
+                    error!(channel = id; "[Validation] Missing catalog source at position {pos:03} - {}: {}",
+                        format_validation_position(begin), media_path_for_log(path));
+                }
+            }
+            begin += item.out - item.seek;
+            continue;
+        }
+
         if let Err(error) = item.resolve_input_options(&config.source) {
             error!(channel = id; "Invalid input options on playlist item {pos}: {error}");
             begin += item.out - item.seek;
@@ -308,12 +324,7 @@ pub async fn validate_playlist(
         }
 
         if !is_remote(&item.source) {
-            for path in [&mut item.source, &mut item.audio] {
-                if !path.is_empty() && !is_remote(path) && Path::new(path).is_relative() {
-                    let new_path = config.storage.path.join(&*path);
-                    *path = new_path.to_string_lossy().to_string();
-                }
-            }
+            item.resolve_storage_paths(&config.storage.path);
 
             if config.processing.stream_copy {
                 if fs::metadata(&item.source).await.is_err() {

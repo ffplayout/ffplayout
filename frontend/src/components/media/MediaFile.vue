@@ -7,7 +7,8 @@ import { authFetch } from '@/composables/authFetch'
 import { useAuth } from '@/stores/auth'
 import { useConfig } from '@/stores/config'
 import { useCatalogImport } from '@/composables/useCatalogImport'
-import { createFilePreviewAccess, createFilePreviewUrl } from '@/composables/fileAccess'
+import { createFilePreviewAccess, fetchStorageImage, fetchStorageStoryboard } from '@/composables/fileAccess'
+import { resolveStoryboardImages } from '@/composables/catalogStoryboard'
 import { stringFormatter } from '@/composables/helper'
 import {
     catalogValue,
@@ -30,16 +31,19 @@ const route = useRoute()
 const resource = computed(() => `catalog/${encodeURIComponent(String(route.params.file))}`)
 const { channel, data, loading, error, reload } = useMediaCatalog<CatalogFileDetail>(resource)
 const router = useRouter()
+interface CatalogUsage {
+    checked: boolean
+    playlists: string[]
+    in_history: boolean
+    scheduled?: { date: string; offset: number; as_audio: boolean }[]
+}
+
 const showUsage = ref(false)
 const {
     data: usage,
     loading: usageLoading,
     error: usageError,
-} = useMediaCatalog<{
-    checked: boolean
-    playlists: string[]
-    scheduled?: { date: string; offset: number; as_audio: boolean }[]
-}>(computed(() => (showUsage.value ? resource.value + '/usage' : '')))
+} = useMediaCatalog<CatalogUsage>(computed(() => (showUsage.value ? resource.value + '/usage' : '')))
 
 const auth = useAuth()
 const config = useConfig()
@@ -157,12 +161,16 @@ async function changeFile(method: 'PUT' | 'DELETE') {
     const values = { name: draft.value.name.trim(), description: draft.value.description }
     try {
         if (method === 'DELETE') {
-            const usage = await authFetch<{ checked: boolean; playlists: string[] }>(`/api/file/${id}/${path}/usage`)
+            const usage = await authFetch<CatalogUsage>(`/api/file/${id}/${path}/usage`)
             if (channel.value !== id || resource.value !== path) return
             if (!usage.checked || usage.playlists.length) {
                 editError.value = usage.checked
                     ? t('mediaLibrary.inUse', { playlists: usage.playlists.join(', ') })
                     : t('mediaLibrary.usageUnknown')
+                return
+            }
+            if (usage.in_history) {
+                editError.value = t('mediaLibrary.inHistory')
                 return
             }
             if (!window.confirm(t('mediaLibrary.deleteFileConfirm'))) return
@@ -201,6 +209,8 @@ async function changeFile(method: 'PUT' | 'DELETE') {
 }
 
 const thumbnail = ref('')
+const storyboard = ref('')
+const storyboardRequested = ref(false)
 const player = ref<InstanceType<typeof VideoPlayer>>()
 const preview = ref('')
 const previewError = ref('')
@@ -216,6 +226,46 @@ const previewType = computed(() => {
     if (type === 'audio' || type === 'video') return `${type}/${extension}`
     return ''
 })
+
+watch([channel, resource], () => {
+    storyboardRequested.value = false
+})
+watch(
+    [channel, () => data.value?.sprite_vtt, storyboardRequested, previewType],
+    async ([id, path, requested, type], _, onCleanup) => {
+        storyboard.value = ''
+        if (!requested || !id || !path || !type.startsWith('video/')) return
+
+        const controller = new AbortController()
+        const { signal } = controller
+        const urls: string[] = []
+        function release() {
+            controller.abort()
+            urls.forEach((url) => URL.revokeObjectURL(url))
+            urls.length = 0
+        }
+        onCleanup(release)
+
+        function objectUrl(blob: Blob) {
+            signal.throwIfAborted()
+            const url = URL.createObjectURL(blob)
+            urls.push(url)
+            return url
+        }
+
+        try {
+            const vtt = await fetchStorageStoryboard(id, path, signal)
+            const resolved = await resolveStoryboardImages(vtt, path, async (image) =>
+                objectUrl(await fetchStorageImage(id, image, signal)),
+            )
+            storyboard.value = objectUrl(new Blob([resolved], { type: 'text/vtt' }))
+        } catch {
+            // Missing previews should not interrupt playback.
+            release()
+        }
+    },
+)
+
 const facts = computed(() => {
     const file = data.value
     if (!file) return []
@@ -250,16 +300,21 @@ watch(
         const controller = new AbortController()
         const { signal } = controller
         let renewal: ReturnType<typeof setTimeout> | undefined
+        let posterUrl: string | undefined
         onCleanup(() => {
             controller.abort()
             clearTimeout(renewal)
+            if (posterUrl) URL.revokeObjectURL(posterUrl)
         })
         const loadPoster = async () => {
             if (!poster) return
 
             try {
-                const url = await createFilePreviewUrl(id, poster, signal, true)
-                if (!signal.aborted) thumbnail.value = url
+                const image = await fetchStorageImage(id, poster, signal)
+                if (!signal.aborted) {
+                    posterUrl = URL.createObjectURL(image)
+                    thumbnail.value = posterUrl
+                }
             } catch {
                 // A catalog entry can outlive its generated image.
             }
@@ -350,11 +405,9 @@ watch(
                                 <span v-if="entry.as_audio">{{ t('player.audio') }}</span>
                             </li>
                         </ol>
-                        <p v-if="usage.playlists.some((name) => name.endsWith('.json'))">
-                            {{ usage.playlists.filter((name) => name.endsWith('.json')).join(', ') }}
-                        </p>
                         <p v-if="!usage.checked">{{ t('mediaLibrary.usageUnknown') }}</p>
-                        <p v-else-if="!usage.playlists.length">{{ t('schedule.noUsage') }}</p>
+                        <p v-if="usage.in_history">{{ t('mediaLibrary.inHistory') }}</p>
+                        <p v-else-if="usage.checked && !usage.playlists.length">{{ t('schedule.noUsage') }}</p>
                     </template>
                 </div>
             </details>
@@ -410,22 +463,30 @@ watch(
             </div>
 
             <div class="grid items-start gap-5 lg:grid-cols-2 lg:gap-7">
-                <div v-if="previewType || thumbnail" class="min-w-0 overflow-hidden rounded-xl">
-                    <VideoPlayer
-                        v-if="preview"
-                        ref="player"
-                        :src="preview"
-                        :type="previewType"
-                        :audio="previewType.startsWith('audio/')"
-                        :poster="thumbnail || undefined"
-                        preload="none"
-                    />
-                    <img
-                        v-else-if="thumbnail"
-                        class="w-full aspect-video object-contain bg-base-200"
-                        :src="thumbnail"
-                        :alt="data.name"
-                    />
+                <div v-if="previewType || thumbnail" class="min-w-0">
+                    <div
+                        v-if="preview || thumbnail"
+                        class="overflow-hidden rounded-xl"
+                        @pointerenter="storyboardRequested = true"
+                        @focusin="storyboardRequested = true"
+                    >
+                        <VideoPlayer
+                            v-if="preview"
+                            ref="player"
+                            :src="preview"
+                            :type="previewType"
+                            :audio="previewType.startsWith('audio/')"
+                            :poster="thumbnail || undefined"
+                            :storyboard="storyboard || undefined"
+                            preload="none"
+                        />
+                        <img
+                            v-else
+                            class="block w-full aspect-video object-contain bg-base-200"
+                            :src="thumbnail"
+                            :alt="data.name"
+                        />
+                    </div>
                     <p v-if="previewError" class="text-error mt-2">{{ previewError }}</p>
                     <button
                         v-if="

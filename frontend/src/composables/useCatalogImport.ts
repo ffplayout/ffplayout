@@ -2,7 +2,17 @@ import { onScopeDispose, ref } from 'vue'
 
 import { authFetch, authFetchRaw } from '@/composables/authFetch'
 
-type FileStatus = 'imported' | 'updated' | 'exists' | 'failed' | 'removed' | 'cancelled'
+type FileStatus =
+    | 'imported'
+    | 'updated'
+    | 'restored'
+    | 'exists'
+    | 'moved'
+    | 'missing'
+    | 'skipped'
+    | 'failed'
+    | 'removed'
+    | 'cancelled'
 type Progress = { current: number; total: number }
 export type FileEvent = Partial<Progress> & { status: FileStatus; path: string; detail?: string }
 type ImportEvent = FileEvent | ({ status: 'started' } & Progress) | { status: 'finished' }

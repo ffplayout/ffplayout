@@ -128,6 +128,7 @@ impl LocalStorage {
 
         let mut paths_obj = fs::read_dir(path).await?;
 
+        let extensions = self.extensions.read().await.clone();
         let mut files = vec![];
         let mut folders = vec![];
 
@@ -151,11 +152,7 @@ impl LocalStorage {
             } else if f_meta.is_file()
                 && !path_obj.folders_only
                 && let Some(ext) = file_extension(&child.path())
-                && self
-                    .extensions
-                    .read()
-                    .await
-                    .contains(&ext.to_string().to_lowercase())
+                && (ext.eq_ignore_ascii_case("webp") || extensions.contains(&ext.to_lowercase()))
             {
                 files.push(child.path());
             }
@@ -171,15 +168,25 @@ impl LocalStorage {
         let mut media_files = vec![];
 
         for file in files {
+            let name = file
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+
+            if file_extension(&file).is_some_and(|ext| ext.eq_ignore_ascii_case("webp")) {
+                media_files.push(VideoFile {
+                    name,
+                    duration: 0.0,
+                });
+                continue;
+            }
+
             match probe_media(file.to_string_lossy().as_ref()).await {
                 Ok(probe) => {
                     let duration = probe.format.duration.unwrap_or_default();
 
-                    let video = VideoFile {
-                        name: file.file_name().unwrap().to_string_lossy().to_string(),
-                        duration,
-                    };
-                    media_files.push(video);
+                    media_files.push(VideoFile { name, duration });
                 }
                 Err(e) => error!("{e:?}"),
             };

@@ -77,6 +77,9 @@ fn default_channel() -> String {
 pub fn set_defaults(config: &PlayoutConfig, playlist: &mut JsonPlaylist) {
     let mut start_sec = playlist.start_sec.unwrap();
     let mut length = 0.0;
+    // Defaults can be reapplied when the active day is recalculated.
+    let storage =
+        std::path::absolute(&config.storage.path).unwrap_or_else(|_| config.storage.path.clone());
 
     // Add extra values to every media clip
     for (i, item) in playlist.program.iter_mut().enumerate() {
@@ -89,12 +92,7 @@ pub fn set_defaults(config: &PlayoutConfig, playlist: &mut JsonPlaylist) {
         item.skip = config.playlist.infinit && !item.is_infinite_slot_playable();
         item.graphics_elapsed = 0.0;
 
-        for path in [&mut item.source, &mut item.audio] {
-            if Path::new(path).is_relative() && !path.is_empty() && !is_remote(path) {
-                let new_path = config.storage.path.join(&*path);
-                *path = new_path.to_string_lossy().to_string();
-            }
-        }
+        item.resolve_storage_paths(&storage);
 
         if !item.skip {
             start_sec += duration;
@@ -105,8 +103,7 @@ pub fn set_defaults(config: &PlayoutConfig, playlist: &mut JsonPlaylist) {
     playlist.length = Some(length);
 }
 
-/// Read json playlist file, fills JsonPlaylist struct and set some extra values,
-/// which we need to process.
+/// Prepare a database day for playback while preserving source paths for validation.
 pub(crate) async fn prepare_database_playlist(
     manager: &ChannelManager,
     config: &PlayoutConfig,
@@ -122,6 +119,19 @@ pub(crate) async fn prepare_database_playlist(
         manager
             .spawn_validation(config.clone(), current_list, playlist.clone(), is_alive)
             .await;
+    }
+
+    // A different file may now occupy the same path. Use the existing fallback
+    // only for playback, keeping validation diagnostics and exports intact.
+    for item in &mut playlist.program {
+        if item
+            .occurrence
+            .as_ref()
+            .is_some_and(|o| o.missing_video || o.missing_audio)
+        {
+            item.source.clear();
+            item.audio.clear();
+        }
     }
 
     playlist
@@ -291,6 +301,29 @@ pub async fn read_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn recalculating_a_day_resolves_relative_storage_only_once() {
+        let (manager, _pool) = crate::test_support::channel_manager().await;
+        let mut config = manager.config.read().await.clone();
+        config.storage.path = "storage".into();
+        let mut playlist = JsonPlaylist::new("2026-10-20".into(), 0.0);
+        playlist.program[0].source = "./shows/clip.mp4".into();
+        playlist.program[0].audio = "audio.mp3".into();
+
+        set_defaults(&config, &mut playlist);
+        set_defaults(&config, &mut playlist);
+
+        let root = std::path::absolute("storage").unwrap();
+        assert_eq!(
+            playlist.program[0].source,
+            root.join("shows/clip.mp4").to_string_lossy()
+        );
+        assert_eq!(
+            playlist.program[0].audio,
+            root.join("audio.mp3").to_string_lossy()
+        );
+    }
 
     #[tokio::test]
     async fn explicit_file_uses_broadcast_date_but_daily_directory_keeps_file_date() {

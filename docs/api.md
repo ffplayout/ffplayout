@@ -313,7 +313,14 @@ When a channel uses database playlists, the playlist response includes
 `revision`. Send the revision you loaded when updating a day or as the
 `revision` query parameter when deleting it. A stale revision yields HTTP
 409. Create a day with no revision. The referenced media belongs to the
-channel and supplies the current playable path.
+channel and supplies the current playable path. When saving a clip with
+paths and no catalog IDs, the server matches its video and external audio
+paths against the channel's catalog. Missing video and external audio have
+separate `missing` and `missing_audio` warnings. Archived items carry
+`media_archive_id` or `audio_archive_id` in place of the corresponding catalog
+ID. Preserve these IDs when saving unless you are replacing the source.
+The original path and planned timing remain available. Playback uses the
+existing missing-source handling until the media is restored or replaced.
 
 Playback uses the channel's selected playlist storage, including at the
 broadcast day boundary. In database mode the player checks the revision
@@ -346,7 +353,7 @@ Place daily JSON files in the playlist directory or save the day via
 | `GET`, `PUT` | `/api/schedule/{id}/templates` | List or save named templates. Supply `id: 0` and an empty revision to create one. Updates include the current template revision. |
 | `DELETE` | `/api/schedule/{id}/templates/{template}?revision=…` | Delete a template without changing its generated playlists. |
 | `POST` | `/api/schedule/{id}/preview` | Submit a date, template name, slots, current draft program and optional `repeat_days`. Returns only the proposed additions, block definitions and slot notices. |
-| `GET` | `/api/schedule/{id}/recent-media?date=YYYY-MM-DD&days=7` | List catalog IDs from completed airings during the repeat interval and from upcoming days planned before the requested day. |
+| `GET` | `/api/schedule/{id}/recent-media?date=YYYY-MM-DD&days=7` | List catalog IDs from completed airings during the repeat interval and from upcoming days planned before the requested day. With `with_episodes=true`, return `{ "ids": [...], "latest": { "series ID": { "season": 1, "episode": 2 } } }`. The last episode per series includes missing and archived files. |
 
 A template slot has `weekday` (Monday is 1), `title`, `minutes`, an optional
 local `fixed_start`, a `selector` and optional `shuffle`. Selectors are
@@ -380,10 +387,10 @@ rejected.
 | `GET` | `/api/file/{id}/catalog-import/{job}?after=0` | SSE stream of file results for the job. |
 | `DELETE` | `/api/file/{id}/catalog-import/{job}` | Requests cancellation of a running job. |
 | `GET` | `/api/file/{id}/catalog?search=&offset=0` | Channel media files, up to 50 at a time. Returns the filtered `total` and `page_size`. Search matches file name, display name, or folder. |
-| `GET` | `/api/file/{id}/catalog/{file}` | File metadata, preview path, and assigned attributes and entries. `created_at` is the filesystem creation time in Unix milliseconds, with import time as fallback. Older entries may have a null date until reimported. |
+| `GET` | `/api/file/{id}/catalog/{file}` | File metadata, preview paths, and assigned attributes and entries. `sprite_vtt` is the storage-relative storyboard path when available. `created_at` is the filesystem creation time in Unix milliseconds, with import time as fallback. Older entries may have a null date until reimported. |
 | `PUT` | `/api/file/{id}/catalog/{file}` | Update `name` and `description`, with optional `attributes` keyed by field ID, `entries` keyed by type ID, and an `episode_assignment` with `series_id`, `season`, and `episode`. Use `category_assignment: {"category_id": 12}` to assign a category, or `null` inside the object to clear it. All changes are saved together. |
-| `GET` | `/api/file/{id}/catalog/{file}/usage` | Returns whether usage could be checked and which local and database playlists reference the media. Database occurrences include their offset from the broadcast start and whether the file supplies external audio. |
-| `DELETE` | `/api/file/{id}/catalog/{file}` | Remove the catalog entry and clean up unreferenced previews. The media file remains on disk. Removal is blocked when the media is used by a playlist or local usage could not be verified. |
+| `GET` | `/api/file/{id}/catalog/{file}/usage` | Returns database playlist references, their offset from broadcast start, whether the file supplies external audio and whether it appears in airing history. |
+| `DELETE` | `/api/file/{id}/catalog/{file}` | Remove the catalog entry and clean up unreferenced previews. Database playlists and airing history block removal. The media file remains on disk. |
 | `POST` | `/api/file/{id}/catalog/{file}/filename-rules` | An empty object previews changes without saving. Send the resulting list as `confirmed` to apply those changes. |
 | `PUT` | `/api/file/{id}/catalog/bulk-attribute` | Apply an `attribute_id` and typed `value` to up to 100 file IDs in `files`. Use `null` to clear the value. |
 | `GET`, `POST` | `/api/file/{id}/catalog-categories` | List or create channel categories. Send `name` and `ui_color` (`#RRGGBB`) when creating one. |
@@ -410,7 +417,8 @@ rejected.
 Catalog changes require channel or global administrator access. Catalog imports
 also require permission to create media directories. Set `force: true` to read
 the file fingerprint again, or `regenerate_previews: true` to regenerate the
-poster and storyboard of a single file while keeping editorial values.
+poster and storyboard of a single file while keeping editorial values. The new
+poster uses a random position when the video duration is known.
 
 Combine catalog search with `series_id`, `category_id`, `entry_id`, `attribute_id`,
 `attribute_value`, `min_duration_ms`, `max_duration_ms`, `available`,
@@ -418,17 +426,37 @@ Combine catalog search with `series_id`, `category_id`, `entry_id`, `attribute_i
 Use `episode_order=true` to sort by season and episode before applying pagination. Filters apply before pagination. Duplicate candidates have the same size and
 sampled fingerprint and still need manual review.
 
+The default catalog lists available files. Use `available=false` for missing
+entries or `archived=true` for read-only historical snapshots. Archive IDs
+are separate from file IDs and cannot be used with file editing endpoints.
+
 Subscribe to import results with a bearer token. Each SSE event has a
 numeric ID and contains a JSON object with `status`, `path`, and an optional
-`detail`. The file statuses are `imported`, `updated`, `exists`, `removed`, and `failed`.
+`detail`. File results use `imported`, `updated`, `moved`, `missing`, `restored`, `skipped`,
+`removed`, or `failed`. For `moved`, `path` contains the new path and
+`detail` contains the previous path. A `missing` result identifies a file
+absent from storage whose catalog entry was retained.
 Once scanning completes, a `started` event reports `current: 0` and the
 `total` number of work items. File results include the same total and the
 number processed so far, including failures.
+
 After a successful folder scan, a unique old and new path with the same size
-and sampled hash can be relinked. The import retains ambiguous matches and
-missing entries used by local playlists. Cleanup only removes unreferenced
-entries inside the scanned scope when storage and playlist references can be
-checked. A single-file import does not reconcile the folder.
+and sampled hash can be relinked. Ambiguous moves remain available for review.
+Cleanup is limited to the scanned folder and requires accessible storage.
+A single-file import does not reconcile the folder. Catalog operations never
+scan or rewrite JSON playlist files. Database references remain protected
+even if the channel currently uses JSON playlists.
+
+Missing files without database references are removed. A database playlist
+or airing history reference keeps the missing entry for seven days from
+the first confirmed absence. The next successful scan after that period
+archives its metadata and transfers the references. If different content
+appears at the missing path during this period, the old references are
+archived immediately. Removal and archival clean up unused preview files.
+Known absences are excluded from subsequent progress totals and alerts.
+Importing the original file again restores a unique archive match in the
+same channel by path, size and sampled hash and emits `restored`.
+
 Cancellation stops new work and leaves committed
 changes in place. A cancelled job emits `cancelled` before `finished`.
 A final `finished` event ends the stream. Pass the last event ID as `after` to

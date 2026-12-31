@@ -1,7 +1,4 @@
 import dayjs from 'dayjs'
-import { isEqual } from 'es-toolkit/predicate'
-import { differenceWith } from 'es-toolkit/array'
-import { omit } from 'es-toolkit/object'
 import utc from 'dayjs/plugin/utc.js'
 import timezone from 'dayjs/plugin/timezone.js'
 
@@ -37,6 +34,8 @@ function editedContent(playlist: PlaylistItem[]): string {
             item.input_options ?? null,
             item.media_file_id ?? null,
             item.audio_file_id ?? null,
+            item.media_archive_id ?? null,
+            item.audio_archive_id ?? null,
             item.block_id ?? null,
             item.block_title ?? null,
         ]),
@@ -109,7 +108,7 @@ export const usePlaylist = defineStore('playlist', {
                 method: 'DELETE',
                 headers: { ...configStore.contentType, ...authStore.authHeader },
             }).then(() => {
-                if (this.last_channel === channel && this.playlist[0]?.date === date) {
+                if (this.last_channel === channel && this.existingPlaylist?.date === date) {
                     this.playlist = []
                     this.markSaved()
                 }
@@ -140,7 +139,8 @@ export const usePlaylist = defineStore('playlist', {
                 channel === configStore.channels[configStore.i]?.id &&
                 channel === configStore.playoutConfigChannel &&
                 (infinite || date === this.listDate)
-            const isSameDraft = () => channel === this.last_channel && (infinite || this.playlist[0]?.date === date)
+            const isSameDraft = () =>
+                channel === this.existingPlaylist?.channel && (infinite || this.existingPlaylist.date === date)
 
             // Returning to a channel must not reload a file that is still being deleted.
             const pending = playlistDeletions.get(channel)
@@ -155,15 +155,15 @@ export const usePlaylist = defineStore('playlist', {
             })
                 .then((data) => {
                     if (!isCurrentRequest()) return
+                    if (isSameDraft() && this.hasUnsavedChanges && !replaceDraft) {
+                        if (!infinite && !configStore.playout.playlist.database) {
+                            indexStore.msgAlert('warning', i18n.t('player.unsavedProgram'), 3)
+                        }
+                        return
+                    }
                     if (data?.program) {
                         const loadedDate = infinite ? data.date : date
-                        if (data.revision != null && isSameDraft() && this.hasUnsavedChanges && !replaceDraft) return
-                        if (infinite) {
-                            if (!replaceDraft && channel === this.last_channel && this.hasUnsavedChanges) {
-                                return
-                            }
-                            this.listDate = loadedDate
-                        }
+                        if (infinite) this.listDate = loadedDate
 
                         const titles = new Map(data.blocks?.map(({ id, title }) => [id, title]))
                         const programData = processPlaylist(
@@ -175,52 +175,24 @@ export const usePlaylist = defineStore('playlist', {
                             false,
                         )
 
-                        if (
-                            isSameDraft() &&
-                            this.playlist.length > 0 &&
-                            programData.length > 0 &&
-                            !configStore.playout.playlist.database &&
-                            !infinite &&
-                            !replaceDraft &&
-                            differenceWith(this.playlist, programData, (a, b) => {
-                                return isEqual(omit(a, ['uid']), omit(b, ['uid']))
-                            }).length > 0
-                        ) {
-                            indexStore.msgAlert('warning', i18n.t('player.unsavedProgram'), 3)
-                        } else {
-                            this.existingPlaylist = {
-                                channel,
-                                date: loadedDate,
-                                exists: data.exists ?? true,
-                                revision: data.revision,
-                            }
-                            this.playlist = programData
-                            this.markSaved()
+                        this.existingPlaylist = {
+                            channel,
+                            date: loadedDate,
+                            exists: data.exists ?? true,
+                            revision: data.revision,
                         }
+                        this.playlist = programData
                     } else {
                         this.existingPlaylist = { channel, date, exists: false }
-                        if (!isSameDraft() || replaceDraft) {
-                            this.playlist = []
-                            this.markSaved()
-                        }
+                        this.playlist = []
                     }
+                    this.markSaved()
                 })
                 .catch((e) => {
                     if (!isCurrentRequest()) return
-                    if (infinite && channel === this.last_channel && this.hasUnsavedChanges) {
-                        indexStore.msgAlert('error', e.message, 5)
-                        return
-                    }
-                    if (e.status >= 400) {
-                        indexStore.msgAlert('error', e.message, 5)
-
-                        if (!isSameDraft()) {
-                            this.playlist = []
-                            this.markSaved()
-                        }
-                    } else if (isSameDraft() && !infinite && this.playlist.length > 0) {
-                        indexStore.msgAlert('warning', i18n.t('player.unsavedProgram'), 3)
-                    } else {
+                    indexStore.msgAlert('error', e.message, 5)
+                    if (!isSameDraft()) {
+                        this.existingPlaylist = null
                         this.playlist = []
                         this.markSaved()
                     }

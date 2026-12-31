@@ -101,6 +101,9 @@ fn append_clip(
         block_id,
         media_file_id,
         audio_file_id: None,
+        media_archive_id: None,
+        audio_archive_id: None,
+        media_name: None,
         warnings: Vec::new(),
         clip,
     });
@@ -111,9 +114,9 @@ pub(crate) async fn recent_media(
     config: &PlayoutConfig,
     date: Date,
     days: u16,
-) -> Result<Vec<i64>, ServiceError> {
+) -> Result<airings::RecentMedia, ServiceError> {
     if days == 0 {
-        return Ok(Vec::new());
+        return Ok(airings::RecentMedia::default());
     }
 
     let start = date.checked_sub(i32::from(days).days())?;
@@ -141,10 +144,8 @@ pub(crate) async fn preview(
         .length_sec
         .ok_or_else(|| ServiceError::Conflict("Broadcast length is unavailable".into()))?;
     let mut cursor = 0.0;
-    let mut used_ids: HashSet<_> = recent_media(pool, config, date, request.repeat_days)
-        .await?
-        .into_iter()
-        .collect();
+    let recent = recent_media(pool, config, date, request.repeat_days).await?;
+    let mut used_ids: HashSet<_> = recent.ids.into_iter().collect();
     let mut used_paths = HashSet::new();
     let mut result = TemplatePreview {
         program: Vec::new(),
@@ -205,6 +206,7 @@ pub(crate) async fn preview(
         let budget = (f64::from(slot.minutes) * 60.0).min(length - begin);
         let series = matches!(slot.selector, TemplateSelector::Series { .. });
         let (search, filters) = slot_filters(&slot.selector);
+        let previous = filters.series_id.and_then(|id| recent.latest.get(&id));
         let mut files = Vec::new();
         let mut offset = 0;
         loop {
@@ -241,8 +243,16 @@ pub(crate) async fn preview(
         };
         let latest = if series {
             files.iter().rposition(|file| {
-                file.episode
-                    .is_some_and(|episode| episodes.contains(&(file.season, episode)))
+                file.episode.is_some_and(|episode| {
+                    episodes.contains(&(file.season, episode))
+                        || previous.is_some_and(|last| {
+                            let candidate = airings::Episode {
+                                season: file.season,
+                                episode,
+                            };
+                            candidate.key() <= last.key()
+                        })
+                })
             })
         } else {
             if slot.shuffle {

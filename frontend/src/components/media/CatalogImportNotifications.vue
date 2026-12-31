@@ -39,11 +39,29 @@ watch(
 
 const variants = {
     imported: { color: 'alert-success', icon: 'bi-check-circle' },
+    restored: { color: 'alert-success', icon: 'bi-arrow-counterclockwise' },
     updated: { color: 'alert-info', icon: 'bi-arrow-repeat' },
     exists: { color: 'alert-warning', icon: 'bi-info-circle' },
+    moved: { color: 'alert-info', icon: 'bi-arrow-right' },
+    missing: { color: 'alert-warning', icon: 'bi-file-earmark-x' },
+    skipped: { color: 'alert-warning', icon: 'bi-skip-forward' },
     removed: { color: 'alert-info', icon: 'bi-trash' },
     cancelled: { color: 'alert-warning', icon: 'bi-stop-circle' },
     failed: { color: 'alert-error', icon: 'bi-exclamation-triangle' },
+}
+
+function variant(event: FileEvent) {
+    if (
+        event.detail &&
+        (event.status === 'imported' ||
+            event.status === 'updated' ||
+            event.status === 'restored' ||
+            event.status === 'exists')
+    ) {
+        return variants.failed
+    }
+
+    return variants[event.status]
 }
 
 function remove(id: number) {
@@ -77,15 +95,27 @@ defineExpose({ show, clear })
 </script>
 
 <template>
-    <Teleport to="body">
+    <Teleport to="#catalog-import-notifications">
         <aside
             v-if="active || showCompleted || error || alerts.length"
-            class="pointer-events-none fixed end-4 bottom-4 z-50 flex max-h-[calc(100dvh-9rem)] w-[min(30rem,calc(100vw-2rem))] flex-col gap-2"
+            class="flex min-h-0 w-full flex-col gap-2"
             :aria-label="t('media.catalogImport')"
         >
-            <div v-if="active || showCompleted" class="alert bg-base-100 flex flex-wrap gap-2 shadow" role="status">
+            <div
+                v-if="active || showCompleted"
+                class="alert bg-base-100 flex shrink-0 flex-wrap gap-2 shadow"
+                role="status"
+            >
                 <i class="bi-info-circle" aria-hidden="true" />
-                <span>{{ t(showCompleted ? 'media.catalogFinished' : 'media.catalogImport') }}</span>
+                <span>{{
+                    t(
+                        showCompleted
+                            ? 'media.catalogFinished'
+                            : progress
+                              ? 'media.catalogImport'
+                              : 'media.catalogPreparing',
+                    )
+                }}</span>
                 <span v-if="progress" class="ms-auto tabular-nums">{{ progress.current }}/{{ progress.total }}</span>
                 <button
                     v-if="canCancel"
@@ -131,20 +161,20 @@ defineExpose({ show, clear })
                     <i class="bi-x-lg" aria-hidden="true" />
                 </button>
             </div>
-            <div v-if="alerts.length" class="pointer-events-auto flex max-h-[70vh] flex-col gap-2 overflow-auto">
+            <div v-if="alerts.length" class="pointer-events-auto flex min-h-0 flex-col gap-2 overflow-y-auto">
                 <div
                     v-for="{ id, event } in alerts"
                     :key="id"
-                    class="alert pointer-events-auto flex min-w-0 items-start gap-2 p-2 text-sm shadow"
-                    :class="variants[event.detail ? 'failed' : event.status].color"
+                    class="alert flex w-full min-w-0 shrink-0 items-start gap-2 p-2 text-sm shadow"
+                    :class="variant(event).color"
                 >
-                    <i :class="variants[event.detail ? 'failed' : event.status].icon" aria-hidden="true" />
+                    <i :class="variant(event).icon" aria-hidden="true" />
                     <div class="min-w-0 flex-1">
                         <span v-if="event.total != null" class="tabular-nums"
                             >({{ event.current }}/{{ event.total }})
                         </span>
                         <strong>{{ t(`media.catalogStatus.${event.status}`) }}</strong>
-                        <span v-if="event.path" class="ms-1 break-all">{{ event.path }}</span>
+                        <span v-if="event.path" class="block break-all">{{ event.path }}</span>
                         <span v-if="event.detail" class="block whitespace-pre-line break-words">{{
                             event.detail
                         }}</span>

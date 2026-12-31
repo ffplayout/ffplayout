@@ -7,6 +7,7 @@ import ScheduleContinuation from '@/components/schedule/ScheduleContinuation.vue
 import ScheduleLibrary from '@/components/schedule/ScheduleLibrary.vue'
 import ScheduleReference from '@/components/schedule/ScheduleReference.vue'
 import ScheduleTemplates from '@/components/schedule/ScheduleTemplates.vue'
+import { stringFormatter } from '@/composables/helper'
 import { catalogSource, validCatalogPath } from '@/composables/scheduleCatalog'
 import type { CatalogFile } from '@/composables/useMediaCatalog'
 import { useConfig } from '@/stores/config'
@@ -14,6 +15,7 @@ import { useIndex } from '@/stores/index'
 import { usePlaylist } from '@/stores/playlist'
 
 const { t } = useI18n()
+const { clipName } = stringFormatter()
 const workspace = ref<InstanceType<typeof PlaylistWorkspace>>()
 const configStore = useConfig()
 const indexStore = useIndex()
@@ -21,8 +23,9 @@ const playlistStore = usePlaylist()
 const listDate = computed(() => playlistStore.listDate)
 const database = computed(() => configStore.playout.playlist.database === true)
 const channel = computed(() => configStore.channels[configStore.i]?.id)
-const showReference = ref(false)
-const referenceOpen = computed(() => showReference.value && !configStore.playout.playlist.infinit)
+const sidebarTabs = { catalog: 'mediaLibrary.catalog', reference: 'schedule.reference' } as const
+const sidebar = ref<keyof typeof sidebarTabs>('catalog')
+const referenceOpen = computed(() => sidebar.value === 'reference' && !configStore.playout.playlist.infinit)
 const showContinuation = ref(false)
 const showTemplates = ref(false)
 const openedTemplates = ref(false)
@@ -57,6 +60,7 @@ function insertCatalogFiles(files: CatalogFile[], index?: number) {
             uid: '',
             begin: 0,
             source: catalogSource(file),
+            media_name: file.name,
             title: file.name,
             in: 0,
             out: duration,
@@ -70,7 +74,7 @@ const replacementClip = computed(() => playlistStore.playlist.find((item) => ite
 
 function replaceFromLibrary(uid: string) {
     replacement.value = uid
-    showReference.value = false
+    sidebar.value = 'catalog'
 }
 
 function replaceCatalogFile(file: CatalogFile) {
@@ -87,8 +91,11 @@ function replaceCatalogFile(file: CatalogFile) {
                   ...item,
                   source: catalogSource(file),
                   media_file_id: file.id,
+                  media_archive_id: undefined,
+                  media_name: file.name,
+                  title: item.title && item.title === item.media_name ? file.name : item.title,
                   duration,
-                  warnings: undefined,
+                  warnings: item.warnings?.filter((warning) => warning === 'missing_audio'),
               }
             : item,
     )
@@ -100,7 +107,6 @@ function replaceCatalogFile(file: CatalogFile) {
     <PlaylistWorkspace
         ref="workspace"
         schedule
-        :reference-open="referenceOpen"
         :insert-catalog="insertCatalogFiles"
         @replace-catalog="replaceFromLibrary"
     >
@@ -120,21 +126,27 @@ function replaceCatalogFile(file: CatalogFile) {
             </div>
         </template>
         <template #sidebar>
-            <div class="flex min-h-0 min-w-0 gap-2">
-                <button
+            <aside class="media-panel flex min-h-0 min-w-0 flex-col overflow-hidden">
+                <div
                     v-if="!configStore.playout.playlist.infinit"
-                    type="button"
-                    class="btn btn-ghost btn-sm btn-square self-center"
-                    :aria-expanded="showReference"
-                    :aria-label="t('schedule.reference')"
-                    :title="t('schedule.reference')"
-                    @click="showReference = !showReference"
+                    role="group"
+                    :aria-label="t('schedule.title')"
+                    class="mx-2 mt-2 grid shrink-0 grid-cols-2 gap-0.5 rounded-lg bg-base-300 p-0.5 lg:mx-3 lg:mt-3"
                 >
-                    <i :class="showReference ? 'bi-chevron-left' : 'bi-chevron-right'" aria-hidden="true" />
-                </button>
+                    <button
+                        v-for="(label, tab) in sidebarTabs"
+                        :key="tab"
+                        type="button"
+                        class="cursor-pointer rounded-md px-1 py-1 text-sm leading-tight font-medium text-balance hover:bg-base-100/50 aria-pressed:bg-base-100 aria-pressed:text-(--media-blue) aria-pressed:shadow-sm"
+                        :aria-pressed="sidebar === tab"
+                        @click="sidebar = tab"
+                    >
+                        {{ t(label) }}
+                    </button>
+                </div>
+                <h2 v-else class="px-2 pt-2 font-semibold lg:px-3 lg:pt-3">{{ t('mediaLibrary.catalog') }}</h2>
                 <ScheduleReference
                     v-if="referenceOpen"
-                    class="min-w-0 flex-1 xl:w-1/2 xl:flex-none"
                     :channel="channel"
                     :date="listDate"
                     :start="configStore.playout.playlist.startInSec"
@@ -142,14 +154,13 @@ function replaceCatalogFile(file: CatalogFile) {
                     @add="workspace?.insertClips($event)"
                 />
                 <ScheduleLibrary
-                    class="flex-1"
-                    :class="{ 'max-xl:hidden': referenceOpen }"
+                    v-show="!referenceOpen"
                     :editable="playlistStore.canEdit && !playlistStore.isLoading"
-                    :replacement="replacementClip?.title || replacementClip?.source"
+                    :replacement="replacementClip && clipName(replacementClip)"
                     @replace="replaceCatalogFile"
                     @cancel-replace="replacement = undefined"
                 />
-            </div>
+            </aside>
         </template>
         <template #panels>
             <div

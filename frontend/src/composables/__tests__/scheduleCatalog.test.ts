@@ -54,6 +54,13 @@ test('continuation resumes after the last scheduled episode and preserves episod
     assert.equal(remainingScheduleMs(program, 1), 0)
 })
 
+test('continuation remembers aired episodes after they leave the catalog', () => {
+    const ordered = [episode(1, 2000), episode(3, 2000), episode(4, 2000)]
+    const latest = { season: 1, episode: 2 }
+    assert.deepEqual(nextEpisodes(ordered, [], '', 2000, new Set(), latest), [ordered[1]])
+    assert.deepEqual(nextEpisodes(ordered, [], '', 2000, new Set(), { season: null, episode: 1 }), [])
+})
+
 test('collapsed blocks map visible rows back to their full playlist range', () => {
     const program = [{ uid: 'a', block_id: 'group' }, { uid: 'b', block_id: 'group' }, { uid: 'c' }]
     const folded = scheduleRows(program, new Set(['group']))

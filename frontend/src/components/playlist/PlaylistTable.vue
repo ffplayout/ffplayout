@@ -3,7 +3,7 @@ import type { PropType } from 'vue'
 import MediaInfoButton from '@/components/MediaInfoButton.vue'
 import VirtualList from 'vue-virtual-sortable'
 
-import { computed, ref, shallowRef, nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, ref, shallowRef, nextTick, onBeforeUnmount, onMounted, useId, watch } from 'vue'
 import { cloneDeep } from 'es-toolkit/object'
 import { isEqual } from 'es-toolkit/predicate'
 import { useI18n } from 'vue-i18n'
@@ -28,6 +28,14 @@ import { useConfig } from '@/stores/config'
 import { usePlaylist } from '@/stores/playlist'
 
 const { t } = useI18n()
+const warningLabels = {
+    missing: 'mediaLibrary.missing',
+    missing_audio: 'mediaLibrary.missingAudio',
+    trim_too_long: 'schedule.trimTooLong',
+} as const
+function warningText(warning: keyof typeof warningLabels) {
+    return t(warningLabels[warning])
+}
 const { width } = useWindowSize({ initialWidth: 800 })
 const touch = useMediaQuery('(pointer: coarse)')
 const configStore = useConfig()
@@ -35,7 +43,7 @@ const playlistStore = usePlaylist()
 const touchSortable = computed(
     () => touch.value && width.value > 768 && !playlistStore.isLoading && playlistStore.canEdit,
 )
-const { secToHMS, filename, secondsToTime } = stringFormatter()
+const { secToHMS, filename, secondsToTime, clipName } = stringFormatter()
 const { processPlaylist, genUID } = playlistOperations()
 
 const playlistContainer = ref<HTMLElement>()
@@ -131,7 +139,13 @@ watch(
 )
 
 const selection = shallowRef(emptySelection())
-onClickOutside(editor, clearSelection)
+const blockDialog = ref<HTMLDialogElement>()
+const blockNameInput = ref<HTMLInputElement>()
+const blockNameLabel = useId()
+const blockName = ref('')
+onClickOutside(editor, () => {
+    if (!blockDialog.value?.open) clearSelection()
+})
 const clipboard = shallowRef<PlaylistItem[]>([])
 const selectedItems = computed(() => playlistStore.playlist.filter((item) => selection.value.keys.has(item.uid)))
 const dropGap = ref<number>()
@@ -192,6 +206,7 @@ watch([listDate, channelId, channelConfigReady], ([, channel, ready], [, previou
     const channelChanged = channel !== previousChannel
     history.reset()
     collapsedBlocks.value = new Set()
+    blockDialog.value?.close()
     selection.value = emptySelection()
     if (channelChanged) clipboard.value = []
     if (ready && wasReady && !channelChanged && configStore.playoutSaved.playlist.infinit) return
@@ -287,10 +302,18 @@ const canNameBlock = computed(() => {
     )
 })
 
+async function openBlockDialog() {
+    if (!playlistStore.canEdit || playlistStore.isLoading || !canNameBlock.value || !blockDialog.value) return
+    blockName.value = selectedItems.value[0]?.block_title ?? ''
+    blockDialog.value.showModal()
+    await nextTick()
+    blockNameInput.value?.select()
+}
+
 function nameBlock() {
-    if (!playlistStore.canEdit || !canNameBlock.value) return
+    if (!playlistStore.canEdit || playlistStore.isLoading || !canNameBlock.value) return
     const first = selectedItems.value[0]
-    const title = window.prompt(t('schedule.blockName'), first?.block_title)?.trim()
+    const title = blockName.value.trim()
     if (!title) return
     const id = first?.block_id ?? randomId()
     const selected = selection.value.keys
@@ -299,6 +322,7 @@ function nameBlock() {
             selected.has(item.uid) ? { ...item, block_id: id, block_title: title } : item,
         ),
     )
+    blockDialog.value?.close()
 }
 
 function ungroup() {
@@ -616,7 +640,7 @@ onBeforeUnmount(() => {
                 {{ t('player.start') }}
             </div>
             <div class="col-start-2 truncate">
-                {{ t('player.file') }}
+                {{ t('mediaLibrary.name') }}
             </div>
             <div class="px-2 hidden @min-[460px]/playlist:block text-center">
                 {{ t('player.duration') }}
@@ -669,7 +693,7 @@ onBeforeUnmount(() => {
                     :aria-label="t('schedule.blockName')"
                     :title="t('schedule.blockName')"
                     :disabled="!canNameBlock"
-                    @click="nameBlock"
+                    @click="openBlockDialog"
                 >
                     <i class="bi-collection" aria-hidden="true" />
                     <span class="hidden @min-[760px]/playlist:inline">{{ t('schedule.blockName') }}</span>
@@ -856,15 +880,11 @@ onBeforeUnmount(() => {
                                     v-for="warning in item.warnings"
                                     :key="warning"
                                     class="bi-exclamation-triangle shrink-0 text-warning"
-                                    :aria-label="
-                                        t(warning === 'missing' ? 'mediaLibrary.missing' : 'schedule.trimTooLong')
-                                    "
-                                    :title="t(warning === 'missing' ? 'mediaLibrary.missing' : 'schedule.trimTooLong')"
+                                    :aria-label="warningText(warning)"
+                                    :title="warningText(warning)"
                                     role="img"
                                 />
-                                <span class="truncate" :title="item.title || filename(item.source)">{{
-                                    item.title || filename(item.source)
-                                }}</span>
+                                <span class="truncate" :title="clipName(item)">{{ clipName(item) }}</span>
                                 <i
                                     v-if="item.audio"
                                     class="bi-music-note-beamed shrink-0"
@@ -921,4 +941,44 @@ onBeforeUnmount(() => {
             </VirtualList>
         </div>
     </div>
+    <Teleport to="body">
+        <dialog
+            ref="blockDialog"
+            class="modal media-ui workspace-controls backdrop-blur-xs"
+            :aria-labelledby="blockNameLabel"
+            @click.self="blockDialog?.close()"
+        >
+            <form
+                class="modal-box w-full max-w-[26rem] rounded-2xl border border-(--media-line) p-4 sm:p-5"
+                @submit.prevent="nameBlock"
+            >
+                <h2 :id="blockNameLabel" class="mb-3 text-lg font-semibold tracking-tight">
+                    {{ t('schedule.blockName') }}
+                </h2>
+                <input
+                    ref="blockNameInput"
+                    v-model="blockName"
+                    type="text"
+                    class="input input-sm w-full"
+                    :aria-labelledby="blockNameLabel"
+                    autofocus
+                    required
+                />
+                <div class="mt-4 flex justify-end gap-2">
+                    <button type="button" class="btn btn-sm btn-ghost" @click="blockDialog?.close()">
+                        {{ t('cancel') }}
+                    </button>
+                    <button
+                        type="submit"
+                        class="btn btn-sm btn-primary"
+                        :disabled="
+                            !blockName.trim() || !playlistStore.canEdit || playlistStore.isLoading || !canNameBlock
+                        "
+                    >
+                        {{ t('player.save') }}
+                    </button>
+                </div>
+            </form>
+        </dialog>
+    </Teleport>
 </template>

@@ -334,36 +334,40 @@ function appendProposal() {
                             <option value="search">{{ t('schedule.search') }}</option>
                         </select>
                     </label>
-                    <select
-                        v-if="slot.selector.kind === 'series' || slot.selector.kind === 'category'"
-                        v-model.number="slot.selector.id"
-                        :aria-label="t('schedule.weekly.source')"
-                        class="select select-sm w-34"
-                    >
-                        <option :value="0">—</option>
-                        <option v-if="missingSource(slot)" :value="slot.selector.id">
-                            {{ t('schedule.weekly.missingSource') }}
-                        </option>
-                        <option
-                            v-for="item in slot.selector.kind === 'series' ? series : categories"
-                            :key="item.id"
-                            :value="item.id"
+                    <label class="fieldset">
+                        <span class="label"></span>
+                        <select
+                            v-if="slot.selector.kind === 'series' || slot.selector.kind === 'category'"
+                            v-model.number="slot.selector.id"
+                            :aria-label="t('schedule.weekly.source')"
+                            class="select select-sm w-34"
                         >
-                            {{ item.name }}
-                        </option>
-                    </select>
-                    <input
-                        v-else-if="slot.selector.kind === 'folder'"
-                        v-model="slot.selector.path"
-                        class="input input-sm w-34"
-                        :aria-label="t('media.foldername')"
-                    />
-                    <input
-                        v-else-if="'query' in slot.selector"
-                        v-model="slot.selector.query"
-                        class="input input-sm w-34"
-                        :aria-label="t('schedule.search')"
-                    />
+                            <option :value="0">—</option>
+                            <option v-if="missingSource(slot)" :value="slot.selector.id">
+                                {{ t('schedule.weekly.missingSource') }}
+                            </option>
+                            <option
+                                v-for="item in slot.selector.kind === 'series' ? series : categories"
+                                :key="item.id"
+                                :value="item.id"
+                            >
+                                {{ item.name }}
+                            </option>
+                        </select>
+
+                        <input
+                            v-else-if="slot.selector.kind === 'folder'"
+                            v-model="slot.selector.path"
+                            class="input input-sm w-34"
+                            :aria-label="t('media.foldername')"
+                        />
+                        <input
+                            v-else-if="'query' in slot.selector"
+                            v-model="slot.selector.query"
+                            class="input input-sm w-34"
+                            :aria-label="t('schedule.search')"
+                        />
+                    </label>
                     <label v-if="slot.selector.kind !== 'series'" class="label h-8 gap-1">
                         <input v-model="slot.shuffle" type="checkbox" class="checkbox checkbox-sm" />
                         {{ t('player.shuffle') }}

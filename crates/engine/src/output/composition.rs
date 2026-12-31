@@ -17,7 +17,7 @@ use crate::{
 use crate::graphics::logo_adapter::LogoOverlay;
 
 type Resolution = (u32, u32);
-pub(super) type VideoConsumers = SmallVec<[(Resolution, usize); 8]>;
+pub(super) type VideoConsumers = SmallVec<(Resolution, usize), 8>;
 
 #[derive(Default)]
 pub(super) struct VideoCompositor {
@@ -379,7 +379,7 @@ mod tests {
                 [overlay.snapshot(500, 500), None],
                 None,
             ),
-            VideoConsumers::from_slice(&[((1280, 720), 2)]),
+            VideoConsumers::inline([((1280, 720), 2)]),
         )
         .unwrap();
         let first = program.frame(1280, 720).unwrap();
@@ -414,7 +414,7 @@ mod tests {
                 Default::default(),
                 Some(scene.clone()),
             ),
-            VideoConsumers::from_slice(&[((320, 180), 2)]),
+            VideoConsumers::inline([((320, 180), 2)]),
         )
         .unwrap();
         let first = program.frame(320, 180).unwrap();
@@ -490,7 +490,7 @@ mod tests {
                                 compositor.clone(),
                                 Some(logo.clone()),
                                 1.0,
-                                VideoConsumers::from_slice(&[((1280, 720), groups)]),
+                                VideoConsumers::inline([((1280, 720), groups)]),
                             )
                             .unwrap();
                             for _ in 0..groups {
@@ -704,7 +704,7 @@ mod tests {
             compositor.clone(),
             Some(logo),
             1.0,
-            VideoConsumers::from_slice(&[((320, 180), 2), ((160, 90), 1)]),
+            VideoConsumers::inline([((320, 180), 2), ((160, 90), 1)]),
         )
         .unwrap();
         let large = program.frame(320, 180).unwrap();
@@ -784,7 +784,7 @@ mod tests {
             compositor,
             Some(logo),
             1.0,
-            VideoConsumers::from_slice(&[((160, 90), 4)]),
+            VideoConsumers::inline([((160, 90), 4)]),
         )
         .unwrap();
         let barrier = Arc::new(std::sync::Barrier::new(4));
@@ -817,7 +817,7 @@ mod tests {
             compositor.clone(),
             Some(logo),
             1.0,
-            VideoConsumers::from_slice(&[((320, 180), 1), ((160, 90), 1)]),
+            VideoConsumers::inline([((320, 180), 1), ((160, 90), 1)]),
         )
         .unwrap();
         let large = compositor.lock().unwrap().resolution((320, 180));

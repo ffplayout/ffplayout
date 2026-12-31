@@ -22,6 +22,7 @@ pub struct MediaFileSummary {
 pub struct MediaFileDetail {
     #[serde(flatten)]
     pub summary: MediaFileSummary,
+    pub sprite_vtt: Option<String>,
     pub description: String,
     pub width: Option<i64>,
     pub height: Option<i64>,
@@ -49,6 +50,7 @@ pub struct CatalogFilters {
     pub min_duration_ms: Option<i64>,
     pub max_duration_ms: Option<i64>,
     pub available: Option<bool>,
+    pub archived: bool,
     pub validation_status: Option<String>,
     pub duplicates: bool,
     pub episode_order: bool,

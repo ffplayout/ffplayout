@@ -47,6 +47,7 @@ pub(super) const TABLES: &[&str] = &[
     MEDIA_CATALOG_TABLES[5],
     MEDIA_CATALOG_TABLES[6],
     MEDIA_CATALOG_TABLES[7],
+    "media_archive",
     "playlists",
     "schedule_templates",
     "playout_airings",

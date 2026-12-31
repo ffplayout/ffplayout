@@ -166,7 +166,30 @@ fn validate_media_paths(dump: &ConfigDump) -> Result<(), ProcessError> {
         .map_err(|error| invalid(error.to_string()))?;
     }
 
+    let mut archives = BTreeMap::new();
+    for row in &dump.tables["media_archive"] {
+        if !row["path"]
+            .as_str()
+            .is_some_and(|path| path == "." || valid_relative_path(path))
+            || !row["filename"].as_str().is_some_and(valid_filename)
+            || !row["attributes"].as_str().is_some_and(|text| {
+                serde_json::from_str::<Value>(text).is_ok_and(|value| value.is_object())
+            })
+        {
+            return Err(invalid("Invalid archived media"));
+        }
+        if let (Some(id), Some(channel)) = (row["id"].as_i64(), row["channel_id"].as_i64()) {
+            archives.insert(id, channel);
+        }
+    }
+
     for row in &dump.tables["playout_airings"] {
+        if let Some(id) = row["media_archive_id"].as_i64()
+            && (!row["media_file_id"].is_null()
+                || archives.get(&id).copied() != row["channel_id"].as_i64())
+        {
+            return Err(invalid("Invalid airing archive reference"));
+        }
         if let Some(file) = row["media_file_id"].as_i64()
             && files.get(&file).copied() != row["channel_id"].as_i64()
         {
@@ -206,6 +229,18 @@ fn validate_media_paths(dump: &ConfigDump) -> Result<(), ProcessError> {
         };
         let media_file_id = row["media_file_id"].as_i64();
         let audio_file_id = row["audio_file_id"].as_i64();
+        let media_archive_id = row["media_archive_id"].as_i64();
+        let audio_archive_id = row["audio_archive_id"].as_i64();
+        for (file, archive) in [
+            (media_file_id, media_archive_id),
+            (audio_file_id, audio_archive_id),
+        ] {
+            if let Some(id) = archive
+                && (file.is_some() || archives.get(&id) != Some(channel))
+            {
+                return Err(invalid("Invalid playlist archive reference"));
+            }
+        }
         for file in [media_file_id, audio_file_id].into_iter().flatten() {
             if files.get(&file) != Some(channel) {
                 return Err(invalid(
@@ -232,6 +267,9 @@ fn validate_media_paths(dump: &ConfigDump) -> Result<(), ProcessError> {
                 block_id: row["block_id"].as_str().map(str::to_owned),
                 media_file_id,
                 audio_file_id,
+                media_archive_id,
+                audio_archive_id,
+                media_name: None,
                 warnings: Vec::new(),
                 clip,
             },

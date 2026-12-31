@@ -9,7 +9,7 @@ const indexStore = useIndex()
     <div
         v-if="indexStore.showAlert"
         role="alert"
-        class="alert fixed top-16 end-3 z-40 flex items-start gap-3 max-h-[60dvh] w-fit max-w-[min(30rem,calc(100vw-1.5rem))] overflow-auto px-4 py-3 text-start text-sm leading-6 shadow-lg"
+        class="alert pointer-events-auto flex min-h-0 max-h-[60dvh] w-fit max-w-full items-start gap-3 overflow-auto px-4 py-3 text-start text-sm leading-6 shadow-lg"
         :class="{
             'alert-error': indexStore.alertVariant === 'error',
             'alert-info': indexStore.alertVariant === 'info',

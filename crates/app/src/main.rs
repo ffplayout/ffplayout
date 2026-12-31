@@ -52,6 +52,7 @@ use ffplayout::{
 use ffplayout::serve::routes::admin_ui_routes;
 
 const HTTP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const CATALOG_IMPORT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 // Cargo features are additive. Reference only one allocator even in --all-features builds.
 #[cfg(all(
@@ -267,30 +268,45 @@ async fn async_main() -> Result<(), ProcessError> {
         let reload = std::future::pending::<()>();
         tokio::pin!(reload);
 
-        tokio::select! {
-            result = &mut server => {
-                result.map_err(|e| ProcessError::Custom(e.to_string()))?;
-            }
-            _ = shutdown_signal() => {}
-            _ = &mut reload => {}
+        let server_result = tokio::select! {
+            result = &mut server => Some(result),
+            _ = shutdown_signal() => None,
+            _ = &mut reload => None,
             _ = shutdown.cancelled() => {
                 info!(target: Target::Console.as_str(), "Shutdown requested by desktop player");
+                None
             }
-        }
+        };
 
+        app_state.catalog_imports.begin_shutdown();
         // Let running requests finish. Event streams never end on their own,
         // so the wait is bounded.
         http_shutdown.cancel();
 
-        if tokio::time::timeout(HTTP_SHUTDOWN_TIMEOUT, &mut server)
-            .await
-            .is_err()
+        if server_result.is_none()
+            && tokio::time::timeout(HTTP_SHUTDOWN_TIMEOUT, &mut server)
+                .await
+                .is_err()
         {
             debug!("HTTP connections were still open at shutdown");
         }
 
         if let Some(server) = moq_server {
             server.stop().await;
+        }
+
+        if tokio::time::timeout(
+            CATALOG_IMPORT_SHUTDOWN_TIMEOUT,
+            app_state.catalog_imports.wait_for_shutdown(),
+        )
+        .await
+        .is_err()
+        {
+            warn!(target: Target::Console.as_str(), "Media import is still stopping");
+        }
+
+        if let Some(result) = server_result {
+            result.map_err(|e| ProcessError::Custom(e.to_string()))?;
         }
     } else if let Some(channel_ids) = &ARGS.channel {
         for (index, channel_id) in channel_ids.iter().enumerate() {

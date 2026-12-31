@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 
 import { authFetch } from '@/composables/authFetch'
 import { stringFormatter } from '@/composables/helper'
-import { nextEpisodes, remainingScheduleMs } from '@/composables/scheduleCatalog'
+import { nextEpisodes, remainingScheduleMs, type SeriesPosition } from '@/composables/scheduleCatalog'
 import { useMediaCatalog, type CatalogFile, type CatalogPage, type MediaSeries } from '@/composables/useMediaCatalog'
 
 const props = defineProps<{
@@ -71,11 +71,14 @@ async function preview() {
         episode_order: 'true',
     })
     try {
-        const query = new URLSearchParams({ date: props.date, days: String(repeatDays.value) })
+        const query = new URLSearchParams({ date: props.date, days: String(repeatDays.value), with_episodes: 'true' })
         const recent =
             repeatDays.value === 0
-                ? []
-                : await authFetch<number[]>(`/api/schedule/${id}/recent-media?${query}`, { signal: controller.signal })
+                ? undefined
+                : await authFetch<{ ids: number[]; latest: Record<string, SeriesPosition> }>(
+                      `/api/schedule/${id}/recent-media?${query}`,
+                      { signal: controller.signal },
+                  )
         let offset: number | null = 0
         const files: CatalogFile[] = []
         while (offset != null && !controller.signal.aborted) {
@@ -92,7 +95,8 @@ async function preview() {
                 props.program,
                 props.storage,
                 remainingScheduleMs(props.program, props.length),
-                new Set(recent),
+                new Set(recent?.ids),
+                recent?.latest[seriesId.value],
             )
         }
     } catch (reason) {

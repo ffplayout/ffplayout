@@ -209,7 +209,10 @@ declare global {
         block_title?: string
         media_file_id?: number
         audio_file_id?: number
-        warnings?: ('missing' | 'trim_too_long')[]
+        media_archive_id?: number
+        audio_archive_id?: number
+        media_name?: string
+        warnings?: ('missing' | 'missing_audio' | 'trim_too_long')[]
         begin: number
         title?: string | null
         source: string

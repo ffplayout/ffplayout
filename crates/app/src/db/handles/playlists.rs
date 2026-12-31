@@ -48,16 +48,23 @@ pub(crate) struct ScheduledClip {
     pub media_file_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_file_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_archive_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_archive_id: Option<i64>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub media_name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<ClipWarning>,
     #[serde(flatten)]
     pub clip: Media,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ClipWarning {
     Missing,
+    MissingAudio,
     TrimTooLong,
 }
 
@@ -70,6 +77,10 @@ impl FromRow for ScheduledClip {
 
         if row.try_get::<bool, _>("missing")? {
             warnings.push(ClipWarning::Missing);
+        }
+
+        if row.try_get::<bool, _>("missing_audio")? {
+            warnings.push(ClipWarning::MissingAudio);
         }
 
         // Both inputs use the clip's out point. Allow one millisecond for catalog rounding.
@@ -94,6 +105,9 @@ impl FromRow for ScheduledClip {
             block_id: row.try_get("block_id")?,
             media_file_id: row.try_get("media_file_id")?,
             audio_file_id: row.try_get("audio_file_id")?,
+            media_archive_id: row.try_get("media_archive_id")?,
+            audio_archive_id: row.try_get("audio_archive_id")?,
+            media_name: row.try_get("media_name")?,
             warnings,
             clip,
         })
@@ -107,6 +121,9 @@ impl From<Media> for ScheduledClip {
             block_id: None,
             media_file_id: None,
             audio_file_id: None,
+            media_archive_id: None,
+            audio_archive_id: None,
+            media_name: None,
             warnings: Vec::new(),
             clip,
         }
@@ -147,6 +164,9 @@ impl From<Schedule> for JsonPlaylist {
                             date: date.clone(),
                             item_id,
                             media_file_id: item.media_file_id,
+                            media_archive_id: item.media_archive_id,
+                            missing_video: item.warnings.contains(&ClipWarning::Missing),
+                            missing_audio: item.warnings.contains(&ClipWarning::MissingAudio),
                             planned_in: clip.seek,
                         },
                     ));
@@ -234,17 +254,24 @@ pub(crate) async fn load(
     // Use the current catalog path for each reference while retaining the
     // stored path as a portable fallback if its catalog entry is removed.
     let program = storage::query_as(
-        "SELECT i.id, i.block_id, i.media_file_id, i.audio_file_id, i.clip,
-                CASE WHEN vs.path = '.' THEN v.filename ELSE vs.path || '/' || v.filename END AS video_path,
-                CASE WHEN aus.path = '.' THEN a.filename ELSE aus.path || '/' || a.filename END AS audio_path,
-                v.duration_ms AS video_duration, a.duration_ms AS audio_duration,
-                (v.missing_since IS NOT NULL OR a.missing_since IS NOT NULL) AS missing
+        "SELECT i.id, i.block_id, i.media_file_id, i.audio_file_id, i.media_archive_id, i.audio_archive_id, i.clip,
+                COALESCE(CASE WHEN vs.id IS NOT NULL THEN v.name END, va.name) AS media_name,
+                CASE WHEN COALESCE(vs.path, va.path) = '.' THEN COALESCE(v.filename, va.filename)
+                     ELSE COALESCE(vs.path, va.path) || '/' || COALESCE(v.filename, va.filename) END AS video_path,
+                CASE WHEN COALESCE(aus.path, aa.path) = '.' THEN COALESCE(a.filename, aa.filename)
+                     ELSE COALESCE(aus.path, aa.path) || '/' || COALESCE(a.filename, aa.filename) END AS audio_path,
+                COALESCE(v.duration_ms, va.duration_ms) AS video_duration,
+                COALESCE(a.duration_ms, aa.duration_ms) AS audio_duration,
+                (v.missing_since IS NOT NULL OR i.media_archive_id IS NOT NULL) AS missing,
+                (a.missing_since IS NOT NULL OR i.audio_archive_id IS NOT NULL) AS missing_audio
          FROM playlist_items i
          JOIN playlists p ON p.id = i.playlist_id
          LEFT JOIN media_files v ON v.id = i.media_file_id
          LEFT JOIN media_sources vs ON vs.id = v.source_id AND vs.channel_id = p.channel_id
          LEFT JOIN media_files a ON a.id = i.audio_file_id
          LEFT JOIN media_sources aus ON aus.id = a.source_id AND aus.channel_id = p.channel_id
+         LEFT JOIN media_archive va ON va.id = i.media_archive_id AND va.channel_id = p.channel_id
+         LEFT JOIN media_archive aa ON aa.id = i.audio_archive_id AND aa.channel_id = p.channel_id
          WHERE i.playlist_id = ?1 ORDER BY i.position",
     )
     .bind(id)
@@ -373,9 +400,25 @@ async fn resolve_file(
     connection: &mut Connection,
     channel: i32,
     id: Option<i64>,
+    archived: Option<i64>,
     path: &mut String,
 ) -> Result<(), ServiceError> {
-    if let Some(id) = id {
+    if let Some(archive) = archived {
+        if id.is_some() {
+            return Err(ServiceError::BadRequest(
+                "Conflicting catalog and archive references".into(),
+            ));
+        }
+        *path = storage::query_scalar(
+            "SELECT CASE WHEN path = '.' THEN filename ELSE path || '/' || filename END
+             FROM media_archive WHERE id = ?1 AND channel_id = ?2",
+        )
+        .bind(archive)
+        .bind(channel)
+        .fetch_optional(connection)
+        .await?
+        .ok_or_else(|| ServiceError::BadRequest("Unknown archive entry for this channel".into()))?;
+    } else if let Some(id) = id {
         *path = storage::query_scalar(
             "SELECT CASE WHEN s.path = '.' THEN f.filename ELSE s.path || '/' || f.filename END
              FROM media_files f JOIN media_sources s ON s.id = f.source_id
@@ -397,13 +440,153 @@ fn storage_path<'a>(root: &Path, source: &'a str) -> Option<&'a Path> {
     }
 
     let path = Path::new(source);
-    let relative = if path.is_absolute() {
+    let relative = if path.is_absolute() && root.is_relative() {
+        path.strip_prefix(std::path::absolute(root).ok()?).ok()?
+    } else if path.is_absolute() {
         path.strip_prefix(root).ok()?
     } else {
         path
     };
 
     Some(relative.strip_prefix(".").unwrap_or(relative))
+}
+
+fn catalog_relative_path(root: &Path, source: &str) -> Option<String> {
+    let path = media_catalog::portable_path(storage_path(root, source)?).ok()?;
+
+    media_catalog::valid_relative_path(&path).then_some(path)
+}
+
+/// Look up display names for path-only clips without changing their references.
+pub(crate) async fn catalog_names_for_paths<'a>(
+    pool: &Pool,
+    channel: i32,
+    root: &Path,
+    clips: impl Iterator<Item = &'a Media>,
+) -> storage::Result<HashMap<String, String>> {
+    let sources: HashSet<_> = clips
+        .filter(|clip| {
+            clip.title
+                .as_deref()
+                .is_none_or(|title| title.trim().is_empty())
+        })
+        .map(|clip| clip.source.as_str())
+        .collect();
+    let paths: Vec<_> = sources
+        .into_iter()
+        .filter_map(|source| Some((source, catalog_relative_path(root, source)?)))
+        .collect();
+
+    if paths.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let wanted: Vec<_> = paths
+        .iter()
+        .map(|(source, path)| {
+            let (folder, filename) = path.rsplit_once('/').unwrap_or((".", path));
+
+            (source, folder, filename)
+        })
+        .collect();
+    let names = storage::query_as(
+        "SELECT json_extract(wanted.value, '$[0]'), f.name
+         FROM json_each(?1) wanted
+         CROSS JOIN media_sources s ON s.channel_id = ?2 AND s.path = json_extract(wanted.value, '$[1]')
+         CROSS JOIN media_files f ON f.source_id = s.id AND f.filename = json_extract(wanted.value, '$[2]')
+         WHERE f.missing_since IS NULL",
+    )
+    .bind(Json(wanted))
+    .bind(channel)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(names.into_iter().collect())
+}
+
+pub(crate) async fn populate_unlinked_names(
+    pool: &Pool,
+    channel: i32,
+    root: &Path,
+    schedule: &mut Schedule,
+) -> storage::Result<()> {
+    let unlinked =
+        |item: &ScheduledClip| item.media_file_id.is_none() && item.media_archive_id.is_none();
+    let names = catalog_names_for_paths(
+        pool,
+        channel,
+        root,
+        schedule
+            .program
+            .iter()
+            .filter(|item| unlinked(item))
+            .map(|item| &item.clip),
+    )
+    .await?;
+
+    for item in schedule.program.iter_mut().filter(|item| unlinked(item)) {
+        item.media_name = names.get(&item.clip.source).cloned();
+    }
+
+    Ok(())
+}
+
+// Database days can contain paths from portable JSON without any catalog record.
+// Check only these paths when the editor requests a day, outside the DB transaction.
+pub(crate) async fn check_unlinked_paths(
+    mut schedule: Schedule,
+    root: std::path::PathBuf,
+) -> Result<Schedule, ServiceError> {
+    if !schedule.program.iter().any(|item| {
+        (item.media_file_id.is_none() && item.media_archive_id.is_none())
+            || (!item.clip.audio.is_empty()
+                && item.audio_file_id.is_none()
+                && item.audio_archive_id.is_none())
+    }) {
+        return Ok(schedule);
+    }
+
+    Ok(tokio::task::spawn_blocking(move || {
+        let mut checked = HashMap::new();
+
+        for item in &mut schedule.program {
+            for (source, linked, warning) in [
+                (
+                    &item.clip.source,
+                    item.media_file_id.or(item.media_archive_id),
+                    ClipWarning::Missing,
+                ),
+                (
+                    &item.clip.audio,
+                    item.audio_file_id.or(item.audio_archive_id),
+                    ClipWarning::MissingAudio,
+                ),
+            ] {
+                if linked.is_some() {
+                    continue;
+                }
+
+                let Some(relative) = storage_path(&root, source) else {
+                    continue;
+                };
+                let missing = checked.entry(relative).or_insert_with(|| {
+                    let path = root.join(relative);
+                    crate::file::ensure_path_within_root(&root, &path).is_ok()
+                        && match path.metadata() {
+                            Ok(metadata) => !metadata.is_file(),
+                            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                        }
+                });
+
+                if *missing {
+                    item.warnings.push(warning);
+                }
+            }
+        }
+
+        schedule
+    })
+    .await?)
 }
 
 // Find an existing copy anywhere in the day, or the longest prefix already at its end.
@@ -453,22 +636,15 @@ fn import_start(root: &Path, existing: &[ScheduledClip], incoming: &[Media]) -> 
     existing.len() - matched
 }
 
-async fn imported_file_id(
+async fn catalog_id_for_path(
     connection: &mut Connection,
     channel: i32,
     root: &Path,
     source: &str,
 ) -> storage::Result<Option<i64>> {
-    let Some(relative) = storage_path(root, source) else {
+    let Some(path) = catalog_relative_path(root, source) else {
         return Ok(None);
     };
-    let Ok(path) = media_catalog::portable_path(relative) else {
-        return Ok(None);
-    };
-
-    if !media_catalog::valid_relative_path(&path) {
-        return Ok(None);
-    }
 
     let (folder, filename) = path.rsplit_once('/').unwrap_or((".", &path));
 
@@ -498,8 +674,7 @@ async fn merge_import(
     let root = &config.storage.path;
     let start = import_start(root, existing, &incoming);
     let end = start + incoming.len();
-    let mut changed = end > existing.len();
-    let mut files = HashMap::new();
+    let appended = end > existing.len();
 
     existing.extend(
         incoming
@@ -508,20 +683,46 @@ async fn merge_import(
             .map(ScheduledClip::from),
     );
 
-    for item in &mut existing[start..end] {
-        for (path, id) in [
-            (item.clip.source.as_str(), &mut item.media_file_id),
-            (item.clip.audio.as_str(), &mut item.audio_file_id),
+    let linked = link_catalog_paths(connection, config, &mut existing[start..end]).await?;
+
+    Ok(appended || linked)
+}
+
+async fn link_catalog_paths(
+    connection: &mut Connection,
+    config: &PlayoutConfig,
+    program: &mut [ScheduledClip],
+) -> storage::Result<bool> {
+    let mut changed = false;
+    let mut files = HashMap::new();
+
+    for item in program {
+        for (path, id, archive) in [
+            (
+                item.clip.source.as_str(),
+                &mut item.media_file_id,
+                item.media_archive_id,
+            ),
+            (
+                item.clip.audio.as_str(),
+                &mut item.audio_file_id,
+                item.audio_archive_id,
+            ),
         ] {
-            if path.is_empty() || id.is_some() {
+            if path.is_empty() || id.is_some() || archive.is_some() {
                 continue;
             }
 
             let file = match files.get(path) {
                 Some(&file) => file,
                 None => {
-                    let file =
-                        imported_file_id(connection, config.general.channel_id, root, path).await?;
+                    let file = catalog_id_for_path(
+                        connection,
+                        config.general.channel_id,
+                        &config.storage.path,
+                        path,
+                    )
+                    .await?;
 
                     files.insert(path, file);
                     file
@@ -581,13 +782,16 @@ async fn persist(
         return Err(conflict());
     }
 
-    if let Some(program) = incoming
-        && !merge_import(&mut tx, config, &mut schedule.program, program).await?
-        && let Some((_, revision)) = current
-    {
-        tx.commit().await?;
+    if let Some(program) = incoming {
+        let changed = merge_import(&mut tx, config, &mut schedule.program, program).await?;
 
-        return Ok(revision);
+        if !changed && let Some((_, revision)) = current {
+            tx.commit().await?;
+
+            return Ok(revision);
+        }
+    } else {
+        link_catalog_paths(&mut tx, config, &mut schedule.program).await?;
     }
 
     if schedule.program.is_empty() {
@@ -639,8 +843,22 @@ async fn persist(
     for (index, item) in schedule.program.iter_mut().enumerate() {
         let clip = &mut item.clip;
 
-        resolve_file(&mut tx, channel, item.media_file_id, &mut clip.source).await?;
-        resolve_file(&mut tx, channel, item.audio_file_id, &mut clip.audio).await?;
+        resolve_file(
+            &mut tx,
+            channel,
+            item.media_file_id,
+            item.media_archive_id,
+            &mut clip.source,
+        )
+        .await?;
+        resolve_file(
+            &mut tx,
+            channel,
+            item.audio_file_id,
+            item.audio_archive_id,
+            &mut clip.audio,
+        )
+        .await?;
         clip.input_options
             .resolve(&clip.source, &config.source)
             .map_err(|detail| ServiceError::PlaylistInputOptions { index, detail })?;
@@ -661,11 +879,11 @@ async fn persist(
         }
 
         storage::query(
-            "INSERT INTO playlist_items (playlist_id, id, position, block_id, media_file_id, audio_file_id, clip)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO playlist_items (playlist_id, id, position, block_id, media_file_id, audio_file_id, clip, media_archive_id, audio_archive_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )
         .bind(id).bind(item_id.as_str()).bind(index as i64).bind(&item.block_id)
-        .bind(item.media_file_id).bind(item.audio_file_id).bind(Json(&*clip)).execute(&mut *tx).await?;
+        .bind(item.media_file_id).bind(item.audio_file_id).bind(Json(&*clip)).bind(item.media_archive_id).bind(item.audio_archive_id).execute(&mut *tx).await?;
     }
 
     tx.commit().await?;
@@ -701,6 +919,17 @@ pub(crate) async fn delete(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absolute_json_paths_match_a_relative_catalog_root() {
+        let root = Path::new("storage");
+        let source = std::path::absolute(root.join("shows/clip.mp4")).unwrap();
+
+        assert_eq!(
+            catalog_relative_path(root, source.to_str().unwrap()).as_deref(),
+            Some("shows/clip.mp4")
+        );
+    }
 
     #[test]
     fn import_matches_whole_sequences_and_only_overlaps_the_end() {

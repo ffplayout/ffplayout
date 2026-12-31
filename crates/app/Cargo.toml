@@ -56,7 +56,7 @@ axum = { version = "0.8", default-features = false, features = [
 ] }
 argon2 = "0.6"
 async-walkdir = "2"
-walkdir = "2"
+walkdir = "3"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 clap = { version = "4.3", features = ["derive", "env"] }
 console-subscriber = { version = "0.5", optional = true }
@@ -102,7 +102,7 @@ sysinfo = { version = "0.40", default-features = false, features = [
     "linux-netdevs",
     "linux-tmpfs",
 ] }
-turso = { version = "=0.9.0-pre.10", default-features = false, features = ["simd"] }
+turso = { version = "=0.9.0-pre.13", default-features = false, features = ["simd"] }
 tokio = { version = "1.44", features = [
     "fs",
     "io-util",

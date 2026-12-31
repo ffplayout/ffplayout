@@ -4,10 +4,6 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use std::path::PathBuf;
-
-use tokio_util::sync::CancellationToken;
-
 use crate::{
     api::{routes::AuthUser, state::AppState},
     db::{
@@ -18,7 +14,7 @@ use crate::{
             MediaTypeField,
         },
     },
-    file::catalog_import::{read_playlist_references, remove_catalog_file},
+    file::catalog_import::remove_catalog_file,
     utils::errors::ServiceError,
 };
 
@@ -654,6 +650,7 @@ pub async fn reapply_catalog_filename_rules(
 #[derive(Serialize)]
 pub struct CatalogFileUsage {
     checked: bool,
+    in_history: bool,
     playlists: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     scheduled: Vec<playlists::ScheduledUsage>,
@@ -663,55 +660,14 @@ async fn catalog_usage(
     state: &AppState,
     channel: i32,
     file: i64,
-    folder: &str,
-    filename: &str,
-) -> Result<(CatalogFileUsage, Option<PathBuf>), ServiceError> {
-    let manager = state.controller.read().await.get(channel);
-    let Some(manager) = manager else {
-        return Ok((
-            CatalogFileUsage {
-                checked: false,
-                playlists: Vec::new(),
-                scheduled: Vec::new(),
-            },
-            None,
-        ));
-    };
-    let root = manager.storage.root.read().await.clone();
-    let root = tokio::fs::canonicalize(&root).await.unwrap_or(root);
-    let playlist_path = manager.config.read().await.channel.playlists.clone();
-    let path = if folder == "." {
-        PathBuf::from(filename)
-    } else {
-        PathBuf::from(folder).join(filename)
-    };
-    let references =
-        read_playlist_references(root.clone(), Some(playlist_path), CancellationToken::new())
-            .await
-            .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
-    let used_in = references
-        .as_ref()
-        .and_then(|references| references.get(&path));
-    let mut dates = playlists::usage_dates(&state.pool, channel, file).await?;
-    dates.extend(
-        used_in
-            .into_iter()
-            .flatten()
-            .filter_map(|path| path.file_name()?.to_str().map(str::to_owned))
-            .take(100),
-    );
-    dates.sort_unstable();
-    dates.dedup();
-    dates.truncate(100);
-
-    Ok((
-        CatalogFileUsage {
-            checked: references.is_some(),
-            playlists: dates,
-            scheduled: Vec::new(),
-        },
-        Some(root),
-    ))
+) -> Result<CatalogFileUsage, ServiceError> {
+    Ok(CatalogFileUsage {
+        checked: true,
+        in_history: crate::db::handles::airings::references_file(&state.pool, channel, file)
+            .await?,
+        playlists: playlists::usage_dates(&state.pool, channel, file).await?,
+        scheduled: playlists::scheduled_usage(&state.pool, channel, file).await?,
+    })
 }
 
 pub async fn catalog_file_usage(
@@ -720,13 +676,10 @@ pub async fn catalog_file_usage(
     user: AuthUser,
 ) -> Result<Json<CatalogFileUsage>, ServiceError> {
     user.ensure_channel_or_admin(channel)?;
-    let (folder, filename) = media_catalog::catalog_file_path(&state.pool, channel, file)
+    media_catalog::catalog_file_path(&state.pool, channel, file)
         .await?
         .ok_or_else(|| ServiceError::NotFound("Catalog file not found".into()))?;
-    let (mut usage, _) = catalog_usage(&state, channel, file, &folder, &filename).await?;
-    usage.scheduled = playlists::scheduled_usage(&state.pool, channel, file).await?;
-
-    Ok(Json(usage))
+    Ok(Json(catalog_usage(&state, channel, file).await?))
 }
 
 pub async fn delete_catalog_file(
@@ -738,19 +691,23 @@ pub async fn delete_catalog_file(
     let (folder, filename) = media_catalog::catalog_file_path(&state.pool, channel, file)
         .await?
         .ok_or_else(|| ServiceError::NotFound("Catalog file not found".into()))?;
-    let _playlist_guard = crate::player::utils::PLAYLIST_MUTATION.lock().await;
-    let (usage, root) = catalog_usage(&state, channel, file, &folder, &filename).await?;
-
-    if !usage.checked {
-        return Err(ServiceError::Conflict(
-            "Could not verify whether a playlist uses this media".into(),
-        ));
-    }
+    let usage = catalog_usage(&state, channel, file).await?;
+    let manager = state.controller.read().await.get(channel);
+    let root = if let Some(manager) = manager {
+        Some(manager.storage.root.read().await.clone())
+    } else {
+        None
+    };
     if !usage.playlists.is_empty() {
         return Err(ServiceError::Conflict(format!(
             "Media is used by playlists: {}",
             usage.playlists.join(", ")
         )));
+    }
+    if usage.in_history {
+        return Err(ServiceError::Conflict(
+            "Media is used by airing history".into(),
+        ));
     }
     if !remove_catalog_file(
         &state.pool,
@@ -761,7 +718,9 @@ pub async fn delete_catalog_file(
     )
     .await?
     {
-        return Err(ServiceError::NotFound("Catalog file not found".into()));
+        return Err(ServiceError::Conflict(
+            "Media is still referenced or the catalog changed".into(),
+        ));
     }
 
     Ok(axum::http::StatusCode::NO_CONTENT)

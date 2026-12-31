@@ -197,6 +197,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn initial_schema_includes_archive_links() -> anyhow::Result<()> {
+        let pool = PoolOptions::new()
+            .max_connections(1)
+            .connect(":memory:")
+            .await?;
+        assert!(db_migrate(&pool).await.unwrap());
+        let versions: Vec<i64> = storage::query_scalar("SELECT version FROM _ff_migrations")
+            .fetch_all(&pool)
+            .await?;
+        assert_eq!(versions, [INITIAL_SCHEMA_VERSION]);
+
+        for (table, expected) in [("playlist_items", 2), ("playout_airings", 1)] {
+            let links: i64 = storage::query_scalar(
+                "SELECT COUNT(*) FROM pragma_foreign_key_list(?1) WHERE \"table\" = 'media_archive'",
+            )
+            .bind(table)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(links, expected);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn rejects_altered_and_unknown_migrations() {
         let pool = PoolOptions::new()
             .max_connections(1)

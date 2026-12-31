@@ -11,10 +11,23 @@ function storageFileUrl(channelId: number, path: string, query: URLSearchParams)
     return `${encodedPath}?${query}`
 }
 
-export function fetchStorageImage(channelId: number, path: string, signal: AbortSignal): Promise<Blob> {
-    return authFetch<Blob>(storageFileUrl(channelId, path, new URLSearchParams({ storage_relative: 'true' })), {
+export async function fetchStorageImage(channelId: number, path: string, signal: AbortSignal): Promise<Blob> {
+    const image = await authFetch<Blob>(
+        storageFileUrl(channelId, path, new URLSearchParams({ storage_relative: 'true' })),
+        {
+            signal,
+            responseType: 'blob',
+            cache: 'no-cache',
+        },
+    )
+    return /\.webp$/i.test(path) && image.type !== 'image/webp' ? image.slice(0, image.size, 'image/webp') : image
+}
+
+export function fetchStorageStoryboard(channelId: number, path: string, signal: AbortSignal): Promise<string> {
+    return authFetch<string>(storageFileUrl(channelId, path, new URLSearchParams({ storage_relative: 'true' })), {
         signal,
-        responseType: 'blob',
+        responseType: 'text',
+        cache: 'no-cache',
     })
 }
 
@@ -56,7 +69,12 @@ export async function createFilePreviewAccess(
 /** Playlist paths are storage-relative; browser names also include its current folder. */
 export function storagePreviewPath(path: string, root: string, folder?: string): string {
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) return path
-    const absolute = path.startsWith('/') || /^[a-z]:[\\/]/i.test(path)
-    if (absolute) return path
-    return [root.replace(/[\\/]+$/, ''), folder, path].filter(Boolean).join('/')
+    if (isAbsoluteMediaPath(path)) return path
+    const relative = [folder, path].filter(Boolean).join('/')
+    if (!root || !relative) return root || relative
+    return `${root.replace(/[\\/]+$/, '')}/${relative}`
+}
+
+export function isAbsoluteMediaPath(path: string): boolean {
+    return path.startsWith('/') || path.startsWith('\\\\') || /^[a-z]:[\\/]/i.test(path)
 }

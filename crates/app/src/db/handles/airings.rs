@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use jiff::{Timestamp, civil::Date};
 use log::warn;
@@ -12,6 +12,9 @@ pub(crate) struct Occurrence {
     pub date: String,
     pub item_id: String,
     pub media_file_id: Option<i64>,
+    pub media_archive_id: Option<i64>,
+    pub missing_video: bool,
+    pub missing_audio: bool,
     pub planned_in: f64,
 }
 
@@ -73,6 +76,16 @@ impl History {
     }
 }
 
+pub(crate) async fn references_file(pool: &Pool, channel: i32, file: i64) -> storage::Result<bool> {
+    storage::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM playout_airings WHERE channel_id = ?1 AND media_file_id = ?2)",
+    )
+    .bind(channel)
+    .bind(file)
+    .fetch_one(pool)
+    .await
+}
+
 async fn interrupt_open(pool: &Pool, channel: i32) -> storage::Result<()> {
     // A previous run that stopped without reporting an outcome cannot be
     // counted as played, and its actual end time is unknown.
@@ -91,11 +104,13 @@ async fn write(pool: &Pool, channel: i32, event: Event) -> storage::Result<()> {
     match event {
         Event::Start(id, occurrence, started) => {
             storage::query(
-                "INSERT INTO playout_airings (id, channel_id, broadcast_date, item_id, media_file_id, started_at)
-                 VALUES (?1, ?2, ?3, ?4, (SELECT id FROM media_files WHERE id = ?5), ?6)",
+                "INSERT INTO playout_airings (id, channel_id, broadcast_date, item_id, media_file_id, started_at, media_archive_id)
+                 VALUES (?1, ?2, ?3, ?4, (SELECT f.id FROM media_files f JOIN media_sources s ON s.id = f.source_id
+                     WHERE f.id = ?5 AND s.channel_id = ?2), ?6,
+                     (SELECT id FROM media_archive WHERE id = ?7 AND channel_id = ?2))",
             )
             .bind(id.to_string()).bind(channel).bind(&occurrence.date).bind(&occurrence.item_id)
-            .bind(occurrence.media_file_id).bind(started).execute(pool).await?;
+            .bind(occurrence.media_file_id).bind(started).bind(occurrence.media_archive_id).execute(pool).await?;
         }
         Event::End(id, outcome, finished) => {
             storage::query("UPDATE playout_airings SET finished_at = ?1, outcome = ?2 WHERE id = ?3 AND channel_id = ?4")
@@ -106,24 +121,60 @@ async fn write(pool: &Pool, channel: i32, event: Event) -> storage::Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Episode {
+    pub season: Option<i64>,
+    pub episode: i64,
+}
+
+impl Episode {
+    // Match the catalog's episode_order, with unnumbered seasons last.
+    pub fn key(self) -> (bool, Option<i64>, i64) {
+        (self.season.is_none(), self.season, self.episode)
+    }
+}
+
+#[derive(Default, serde::Serialize)]
+pub(crate) struct RecentMedia {
+    pub ids: Vec<i64>,
+    pub latest: HashMap<i64, Episode>,
+}
+
 pub(crate) async fn recent_media(
     pool: &Pool,
     channel: i32,
     start: Date,
     today: Date,
     date: Date,
-) -> storage::Result<Vec<i64>> {
-    storage::query_scalar(
-        "SELECT media_file_id FROM playout_airings
-         WHERE channel_id = ?1 AND broadcast_date >= ?2 AND broadcast_date <= ?4
-               AND outcome = 'played' AND media_file_id IS NOT NULL
-         UNION
-         SELECT i.media_file_id FROM playlists p JOIN playlist_items i ON i.playlist_id = p.id
-         WHERE p.channel_id = ?1 AND p.date >= MAX(?2, ?3) AND p.date < ?4 AND i.media_file_id IS NOT NULL
-         ORDER BY media_file_id",
+) -> storage::Result<RecentMedia> {
+    let rows = storage::query_as::<(Option<i64>, Option<i64>, Option<i64>, Option<i64>)>(
+        "WITH recent AS (
+            SELECT media_file_id, media_archive_id FROM playout_airings
+            WHERE channel_id = ?1 AND broadcast_date >= ?2 AND broadcast_date <= ?4 AND outcome = 'played'
+            UNION
+            SELECT i.media_file_id, i.media_archive_id FROM playlists p JOIN playlist_items i ON i.playlist_id = p.id
+            WHERE p.channel_id = ?1 AND p.date >= MAX(?2, ?3) AND p.date < ?4
+         )
+         SELECT f.id, COALESCE(f.series_id, a.series_id), COALESCE(f.season, a.season),
+                COALESCE(f.episode, a.episode)
+         FROM recent r LEFT JOIN media_files f ON f.id = r.media_file_id
+         LEFT JOIN media_archive a ON a.id = r.media_archive_id AND a.channel_id = ?1
+         ORDER BY f.id",
     )
     .bind(channel).bind(start.to_string()).bind(today.to_string()).bind(date.to_string())
-    .fetch_all(pool).await
+    .fetch_all(pool).await?;
+    let mut recent = RecentMedia::default();
+    for (id, series, season, episode) in rows {
+        recent.ids.extend(id);
+        if let (Some(series), Some(episode)) = (series, episode) {
+            let current = Episode { season, episode };
+            let latest = recent.latest.entry(series).or_insert(current);
+            if current.key() > latest.key() {
+                *latest = current;
+            }
+        }
+    }
+    Ok(recent)
 }
 
 #[cfg(test)]
@@ -159,6 +210,9 @@ mod tests {
                 date: "2026-03-27".into(),
                 item_id: id.to_string(),
                 media_file_id: Some(file),
+                media_archive_id: None,
+                missing_video: false,
+                missing_audio: false,
                 planned_in: 0.0,
             };
 
@@ -172,7 +226,7 @@ mod tests {
 
         interrupt_open(&pool, 1).await.unwrap();
 
-        let ids = recent_media(
+        let recent = recent_media(
             &pool,
             1,
             "2026-03-25".parse().unwrap(),
@@ -187,7 +241,7 @@ mod tests {
                 .await
                 .unwrap();
 
-        assert_eq!(ids, [1, 5]);
+        assert_eq!(recent.ids, [1, 5]);
         assert_eq!(outcomes, ["played", "live", "interrupted"]);
     }
 }

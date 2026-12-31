@@ -54,6 +54,7 @@ const filterQuery = computed(() =>
         }),
     ),
 )
+const archived = computed(() => filterQuery.value.available === 'archived')
 const filterDraft = ref({ ...filterQuery.value })
 const minMinutes = ref<number | ''>('')
 const maxMinutes = ref<number | ''>('')
@@ -62,7 +63,7 @@ const selectedEntry = ref<number[]>([])
 watch(
     filterQuery,
     (query) => {
-        filterDraft.value = { ...query }
+        filterDraft.value = { available: '', ...query }
         minMinutes.value = query.min_duration_ms ? Number(query.min_duration_ms) / 60000 : ''
         maxMinutes.value = query.max_duration_ms ? Number(query.max_duration_ms) / 60000 : ''
         selectedEntry.value = query.entry_id ? [Number(query.entry_id)] : []
@@ -92,10 +93,14 @@ watch(draft, (value, _, onCleanup) => {
     onCleanup(() => clearTimeout(timer))
 })
 
-const resource = computed(
-    () =>
-        'catalog?' + new URLSearchParams({ ...filterQuery.value, offset: String(offset.value), search: search.value }),
-)
+const resource = computed(() => {
+    const params = new URLSearchParams({ ...filterQuery.value, offset: String(offset.value), search: search.value })
+    if (archived.value) {
+        params.delete('available')
+        params.set('archived', 'true')
+    }
+    return 'catalog?' + params
+})
 const { channel, data, loading, error, reload } = useMediaCatalog<
     CatalogPage<CatalogFile> & { total: number; page_size: number }
 >(resource)
@@ -185,6 +190,10 @@ function applyFilters(reset = false) {
         query.min_duration_ms = minMinutes.value === '' ? '' : String(Math.round(Number(minMinutes.value) * 60000))
         query.max_duration_ms = maxMinutes.value === '' ? '' : String(Math.round(Number(maxMinutes.value) * 60000))
         if (!query.attribute_id) delete query.attribute_value
+        if (query.available === 'archived') {
+            for (const key of ['validation_status', 'attribute_id', 'attribute_value', 'entry_id', 'duplicates'])
+                delete query[key]
+        }
     }
     void router.replace({ name: 'media-catalog', query })
 }
@@ -245,7 +254,7 @@ function refreshCategories() {
                         </option>
                     </select>
                 </label>
-                <label class="fieldset">
+                <label v-if="filterDraft.available !== 'archived'" class="fieldset">
                     <span class="label">{{ t('mediaLibrary.validationIssues') }}</span>
                     <select v-model="filterDraft.validation_status" class="select select-sm w-full">
                         <option value="">{{ t('mediaLibrary.all') }}</option>
@@ -257,9 +266,9 @@ function refreshCategories() {
                 <label class="fieldset">
                     <span class="label">{{ t('mediaLibrary.available') }}</span>
                     <select v-model="filterDraft.available" class="select select-sm w-full">
-                        <option value="">{{ t('mediaLibrary.all') }}</option>
-                        <option value="true">{{ t('mediaLibrary.available') }}</option>
+                        <option value="">{{ t('mediaLibrary.available') }}</option>
                         <option value="false">{{ t('mediaLibrary.missing') }}</option>
+                        <option value="archived">{{ t('mediaLibrary.archived') }}</option>
                     </select>
                 </label>
                 <label class="fieldset">
@@ -270,7 +279,7 @@ function refreshCategories() {
                     <span class="label">{{ t('mediaLibrary.maxMinutes') }}</span>
                     <input v-model.number="maxMinutes" class="input input-sm w-full" type="number" step="any" min="0" />
                 </label>
-                <label class="fieldset">
+                <label v-if="filterDraft.available !== 'archived'" class="fieldset">
                     <span class="label">{{ t('mediaLibrary.fields') }}</span>
                     <select v-model="filterDraft.attribute_id" class="select select-sm w-full">
                         <option value="">{{ t('mediaLibrary.all') }}</option>
@@ -289,7 +298,7 @@ function refreshCategories() {
                         :aria-label="t('mediaLibrary.search')"
                     />
                 </label>
-                <div class="grid gap-2">
+                <div v-if="filterDraft.available !== 'archived'" class="grid gap-2">
                     <select v-model="entryType" class="select select-sm w-full" :aria-label="t('mediaLibrary.types')">
                         <option :value="undefined">{{ t('mediaLibrary.types') }}</option>
                         <option v-for="kind in definitions?.types" :key="kind.id" :value="kind.id">
@@ -299,7 +308,7 @@ function refreshCategories() {
                     <CatalogEntryPicker v-model="selectedEntry" :kind="entryType" />
                 </div>
                 <div class="flex items-end gap-2">
-                    <label class="flex items-center gap-2 text-sm">
+                    <label v-if="filterDraft.available !== 'archived'" class="flex items-center gap-2 text-sm">
                         <input
                             v-model="filterDraft.duplicates"
                             class="checkbox checkbox-sm"
@@ -353,7 +362,7 @@ function refreshCategories() {
             />
         </div>
 
-        <section v-if="['global_admin', 'channel_admin'].includes(auth.role)" class="mb-3">
+        <section v-if="!archived && ['global_admin', 'channel_admin'].includes(auth.role)" class="mb-3">
             <button type="button" class="btn btn-sm btn-ghost" :aria-expanded="bulkMode" @click="bulkMode = !bulkMode">
                 {{ t('mediaLibrary.bulkEdit') }}
             </button>
@@ -392,14 +401,28 @@ function refreshCategories() {
             <ul v-if="data.items.length" class="grid gap-2.5 xl:grid-cols-2">
                 <li v-for="file in data.items" :key="file.id" class="flex items-center gap-2">
                     <input
-                        v-if="bulkMode"
+                        v-if="!archived && bulkMode"
                         v-model="chosen"
                         :value="file.id"
                         :aria-label="file.name"
                         type="checkbox"
                         class="checkbox checkbox-sm"
                     />
+                    <article v-if="archived" class="media-panel flex min-w-0 flex-1 items-center gap-3 p-3">
+                        <i class="bi-archive text-xl text-base-content/60" aria-hidden="true" />
+                        <div class="min-w-0 flex-1">
+                            <p class="truncate font-medium">{{ file.name }}</p>
+                            <p class="truncate text-sm text-base-content/70">
+                                {{ file.folder === '.' ? file.filename : file.folder + '/' + file.filename }}
+                            </p>
+                        </div>
+                        <span class="text-sm tabular-nums">{{
+                            file.duration_ms == null ? '—' : toMin(file.duration_ms / 1000)
+                        }}</span>
+                        <span class="badge badge-sm">{{ t('mediaLibrary.archived') }}</span>
+                    </article>
                     <RouterLink
+                        v-else
                         class="media-panel group grid h-full min-w-0 flex-1 grid-cols-[5.5rem_minmax(0,1fr)_auto] items-center gap-3 p-2 pe-3 transition-colors hover:border-(--media-blue)! focus-visible:outline-2 focus-visible:outline-(--media-blue) sm:grid-cols-[7rem_minmax(0,1fr)_auto]"
                         :to="{ name: 'media-file', params: { file: file.id }, query: { ...route.query, channel } }"
                     >

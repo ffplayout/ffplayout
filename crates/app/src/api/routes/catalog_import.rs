@@ -80,8 +80,6 @@ pub async fn start_catalog_import(
         pool: state.pool,
         root,
         path,
-        playlists: Some(manager.config.read().await.channel.playlists.clone()),
-        playlist_references: tokio::sync::OnceCell::new(),
         extensions: manager.storage.extensions.read().await.clone(),
         channel,
         user: user.id,

@@ -12,10 +12,11 @@ use crate::{
         routes::{AuthUser, DateObj, PathsObj, ensure_any_authority},
         state::AppState,
     },
-    db::{handles::playlists, models::Role},
+    db::{handles::playlists, models::Role, storage::Pool},
     file::norm_abs_path,
-    player::utils::JsonPlaylist,
+    player::utils::{JsonPlaylist, Media},
     utils::{
+        config::PlayoutConfig,
         errors::ServiceError,
         host_config::{Permissions, require},
         playlist::{
@@ -29,10 +30,67 @@ use crate::{
 #[derive(Serialize)]
 pub struct PlaylistResponse {
     exists: bool,
-    #[serde(flatten)]
-    playlist: JsonPlaylist,
+    channel: String,
+    date: String,
+    program: Vec<FilePlaylistClip>,
     #[serde(skip_serializing_if = "Option::is_none")]
     loop_start: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct FilePlaylistClip {
+    #[serde(flatten)]
+    clip: Media,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    media_name: Option<String>,
+}
+
+impl PlaylistResponse {
+    fn missing(date: String) -> Self {
+        Self {
+            exists: false,
+            channel: String::new(),
+            date,
+            program: Vec::new(),
+            loop_start: None,
+        }
+    }
+
+    async fn from_file(
+        pool: &Pool,
+        config: &PlayoutConfig,
+        playlist: JsonPlaylist,
+        loop_start: Option<i64>,
+        portable: bool,
+    ) -> Result<Self, ServiceError> {
+        let names = if portable {
+            Default::default()
+        } else {
+            playlists::catalog_names_for_paths(
+                pool,
+                config.general.channel_id,
+                &config.storage.path,
+                playlist.program.iter(),
+            )
+            .await?
+        };
+
+        Ok(Self {
+            exists: true,
+            channel: playlist.channel,
+            date: playlist.date,
+            program: playlist
+                .program
+                .into_iter()
+                .map(|clip| {
+                    let media_name = names.get(&clip.source).cloned();
+
+                    FilePlaylistClip { clip, media_name }
+                })
+                .collect(),
+            loop_start,
+        })
+    }
 }
 
 /// #### ffplayout Playlist Operations
@@ -80,6 +138,15 @@ pub async fn get_playlist(
                 return Ok(Json(JsonPlaylist::from(schedule)).into_response());
             }
 
+            let mut schedule =
+                playlists::check_unlinked_paths(schedule, config.storage.path.clone()).await?;
+            playlists::populate_unlinked_names(
+                &manager.db_pool,
+                id,
+                &config.storage.path,
+                &mut schedule,
+            )
+            .await?;
             let loop_start = if active {
                 infinite_loop_start(&config, &date).map(jiff::Timestamp::as_millisecond)
             } else {
@@ -102,29 +169,13 @@ pub async fn get_playlist(
             .into_response());
         }
 
-        return Ok(Json(PlaylistResponse {
-            exists: false,
-            playlist: JsonPlaylist {
-                date,
-                ..JsonPlaylist::default()
-            },
-            loop_start: None,
-        })
-        .into_response());
+        return Ok(Json(PlaylistResponse::missing(date)).into_response());
     }
 
     if obj.active && config.playlist.infinit {
         let today = infinite_broadcast_date(&config);
         let Some((date, _)) = active_infinite_playlist(&config, &today).await else {
-            return Ok(Json(PlaylistResponse {
-                exists: false,
-                playlist: JsonPlaylist {
-                    date: today,
-                    ..JsonPlaylist::default()
-                },
-                loop_start: None,
-            })
-            .into_response());
+            return Ok(Json(PlaylistResponse::missing(today)).into_response());
         };
         let mut playlist = read_playlist(&config, date.clone()).await?;
 
@@ -139,22 +190,24 @@ pub async fn get_playlist(
         let loop_start =
             infinite_loop_start(&config, &playlist.date).map(jiff::Timestamp::as_millisecond);
 
-        return Ok(Json(PlaylistResponse {
-            exists: true,
+        let response = PlaylistResponse::from_file(
+            &manager.db_pool,
+            &config,
             playlist,
             loop_start,
-        })
-        .into_response());
+            obj.portable,
+        )
+        .await?;
+
+        return Ok(Json(response).into_response());
     }
 
     let playlist = read_playlist(&config, obj.date).await?;
+    let response =
+        PlaylistResponse::from_file(&manager.db_pool, &config, playlist, None, obj.portable)
+            .await?;
 
-    Ok(Json(PlaylistResponse {
-        exists: true,
-        playlist,
-        loop_start: None,
-    })
-    .into_response())
+    Ok(Json(response).into_response())
 }
 
 /// **Save playlist**

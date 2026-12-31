@@ -2,6 +2,7 @@ use axum::{
     Extension, Json,
     extract::{Path, Query, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 
@@ -93,6 +94,8 @@ pub(crate) async fn preview_weekly_template(
 pub(crate) struct RepeatWindow {
     date: String,
     days: u16,
+    #[serde(default)]
+    with_episodes: bool,
 }
 
 pub(crate) async fn schedule_recent_media(
@@ -100,7 +103,7 @@ pub(crate) async fn schedule_recent_media(
     Path(channel): Path<i32>,
     Query(query): Query<RepeatWindow>,
     user: AuthUser,
-) -> Result<Json<Vec<i64>>, ServiceError> {
+) -> Result<Response, ServiceError> {
     user.ensure_channel_or_admin(channel)?;
     crate::db::handles::playlists::validate_date(&query.date)?;
     let manager = state
@@ -111,7 +114,10 @@ pub(crate) async fn schedule_recent_media(
         .ok_or_else(|| ServiceError::NotFound("Unknown channel".into()))?;
     let config = manager.config.read().await.clone();
 
-    Ok(Json(
-        recent_media(&state.pool, &config, query.date.parse()?, query.days).await?,
-    ))
+    let recent = recent_media(&state.pool, &config, query.date.parse()?, query.days).await?;
+    Ok(if query.with_episodes {
+        Json(recent).into_response()
+    } else {
+        Json(recent.ids).into_response()
+    })
 }

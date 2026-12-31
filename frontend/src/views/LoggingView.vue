@@ -7,9 +7,6 @@ import utc from 'dayjs/plugin/utc.js'
 import { computed, nextTick, ref, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useHead } from '@unhead/vue'
-import { VueDatePicker } from '@vuepic/vue-datepicker'
-import { de, enUS, ptBR, ru, zhCN } from 'date-fns/locale'
-import '@vuepic/vue-datepicker/dist/main.css'
 
 import 'dayjs/locale/de'
 import 'dayjs/locale/en'
@@ -22,13 +19,14 @@ dayjs.extend(LocalizedFormat)
 dayjs.extend(timezone)
 dayjs.extend(utc)
 
+import DatePicker from '@/components/utils/DatePicker.vue'
 import { authFetch, authFetchRaw } from '@/composables/authFetch'
 import { sanitizeLogHtml } from '@/composables/logHtml'
 import { useAuth } from '@/stores/auth'
 import { useConfig } from '@/stores/config'
 import { useIndex } from '@/stores/index'
 
-const { locale, t } = useI18n()
+const { t } = useI18n()
 const indexStore = useIndex()
 
 useHead({
@@ -43,26 +41,8 @@ const loading = ref(false)
 const failed = ref(false)
 const listDate = ref(dayjs().tz(configStore.timezone).format('YYYY-MM-DD'))
 let logRequest = 0
-const lang = ref()
 
 const errorLevel = ref(localStorage.getItem('error_level') || 'INFO')
-
-switch (locale.value) {
-    case 'de':
-        lang.value = de
-        break
-    case 'pt-br':
-        lang.value = ptBR
-        break
-    case 'ru':
-        lang.value = ru
-        break
-    case 'zh':
-        lang.value = zhCN
-        break
-    default:
-        lang.value = enUS
-}
 
 onMounted(async () => {
     await getLog()
@@ -204,20 +184,13 @@ async function downloadLog() {
                         {{ value }}
                     </option>
                 </select>
-                <VueDatePicker
-                    v-model="listDate"
-                    :clearable="false"
-                    :hide-navigation="['time']"
-                    :action-row="{ showCancel: false, showSelect: false, showPreview: false }"
-                    :formats="{ day: 'dd', input: 'EEE dd. LLL yyyy' }"
-                    :time-config="{ enableTimePicker: false }"
-                    model-type="yyyy-MM-dd"
-                    auto-apply
+                <DatePicker
+                    :model-value="listDate"
+                    :label="t('graphicsSchedule.date')"
+                    format="EEE dd. LLL yyyy"
+                    input-class="text-right pe-3!"
                     class="min-w-0 sm:w-48!"
-                    :locale="lang"
-                    :dark="indexStore.darkMode"
-                    :ui="{ input: 'input input-sm! w-full! text-right pe-3!' }"
-                    required
+                    @update:model-value="listDate = $event ?? listDate"
                 />
             </div>
             <div class="flex gap-2">

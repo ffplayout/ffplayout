@@ -5,6 +5,7 @@ dayjs.extend(utc)
 dayjs.extend(timezone)
 
 import { useConfig } from '@/stores/config'
+import { isAbsoluteMediaPath, storagePreviewPath } from '@/composables/fileAccess'
 
 export const useHelper = () => {
     async function errMsg(resp: Response): Promise<string> {
@@ -102,6 +103,10 @@ export const stringFormatter = () => {
         } else {
             return ''
         }
+    }
+
+    function clipName(clip: Pick<PlaylistItem, 'title' | 'media_name' | 'source'>): string {
+        return clip.title?.trim() || clip.media_name?.trim() || filename(clip.source)
     }
 
     function parent(path: string): string {
@@ -204,6 +209,7 @@ export const stringFormatter = () => {
         numberToHex,
         hexToNumber,
         filename,
+        clipName,
         parent,
         toMin,
         secondsToTime,
@@ -219,12 +225,19 @@ export const playlistOperations = () => {
 
     function processPlaylist(date: string, list: PlaylistItem[], forSave: boolean) {
         const configStore = useConfig()
+        const storage = configStore.channels[configStore.i]?.storage ?? ''
+        const resolvePaths = !configStore.playout.playlist.database && isAbsoluteMediaPath(storage)
 
         let begin = configStore.playout.playlist.startInSec
 
         const newList = []
 
         for (const item of list) {
+            if (resolvePaths) {
+                if (item.source) item.source = storagePreviewPath(item.source.replace(/^\.\//, ''), storage)
+                if (item.audio) item.audio = storagePreviewPath(item.audio.replace(/^\.\//, ''), storage)
+            }
+
             if (configStore.playout.playlist.startInSec === begin) {
                 item.date = date
             }

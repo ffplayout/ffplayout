@@ -230,10 +230,13 @@ pub async fn read_playlist(
 
 pub async fn write_playlist(
     config: &PlayoutConfig,
-    json_data: JsonPlaylist,
+    mut json_data: JsonPlaylist,
     permissions: crate::utils::host_config::PlaylistPermissions,
 ) -> Result<String, ServiceError> {
-    for (index, item) in json_data.program.iter().enumerate() {
+    let storage_root = std::path::absolute(&config.storage.path)?;
+
+    for (index, item) in json_data.program.iter_mut().enumerate() {
+        item.resolve_storage_paths(&storage_root);
         item.input_options
             .resolve(&item.source, &config.source)
             .map_err(|detail| ServiceError::PlaylistInputOptions { index, detail })?;

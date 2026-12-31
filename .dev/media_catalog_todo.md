@@ -15,11 +15,12 @@ and the [current API](../docs/api.md).
   channel. Add an index on `(file_hash, size_bytes)`.
 - [x] Relink automatically only when one missing original matches one new file.
   Keep both entries if both files exist. Leave ambiguous matches for review.
-  Limit relinking to complete folder scans. Keep originals referenced by JSON
-  playlists at their existing paths because those playlists store paths.
+  Limit relinking to complete folder scans. JSON playlists are path-based
+  and independent of the catalog. Never crawl or rewrite them on import.
   A sampled hash alone cannot prove that two files are identical.
 - [x] Add `missing_since` to `media_files`. Mark missing media used by a
-  playlist, including external audio, and reactivate it when it returns.
+  database playlist, including external audio, or by airing history. Hide it
+  from normal searches and scheduling. Report the first absence only.
   Show affected playlists before manual removal. Never cascade a catalog
   deletion into the schedule.
 - [x] Keep automatic removal of unreferenced missing files after a successful
@@ -27,13 +28,18 @@ and the [current API](../docs/api.md).
   incomplete scans, inaccessible storage or suspected mount loss. An empty
   storage root is ambiguous and leaves catalog records intact. On Unix,
   compare the recorded parent device and inode when the directory still exists.
-  Keep records when local playlist references cannot be verified.
+- [x] After seven days, archive still-missing referenced files on the next
+  successful scan. Transfer playlist and airing references atomically,
+  preserve planned timing and remove unused previews. Offer separate missing
+  and archive filters. Restore a unique original by channel, path, size and
+  fingerprint, including manual edits. Keep replacements at the same path
+  separate from the archived program.
 - [x] When content changes at an existing path, refresh technical metadata
   and show the affected playlist names for trim validation. Preserve planned timing.
 
 **Verify** file and folder renames, moves between folders, duplicate copies,
 ambiguous matches, temporary storage loss, reappearance and channel isolation.
-Repeat the deletion tests with scheduled video and audio once section 4 lands.
+Include scheduled video, external audio and past airings in deletion tests.
 
 ## 2. Preserve editorial changes and complete media editing
 
@@ -95,6 +101,7 @@ unchanged. Editing a shared speaker should update all linked media.
 | --- | --- |
 | `playlists` | Channel, broadcast date, revision, creation and update timestamps |
 | `playlist_blocks` | Named groups and their stable IDs |
+| `media_archive` | Historical media metadata and original location for missing video, external audio and airing references |
 | `playlist_items` | Stable occurrence ID, playlist position, optional block and catalog references, and the existing clip settings including source, external audio, exact trims, graphics and source options |
 
 - [x] Use one playlist per channel and broadcast date. Give each occurrence
@@ -194,5 +201,4 @@ a general use case emerges.
 
 ## 7. Later extensions
 
-- [ ] Consider optional automatic imports for filesystem changes.
 - [ ] Reuse planned times and editorial metadata for the [XMLTV EPG](epg_todo.md).

@@ -3,6 +3,7 @@ import dayjs from 'dayjs'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import DatePicker from '@/components/utils/DatePicker.vue'
 import { authFetch } from '@/composables/authFetch'
 import { emptySelection, selectRow } from '@/composables/playlistSelection'
 import { referenceDragType } from '@/composables/scheduleCatalog'
@@ -11,7 +12,7 @@ import { stringFormatter } from '@/composables/helper'
 const props = defineProps<{ channel?: number; date: string; editable: boolean; start: number }>()
 const emit = defineEmits<{ add: [clips: PlaylistItem[]] }>()
 const { t } = useI18n()
-const { secToHMS, filename } = stringFormatter()
+const { secToHMS, clipName } = stringFormatter()
 const selectedDate = ref('')
 const loading = ref(false)
 const error = ref('')
@@ -64,7 +65,7 @@ const rows = computed(() => {
     return program.value.map((clip) => {
         const begin = time
         time += Math.max(0, clip.out - clip.in)
-        return { clip, begin }
+        return { name: clipName(clip), begin }
     })
 })
 
@@ -99,12 +100,16 @@ function copySelection() {
 </script>
 
 <template>
-    <section class="media-panel flex min-h-0 flex-col overflow-hidden">
-        <div class="flex flex-wrap items-end gap-2 border-b border-(--media-line) p-2">
-            <label class="grid min-w-0 flex-1 gap-1 font-semibold lg:basis-full">
-                {{ t('schedule.reference') }}
-                <input v-model="selectedDate" type="date" class="input input-sm w-full min-w-0" />
-            </label>
+    <section class="flex min-h-0 flex-1 flex-col">
+        <div class="flex flex-wrap items-center gap-2 border-b border-(--media-line) p-2 lg:p-3">
+            <DatePicker
+                :model-value="selectedDate"
+                :label="t('schedule.reference')"
+                format="EEEE dd. LLL yyyy"
+                class="min-w-0 flex-1 lg:basis-full"
+                teleport
+                @update:model-value="selectedDate = $event ?? selectedDate"
+            />
             <button
                 type="button"
                 class="btn btn-sm max-lg:btn-square lg:btn-xs lg:flex-1"
@@ -135,7 +140,7 @@ function copySelection() {
             </p>
             <ol v-else>
                 <li
-                    v-for="({ clip, begin }, index) in rows"
+                    v-for="({ name, begin }, index) in rows"
                     :key="index"
                     class="flex items-center gap-2 border-b border-(--media-line) p-1.5 text-sm last:border-b-0"
                     :class="{
@@ -150,9 +155,7 @@ function copySelection() {
                 >
                     <i v-if="editable" class="bi-grip-vertical text-base-content/50" aria-hidden="true" />
                     <time class="tabular-nums text-base-content/70">{{ secToHMS(begin % 86400) }}</time>
-                    <span class="truncate" :title="clip.title || filename(clip.source)">{{
-                        clip.title || filename(clip.source)
-                    }}</span>
+                    <span class="truncate" :title="name">{{ name }}</span>
                 </li>
             </ol>
         </div>

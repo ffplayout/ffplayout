@@ -33,12 +33,15 @@ export function remainingScheduleMs(program: { in: number; out: number }[], leng
     return Math.max(0, Math.round(length * 1000) - used)
 }
 
+export type SeriesPosition = { season: number | null; episode: number }
+
 export function nextEpisodes<T extends CatalogEpisode>(
     ordered: T[],
     program: { source: string }[],
     storage: string,
     budget: number,
     recent: ReadonlySet<number> = new Set(),
+    latest?: SeriesPosition,
 ) {
     const root = storage.replaceAll('\\', '/').replace(/\/+$/, '')
     const scheduled = new Set(
@@ -53,8 +56,15 @@ export function nextEpisodes<T extends CatalogEpisode>(
     )
     let newest = ordered.length - 1
     while (newest >= 0) {
-        const key = episodeKey(ordered[newest]!)
+        const file = ordered[newest]!
+        const key = episodeKey(file)
         if (key !== undefined && planned.has(key)) break
+        // The last aired episode can already be missing or archived.
+        if (latest && file.episode != null) {
+            const season = file.season ?? Infinity
+            const lastSeason = latest.season ?? Infinity
+            if (season < lastSeason || (season === lastSeason && file.episode <= latest.episode)) break
+        }
         newest--
     }
 

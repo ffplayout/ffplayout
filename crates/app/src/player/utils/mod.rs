@@ -420,6 +420,17 @@ pub struct Media {
 }
 
 impl Media {
+    pub(crate) fn resolve_storage_paths(&mut self, root: &Path) {
+        for path in [&mut self.source, &mut self.audio] {
+            if !path.is_empty() && !path.contains("://") && Path::new(path).is_relative() {
+                let relative = Path::new(path);
+                let relative = relative.strip_prefix(".").unwrap_or(relative);
+
+                *path = root.join(relative).to_string_lossy().into_owned();
+            }
+        }
+    }
+
     pub(super) fn is_short_slot(&self) -> bool {
         self.duration > 0.0 && self.out - self.seek < 1.0
     }

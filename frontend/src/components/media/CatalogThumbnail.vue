@@ -48,7 +48,7 @@ watch(
 
 <template>
     <div ref="box" class="grid aspect-video w-full place-items-center overflow-hidden bg-base-300" aria-hidden="true">
-        <img v-if="url" :src="url" alt="" class="h-full w-full object-contain" decoding="async" />
+        <img v-if="url" :src="url" alt="" class="h-full w-full object-contain" decoding="async" draggable="false" />
         <i v-else class="bi-film text-xl text-base-content/50" />
     </div>
 </template>

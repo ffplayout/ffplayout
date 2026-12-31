@@ -113,9 +113,8 @@ function retry() {
 </script>
 
 <template>
-    <aside class="media-panel flex min-h-0 min-w-0 flex-col overflow-hidden">
+    <div class="flex min-h-0 flex-1 flex-col">
         <div class="space-y-2 border-b border-(--media-line) p-2 lg:p-3">
-            <h2 class="font-semibold max-lg:sr-only">{{ t('mediaLibrary.catalog') }}</h2>
             <div class="grid gap-2">
                 <input
                     v-model="search"
@@ -209,5 +208,5 @@ function retry() {
                 {{ t('player.reset') }}
             </button>
         </div>
-    </aside>
+    </div>
 </template>

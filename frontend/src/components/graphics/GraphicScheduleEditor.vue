@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { cloneDeep } from 'es-toolkit/object'
 import { useI18n } from 'vue-i18n'
+import DatePicker from '@/components/utils/DatePicker.vue'
 import type { GraphicAppointment, ManualGraphicLayer } from '@/composables/manualGraphics'
 
 const props = defineProps<{ layer: ManualGraphicLayer; timezone?: string; busy: boolean }>()
@@ -166,23 +167,37 @@ function formatTimestamp(timestamp: string) {
                                 <option :value="true">{{ t('graphicsSchedule.weekly') }}</option>
                             </select>
                         </label>
-                        <label v-if="!draft.weekly" class="fieldset min-w-0">
+                        <div v-if="!draft.weekly" class="fieldset min-w-0">
                             <span>{{ t('graphicsSchedule.date') }}</span>
-                            <input v-model="draft.appointment.date" type="date" class="input input-sm w-full" />
-                        </label>
+                            <DatePicker
+                                v-model="draft.appointment.date"
+                                :label="t('graphicsSchedule.date')"
+                                :disabled="busy"
+                                clearable
+                                teleport
+                            />
+                        </div>
                         <template v-else>
-                            <label class="fieldset min-w-0">
+                            <div class="fieldset min-w-0">
                                 <span>{{ t('graphicsSchedule.from') }}</span>
-                                <input
+                                <DatePicker
                                     v-model="draft.appointment.start_date"
-                                    type="date"
-                                    class="input input-sm w-full"
+                                    :label="t('graphicsSchedule.from')"
+                                    :disabled="busy"
+                                    clearable
+                                    teleport
                                 />
-                            </label>
-                            <label class="fieldset min-w-0">
+                            </div>
+                            <div class="fieldset min-w-0">
                                 <span>{{ t('graphicsSchedule.through') }}</span>
-                                <input v-model="draft.appointment.end_date" type="date" class="input input-sm w-full" />
-                            </label>
+                                <DatePicker
+                                    v-model="draft.appointment.end_date"
+                                    :label="t('graphicsSchedule.through')"
+                                    :disabled="busy"
+                                    clearable
+                                    teleport
+                                />
+                            </div>
                             <fieldset class="fieldset sm:col-span-2 lg:col-span-3">
                                 <legend class="fieldset-legend">{{ t('graphicsSchedule.weekdays') }}</legend>
                                 <div class="flex flex-wrap gap-x-3 gap-y-2">

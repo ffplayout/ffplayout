@@ -61,6 +61,7 @@ export interface CatalogEntryRecord extends CatalogEntry {
 }
 
 export interface CatalogFileDetail extends CatalogFile {
+    sprite_vtt: string | null
     description: string
     width: number | null
     height: number | null

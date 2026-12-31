@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod archive;
 mod categories;
 mod editorial;
 mod series;
@@ -19,6 +20,7 @@ use crate::db::{
     storage::{self, Connection, DbRow, Pool, Row, Transaction},
 };
 
+pub(crate) use archive::{Reconciliation, reconcile_missing};
 pub(crate) use categories::{delete_category, list_categories, save_category};
 pub use editorial::{CatalogEntryEdit, CatalogEntryRecord, CatalogFileEdit, FilenameRuleChange};
 pub use series::SeriesMappingResult;
@@ -183,9 +185,9 @@ pub(crate) async fn catalog_paths(pool: &Pool, channel: i32) -> Result<Vec<(i64,
 pub(crate) async fn catalog_scan_paths(
     pool: &Pool,
     channel: i32,
-) -> storage::Result<Vec<(i64, String, String, Option<String>)>> {
+) -> storage::Result<Vec<(i64, String, String, Option<String>, bool)>> {
     storage::query_as(
-        "SELECT f.id, s.path, f.filename, json_extract(f.metadata, '$.storage_parent')
+        "SELECT f.id, s.path, f.filename, json_extract(f.metadata, '$.storage_parent'), f.missing_since IS NOT NULL
          FROM media_files f JOIN media_sources s ON s.id = f.source_id WHERE s.channel_id = ?1
            AND (f.missing_since IS NULL OR COALESCE(json_extract(f.metadata, '$.ambiguous_move'), 0) = 0)",
     )
@@ -220,34 +222,6 @@ pub(crate) async fn catalog_fingerprints(
     .bind(channel)
     .fetch_all(pool)
     .await
-}
-
-pub(crate) async fn remember_missing(
-    pool: &Pool,
-    channel: i32,
-    id: i64,
-    folder: &str,
-    filename: &str,
-    ambiguous_move: bool,
-) -> storage::Result<()> {
-    // An ambiguous move must survive subsequent scans, even once all candidates are known.
-    storage::query(
-        "UPDATE media_files SET missing_since = COALESCE(missing_since, ?1),
-             metadata = CASE WHEN ?6 THEN json_set(metadata, '$.ambiguous_move', 1) ELSE metadata END
-         WHERE id = ?2 AND filename = ?3 AND source_id IN (
-             SELECT id FROM media_sources WHERE channel_id = ?4 AND path = ?5
-         )",
-    )
-    .bind(jiff::Timestamp::now().as_millisecond())
-    .bind(id)
-    .bind(filename)
-    .bind(channel)
-    .bind(folder)
-    .bind(ambiguous_move)
-    .execute(pool)
-    .await?;
-
-    Ok(())
 }
 
 pub(crate) async fn prepare_catalog_move(
@@ -345,6 +319,7 @@ pub(crate) async fn delete_file(
              SELECT 1 FROM playlist_items
              WHERE media_file_id = media_files.id OR audio_file_id = media_files.id
          )
+         AND NOT EXISTS (SELECT 1 FROM playout_airings WHERE media_file_id = media_files.id)
          RETURNING thumbnail_path, sprite_vtt_path, duration_ms",
     )
     .bind(id)
@@ -385,6 +360,7 @@ pub(crate) struct CatalogFile<'a> {
 }
 
 pub(crate) struct ExistingFile {
+    pub missing: bool,
     pub id: i64,
     pub hash: String,
     pub size: Option<i64>,
@@ -406,7 +382,7 @@ pub(crate) async fn existing_file(
 ) -> Result<Option<ExistingFile>> {
     let row = storage::query(
         "SELECT f.id, f.file_hash, f.thumbnail_path, f.sprite_vtt_path, f.duration_ms, f.width, f.height,
-         f.size_bytes, f.modified_at,
+         f.size_bytes, f.modified_at, f.missing_since IS NOT NULL AS missing,
          json_extract(f.metadata, '$.validation_complete') AS validation_complete,
          json_extract(f.metadata, '$.validation_issues') AS validation_issues
          FROM media_files f JOIN media_sources s ON s.id = f.source_id
@@ -420,6 +396,7 @@ pub(crate) async fn existing_file(
 
     row.map(|row| {
         Ok(ExistingFile {
+            missing: row.try_get("missing")?,
             id: row.try_get("id")?,
             hash: row.try_get("file_hash")?,
             size: row.try_get("size_bytes")?,
@@ -552,17 +529,40 @@ async fn get_or_create_source(
         .await
 }
 
-/// Return true for a new file. Ordinary imports reapply filename mappings.
-pub(crate) async fn save_file(pool: &Pool, file: CatalogFile<'_>) -> Result<bool> {
+/// Restore matching historical links in the same transaction as the import.
+pub(crate) async fn save_file(pool: &Pool, file: CatalogFile<'_>) -> Result<&'static str> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let source_id =
         get_or_create_source(&mut tx, file.channel, file.folder, file.folder_name).await?;
-    let id: Option<i64> =
-        storage::query_scalar("SELECT id FROM media_files WHERE source_id = ?1 AND filename = ?2")
-            .bind(source_id)
-            .bind(file.filename)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let existing: Option<(i64, bool, bool)> = storage::query_as(
+        "SELECT id, missing_since IS NOT NULL, file_hash = ?3 AND size_bytes IS ?4
+         FROM media_files WHERE source_id = ?1 AND filename = ?2",
+    )
+    .bind(source_id)
+    .bind(file.filename)
+    .bind(file.hash)
+    .bind(file.size)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let archived = if existing.is_some_and(|(_, _, same)| same) {
+        None
+    } else {
+        archive::matching_id(&mut tx, &file).await?
+    };
+    let id = match existing {
+        // The original can return over a replacement between two scans.
+        // Keep both files' schedules and edits attached to their own content.
+        Some((id, missing, false)) if missing || archived.is_some() => {
+            archive::archive(&mut tx, id).await?;
+            storage::query("DELETE FROM media_files WHERE id = ?1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            None
+        }
+        Some((id, _, _)) => Some(id),
+        None => None,
+    };
     let new = id.is_none();
     let stem = std::path::Path::new(file.filename)
         .file_stem()
@@ -576,6 +576,15 @@ pub(crate) async fn save_file(pool: &Pool, file: CatalogFile<'_>) -> Result<bool
             "INSERT INTO media_files (source_id, filename, name, file_hash) VALUES (?1, ?2, ?3, ?4) RETURNING id",
         ).bind(source_id).bind(file.filename).bind(name).bind(file.hash).fetch_one(&mut *tx).await?,
     };
+    let restored = if let Some(archive) = archived {
+        archive::restore(&mut tx, archive, row_id).await?;
+        true
+    } else if matches!(existing, Some((_, true, true))) {
+        archive::invalidate(&mut tx, row_id).await?;
+        true
+    } else {
+        false
+    };
     storage::query(
         "UPDATE media_files SET file_hash = ?1, size_bytes = ?2, duration_ms = ?3, width = ?4,
             height = ?5, metadata = json_set(?6,
@@ -586,7 +595,7 @@ pub(crate) async fn save_file(pool: &Pool, file: CatalogFile<'_>) -> Result<bool
                 '$.manual_episode', json_extract(metadata, '$.manual_episode'),
                 '$.manual_entries', json(COALESCE(json_extract(metadata, '$.manual_entries'), '[]')),
                 '$.affected_playlists', json(CASE
-                    WHEN json_array_length(json_extract(?6, '$.affected_playlists')) > 0
+                    WHEN NOT ?14 AND json_array_length(json_extract(?6, '$.affected_playlists')) > 0
                         THEN json_extract(?6, '$.affected_playlists')
                     ELSE COALESCE(json_extract(metadata, '$.affected_playlists'), '[]')
                 END)),
@@ -607,6 +616,7 @@ pub(crate) async fn save_file(pool: &Pool, file: CatalogFile<'_>) -> Result<bool
     .bind(row_id)
     .bind(file.modified_at)
     .bind(file.validation_status)
+    .bind(restored)
     .execute(&mut *tx)
     .await?;
 
@@ -626,7 +636,13 @@ pub(crate) async fn save_file(pool: &Pool, file: CatalogFile<'_>) -> Result<bool
 
     tx.commit().await?;
 
-    Ok(new)
+    Ok(if restored {
+        "restored"
+    } else if new {
+        "imported"
+    } else {
+        "updated"
+    })
 }
 
 async fn apply_captures(
@@ -1003,9 +1019,15 @@ pub(crate) async fn list_files(
         .await?
         .try_get("total")?;
     let mut query = catalog_query(
-        "SELECT f.id, f.name, f.filename, s.path AS folder, f.duration_ms, f.thumbnail_path,
-            f.validation_status, f.missing_since, f.series_id, f.category_id, f.season, f.episode,
-            json_extract(f.metadata, '$.validation_issues') AS validation_issues",
+        if filters.archived {
+            "SELECT f.id, f.name, f.filename, f.path AS folder, f.duration_ms, NULL AS thumbnail_path,
+             'unknown' AS validation_status, f.missing_since, f.series_id, f.category_id, f.season, f.episode,
+             NULL AS validation_issues"
+        } else {
+            "SELECT f.id, f.name, f.filename, s.path AS folder, f.duration_ms, f.thumbnail_path,
+             f.validation_status, f.missing_since, f.series_id, f.category_id, f.season, f.episode,
+             json_extract(f.metadata, '$.validation_issues') AS validation_issues"
+        },
         channel,
         search,
         filters,
@@ -1038,11 +1060,21 @@ fn catalog_query(
     filters: &CatalogFilters,
 ) -> storage::QueryBuilder {
     let mut query = storage::QueryBuilder::new(select);
-    query
-        .push(
-            " FROM media_files f JOIN media_sources s ON s.id = f.source_id WHERE s.channel_id = ",
-        )
-        .push_bind(channel);
+    let folder_path = if filters.archived {
+        query
+            .push(" FROM media_archive f WHERE f.channel_id = ")
+            .push_bind(channel);
+        "f.path"
+    } else {
+        query.push(" FROM media_files f JOIN media_sources s ON s.id = f.source_id WHERE s.channel_id = ")
+            .push_bind(channel);
+        query.push(if filters.available.unwrap_or(true) {
+            " AND f.missing_since IS NULL"
+        } else {
+            " AND f.missing_since IS NOT NULL"
+        });
+        "s.path"
+    };
 
     if let Some(category) = filters.category_id {
         query.push(" AND f.category_id = ").push_bind(category);
@@ -1050,9 +1082,13 @@ fn catalog_query(
     if let Some(folder) = filters.folder.as_deref().filter(|folder| *folder != ".") {
         let prefix = format!("{folder}/");
         query
-            .push(" AND (s.path = ")
+            .push(" AND (")
+            .push(folder_path)
+            .push(" = ")
             .push_bind(folder)
-            .push(" OR substr(s.path, 1, length(")
+            .push(" OR substr(")
+            .push(folder_path)
+            .push(", 1, length(")
             .push_bind(&prefix)
             .push(")) = ")
             .push_bind(&prefix)
@@ -1062,12 +1098,16 @@ fn catalog_query(
         query.push(" AND f.series_id = ").push_bind(series);
     }
 
-    if let Some(entry) = filters.entry_id {
+    if !filters.archived
+        && let Some(entry) = filters.entry_id
+    {
         query.push(" AND EXISTS (SELECT 1 FROM media_file_attribute_entries e WHERE e.file_id = f.id AND e.entry_id = ")
             .push_bind(entry).push(")");
     }
 
-    if let Some(attribute) = filters.attribute_id {
+    if !filters.archived
+        && let Some(attribute) = filters.attribute_id
+    {
         query.push(" AND EXISTS (SELECT 1 FROM media_file_attributes a JOIN media_attributes d ON d.id = a.attribute_id
                                  WHERE a.file_id = f.id AND a.value <> 'null' AND d.input_type <> 'password' AND a.attribute_id = ")
             .push_bind(attribute);
@@ -1087,19 +1127,19 @@ fn catalog_query(
         query.push(" AND f.duration_ms <= ").push_bind(max);
     }
 
-    if let Some(available) = filters.available {
-        query.push(if available {
-            " AND f.missing_since IS NULL"
-        } else {
-            " AND f.missing_since IS NOT NULL"
-        });
-    }
-
-    if let Some(status) = filters.validation_status.as_deref() {
+    if filters.archived {
+        if filters.entry_id.is_some()
+            || filters.attribute_id.is_some()
+            || filters.duplicates
+            || filters.validation_status.is_some()
+        {
+            query.push(" AND 0");
+        }
+    } else if let Some(status) = filters.validation_status.as_deref() {
         query.push(" AND f.validation_status = ").push_bind(status);
     }
 
-    if filters.duplicates {
+    if !filters.archived && filters.duplicates {
         query.push(
             " AND EXISTS (
                 SELECT 1 FROM media_files other JOIN media_sources other_source ON other_source.id = other.source_id
@@ -1119,7 +1159,9 @@ fn catalog_query(
             .push_bind(&pattern)
             .push(", f.filename) OR regexp(")
             .push_bind(&pattern)
-            .push(", s.path))");
+            .push(", ")
+            .push(folder_path)
+            .push("))");
     }
 
     query
@@ -1193,6 +1235,7 @@ pub(crate) async fn file_detail(
 
     Ok(Some(MediaFileDetail {
         summary: file_summary(&row)?,
+        sprite_vtt: row.try_get("sprite_vtt_path")?,
         description: row.try_get("description")?,
         width: row.try_get("width")?,
         height: row.try_get("height")?,

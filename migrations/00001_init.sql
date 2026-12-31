@@ -650,6 +650,31 @@ CREATE INDEX idx_media_files_series ON media_files (series_id, season, episode);
 
 CREATE INDEX idx_media_files_category ON media_files (category_id);
 
+-- A single historical snapshot can be used by any number of scheduled clips.
+CREATE TABLE media_archive (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id INTEGER NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    duration_ms INTEGER,
+    file_hash TEXT NOT NULL,
+    size_bytes INTEGER,
+    series_id INTEGER,
+    series TEXT,
+    category_id INTEGER,
+    category TEXT,
+    season INTEGER,
+    episode INTEGER,
+    attributes TEXT NOT NULL,
+    created_at INTEGER,
+    missing_since INTEGER NOT NULL,
+    archived_at INTEGER NOT NULL
+);
+
+CREATE INDEX idx_media_archive_lookup ON media_archive (channel_id, path, filename, file_hash, size_bytes);
+
 CREATE TABLE playlists (
     id INTEGER PRIMARY KEY,
     channel_id INTEGER NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
@@ -677,10 +702,13 @@ CREATE TABLE playout_airings (
     media_file_id INTEGER REFERENCES media_files (id) ON DELETE SET NULL,
     started_at INTEGER NOT NULL,
     finished_at INTEGER,
-    outcome TEXT
+    outcome TEXT,
+    media_archive_id INTEGER REFERENCES media_archive (id)
 );
 
 CREATE INDEX idx_airings_recent ON playout_airings (channel_id, broadcast_date, outcome);
+CREATE INDEX idx_airings_media ON playout_airings (media_file_id);
+CREATE INDEX idx_airings_archive ON playout_airings (media_archive_id);
 
 CREATE TABLE playlist_blocks (
     playlist_id INTEGER NOT NULL REFERENCES playlists (id) ON DELETE CASCADE,
@@ -697,6 +725,8 @@ CREATE TABLE playlist_items (
     media_file_id INTEGER REFERENCES media_files (id) ON DELETE SET NULL,
     audio_file_id INTEGER REFERENCES media_files (id) ON DELETE SET NULL,
     clip TEXT NOT NULL CHECK (json_valid (clip)),
+    media_archive_id INTEGER REFERENCES media_archive (id),
+    audio_archive_id INTEGER REFERENCES media_archive (id),
     PRIMARY KEY (playlist_id, id),
     UNIQUE (playlist_id, position),
     FOREIGN KEY (playlist_id, block_id) REFERENCES playlist_blocks (playlist_id, id)
@@ -704,6 +734,8 @@ CREATE TABLE playlist_items (
 
 CREATE INDEX idx_playlist_items_media ON playlist_items (media_file_id);
 CREATE INDEX idx_playlist_items_audio ON playlist_items (audio_file_id);
+CREATE INDEX idx_playlist_items_archive ON playlist_items (media_archive_id);
+CREATE INDEX idx_playlist_items_audio_archive ON playlist_items (audio_archive_id);
 
 CREATE TRIGGER playlist_catalog_move
 AFTER UPDATE OF source_id, filename ON media_files

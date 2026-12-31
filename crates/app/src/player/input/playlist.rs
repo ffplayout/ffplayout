@@ -1213,6 +1213,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn missing_external_audio_keeps_the_slot_without_playing_a_replacement() {
+        use crate::{
+            db::{handles::playlists, storage},
+            test_support::channel_manager,
+        };
+
+        let (manager, pool) = channel_manager().await;
+        let root = tempfile::tempdir().unwrap();
+        {
+            let mut config = manager.config.write().await;
+            config.storage.path = root.path().to_owned();
+            config.storage.filler_path = root.path().to_owned();
+            config.playlist.database = true;
+            config.playlist.start_sec = Some(21_600.0);
+            config.general.skip_validation = true;
+        }
+        let mut current = super::CurrentProgram::new(manager).await;
+        storage::raw_sql(
+            "INSERT INTO media_sources (id, channel_id, path, name) VALUES (10, 1, '.', 'Root');
+             INSERT INTO media_files (id, source_id, filename, name, file_hash, missing_since)
+             VALUES (11, 10, 'original.mp3', 'Audio', 'hash', 1);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let schedule = serde_json::from_value(serde_json::json!({
+            "date": current.date,
+            "program": [
+                {"source": "one.mp4", "audio": "original.mp3", "audio_file_id": 11, "in": 2, "out": 10, "duration": 12},
+                {"source": "two.mp4", "in": 0, "out": 10, "duration": 10}
+            ]
+        })).unwrap();
+        playlists::save(&pool, &current.config, schedule, Default::default())
+            .await
+            .unwrap();
+        tokio::fs::write(root.path().join("original.mp3"), b"replacement")
+            .await
+            .unwrap();
+
+        let validation = crate::utils::playlist::read_database_playlist_for_validation(
+            &pool,
+            &current.config,
+            current.date.clone(),
+        )
+        .await
+        .unwrap();
+        let clip = &validation.program[0];
+        let occurrence = clip.occurrence.as_ref().unwrap();
+        assert!(occurrence.missing_audio && !occurrence.missing_video);
+        assert_eq!(
+            clip.audio,
+            root.path().join("original.mp3").to_string_lossy()
+        );
+
+        current.load_or_update_playlist().await;
+        let slot = current.json_playlist.program[0].clone();
+        assert!(slot.source.is_empty() && slot.audio.is_empty());
+        assert_eq!(current.json_playlist.program[1].begin, Some(21_608.0));
+        current.gen_source(slot, 1).await;
+        assert_eq!(current.current_node.out, 8.0);
+        assert!(current.current_node.source.is_empty());
+        let saved = playlists::load(&pool, 1, &current.date)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.program[0].clip.audio, "original.mp3");
+        assert_eq!(saved.program[0].clip.source, "one.mp4");
+    }
+
+    #[tokio::test]
     async fn database_playlist_reloads_its_revision_on_the_program_clock() {
         use crate::{db::handles::playlists, test_support::channel_manager};
 

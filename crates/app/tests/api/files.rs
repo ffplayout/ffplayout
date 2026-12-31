@@ -842,6 +842,33 @@ async fn catalog_import_stream_replays_file_results_and_respects_authorization()
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
     assert_eq!(&bytes[8..12], b"WEBP");
+
+    let manager = fixture.state.controller.read().await.get(1).unwrap();
+    manager
+        .storage
+        .extensions
+        .write()
+        .await
+        .retain(|ext| ext != "webp");
+    let (folder, filename) = thumbnail.rsplit_once('/').unwrap();
+    let response = fixture
+        .app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            "/api/file/1/browse",
+            Some(&admin),
+            json!({"source":folder}),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let browser: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+
+    assert_eq!(browser["files"], json!([{"name":filename,"duration":0.0}]));
 }
 
 #[tokio::test]
@@ -1082,6 +1109,7 @@ async fn media_catalog_views_keep_files_and_entry_values_channel_scoped() {
         INSERT INTO media_files (id, source_id, filename, name, file_hash, duration_ms) VALUES
             (1, 1, 'a.mp4', 'News episode – Ärzte [live]', 'hash1', 1500),
             (2, 2, 'b.mp4', 'Private episode', 'hash2', 2000);
+        UPDATE media_files SET sprite_vtt_path = '00-sprites/Programs/a.vtt' WHERE id = 1;
         INSERT INTO media_attributes (id, key, name, input_type) VALUES
             (1, 'secret', 'Private field', 'password');
         INSERT INTO media_file_attributes (file_id, attribute_id, value) VALUES (1, 1, '"file secret"');
@@ -1152,6 +1180,7 @@ async fn media_catalog_views_keep_files_and_entry_values_channel_scoped() {
     let (status, detail) = get("/api/file/1/catalog/1", &user).await;
     assert_eq!(status, StatusCode::OK, "{detail}");
     assert_eq!(detail["filename"], "a.mp4");
+    assert_eq!(detail["sprite_vtt"], "00-sprites/Programs/a.vtt");
     assert_eq!(detail["attributes"][0]["value"], serde_json::Value::Null);
     assert_eq!(detail["entries"][0]["values"], json!({"name":"Ada"}));
 
