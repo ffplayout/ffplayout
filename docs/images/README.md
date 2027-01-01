@@ -16,6 +16,10 @@ Screenshots of the English ffplayout web interface in dark mode, all 1920 pixels
 
 ![Player controls, preview and playlist](player.png)
 
+## Schedule
+
+![Schedule editor with the media catalog and the planned programme](schedule.png)
+
 ## Media
 
 ### File Browser
@@ -27,6 +31,12 @@ Screenshots of the English ffplayout web interface in dark mode, all 1920 pixels
 ![Media catalog with example clips](media-catalog.png)
 
 ![Media details with preview and editable fields](media-detail.png)
+
+### Series and Sources
+
+![Media series](media-series.png)
+
+![Media sources](media-sources.png)
 
 ### Attributes
 
@@ -66,7 +76,7 @@ Screenshots of the English ffplayout web interface in dark mode, all 1920 pixels
 
 ### General
 
-![General playout settings](config-general.png)
+![General playout settings with XMLTV publication enabled](config-general.png)
 
 ### Ingest
 
