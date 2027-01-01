@@ -48,7 +48,7 @@ export type OutputAudioMode = "stereo" | "surround" | "stereo_and_surround";
 
 export type OutputMode = "desktop" | "hls" | "stream" | "moq" | "device";
 
-export type Playlist = { day_start: string, length: string, infinit: boolean, database: boolean, };
+export type Playlist = { day_start: string, length: string, infinit: boolean, database: boolean, public_epg: boolean, };
 
 /**
  * Channel Config

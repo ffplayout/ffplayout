@@ -270,6 +270,7 @@ fn validate_media_paths(dump: &ConfigDump) -> Result<(), ProcessError> {
                 media_archive_id,
                 audio_archive_id,
                 media_name: None,
+                media_description: None,
                 warnings: Vec::new(),
                 clip,
             },

@@ -7,7 +7,6 @@ import CatalogThumbnail from '@/components/media/CatalogThumbnail.vue'
 import CatalogNumberedNav from '@/components/media/CatalogNumberedNav.vue'
 import CatalogEntryPicker from '@/components/media/CatalogEntryPicker.vue'
 import CatalogCategoryEditor from '@/components/media/CatalogCategoryEditor.vue'
-import CatalogSeriesEditor from '@/components/media/CatalogSeriesEditor.vue'
 import CatalogValueInput from '@/components/media/CatalogValueInput.vue'
 import { authFetch } from '@/composables/authFetch'
 import { stringFormatter } from '@/composables/helper'
@@ -20,6 +19,7 @@ import {
     type CatalogFile,
     type CatalogPage,
     type MediaSeries,
+    type MediaSource,
     type MediaCategory,
 } from '@/composables/useMediaCatalog'
 
@@ -29,13 +29,14 @@ const route = useRoute()
 const router = useRouter()
 const offset = useCatalogPage()
 const auth = useAuth()
-const { data: series, reload: reloadSeries } = useMediaCatalog<MediaSeries[]>(ref('catalog-series'), true)
+const { data: series } = useMediaCatalog<MediaSeries[]>(ref('catalog-series'), true)
 const { data: categories, reload: reloadCategories } = useMediaCatalog<MediaCategory[]>(ref('catalog-categories'), true)
 const { data: definitions } = useMediaCatalog<{ fields: AttributeField[]; types: AttributeType[] }>(
     ref('catalog-attributes'),
 )
 const filterKeys = [
     'series_id',
+    'source_id',
     'category_id',
     'entry_id',
     'attribute_id',
@@ -56,6 +57,10 @@ const filterQuery = computed(() =>
 )
 const archived = computed(() => filterQuery.value.available === 'archived')
 const filterDraft = ref({ ...filterQuery.value })
+const filtersOpened = ref(false)
+const { data: sources } = useMediaCatalog<MediaSource[]>(
+    computed(() => (filtersOpened.value || filterQuery.value.source_id ? 'catalog-sources' : '')),
+)
 const minMinutes = ref<number | ''>('')
 const maxMinutes = ref<number | ''>('')
 const entryType = ref<number>()
@@ -104,10 +109,6 @@ const resource = computed(() => {
 const { channel, data, loading, error, reload } = useMediaCatalog<
     CatalogPage<CatalogFile> & { total: number; page_size: number }
 >(resource)
-function refreshSeries() {
-    reloadSeries()
-    reload()
-}
 const bulkMode = ref(false)
 const chosen = ref<number[]>([])
 const bulkFieldId = ref<number>()
@@ -191,7 +192,14 @@ function applyFilters(reset = false) {
         query.max_duration_ms = maxMinutes.value === '' ? '' : String(Math.round(Number(maxMinutes.value) * 60000))
         if (!query.attribute_id) delete query.attribute_value
         if (query.available === 'archived') {
-            for (const key of ['validation_status', 'attribute_id', 'attribute_value', 'entry_id', 'duplicates'])
+            for (const key of [
+                'validation_status',
+                'attribute_id',
+                'attribute_value',
+                'entry_id',
+                'duplicates',
+                'source_id',
+            ])
                 delete query[key]
         }
     }
@@ -220,14 +228,6 @@ function refreshCategories() {
                 >{{ pagination.total }}</span
             >
         </h1>
-        <CatalogSeriesEditor
-            v-if="channel != null && series && ['global_admin', 'channel_admin'].includes(auth.role)"
-            :key="channel"
-            :channel="channel"
-            :series="series"
-            :fields="definitions?.fields"
-            @refresh="refreshSeries"
-        />
         <CatalogCategoryEditor
             v-if="channel != null && categories && ['global_admin', 'channel_admin'].includes(auth.role)"
             :key="channel"
@@ -235,7 +235,11 @@ function refreshCategories() {
             :categories="categories"
             @refresh="refreshCategories"
         />
-        <details class="media-panel mb-3 p-3" :open="Object.keys(filterQuery).length > 0">
+        <details
+            class="media-panel mb-3 p-3"
+            :open="Object.keys(filterQuery).length > 0"
+            @toggle="filtersOpened ||= ($event.target as HTMLDetailsElement).open"
+        >
             <summary class="cursor-pointer font-medium">{{ t('mediaLibrary.filters') }}</summary>
             <form class="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3" @submit.prevent="applyFilters()">
                 <label class="fieldset">
@@ -243,6 +247,13 @@ function refreshCategories() {
                     <select v-model="filterDraft.series_id" class="select select-sm w-full">
                         <option value="">{{ t('mediaLibrary.all') }}</option>
                         <option v-for="item in series" :key="item.id" :value="String(item.id)">{{ item.name }}</option>
+                    </select>
+                </label>
+                <label v-if="filterDraft.available !== 'archived'" class="fieldset">
+                    <span class="label">{{ t('mediaLibrary.sources') }}</span>
+                    <select v-model="filterDraft.source_id" class="select select-sm w-full">
+                        <option value="">{{ t('mediaLibrary.all') }}</option>
+                        <option v-for="item in sources" :key="item.id" :value="String(item.id)">{{ item.name }}</option>
                     </select>
                 </label>
                 <label class="fieldset">

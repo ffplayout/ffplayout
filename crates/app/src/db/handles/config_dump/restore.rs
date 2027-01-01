@@ -230,6 +230,13 @@ pub async fn restore(pool: &Pool, mut dump: ConfigDump) -> Result<(), ProcessErr
         fill_legacy_catalog(&mut dump);
     }
 
+    // Schema 1 dumps made before public XMLTV feeds must stay private.
+    if let Some(rows) = dump.tables.get_mut("config_playlist") {
+        for row in rows {
+            row.entry("public_epg".into()).or_insert(Value::from(0));
+        }
+    }
+
     validate(&mut transaction, &dump).await?;
 
     if snapshot(&mut transaction).await?.tables != pristine.tables {

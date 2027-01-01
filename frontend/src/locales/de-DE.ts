@@ -397,6 +397,8 @@ export default {
         playlistMode: 'Dieser Kanal spielt aus einem Ordner. Die Programmplanung ist im Playlist-Modus verfügbar.',
     },
     mediaLibrary: {
+        showMore: 'Mehr anzeigen',
+        sources: 'Quellen',
         category: 'Kategorie',
         categories: 'Kategorien',
         newCategory: 'Neue Kategorie',
@@ -892,6 +894,11 @@ export default {
         ingestCustomFilter:
             'Wende einen benutzerdefinierten Filter auf den Ingest-Stream auf dieselbe Weise wie im Abschnitt Verarbeitung an.',
         playlistHelp: 'Playlist-Verwaltung.',
+        publicEpg: 'EPG veröffentlichen (XMLTV)',
+        publicEpgHelp:
+            'Nach dem Speichern kann jeder ohne Anmeldung das geplante Programm mit Titeln und Beschreibungen abrufen.',
+        epgUrl: 'EPG-Adresse',
+        copyEpgUrl: 'EPG-Adresse kopieren',
         playlistDayStart:
             'Zu welcher Zeit die Playlist starten soll; lasse es leer, wenn die Playlist immer von Anfang an starten soll.',
         playlistLength: 'Ziel-Länge der Playlist; wenn es leer ist, wird die reale Länge nicht berücksichtigt.',

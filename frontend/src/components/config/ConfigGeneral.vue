@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useClipboard } from '@vueuse/core'
 
 import SourceOptionsEditor from '@/components/config/SourceOptionsEditor.vue'
 import GenericModal from '@/components/utils/GenericModal.vue'
@@ -32,6 +33,11 @@ const logLevels = ['INFO', 'WARNING', 'ERROR']
 const notificationLevels = ['INFO', 'WARNING', 'ERROR', 'FATAL']
 const processingMode = ['folder', 'playlist']
 const sourceOptionsValid = ref(true)
+const epgUrl = computed(() => {
+    const id = configStore.channels[configStore.i]?.id
+    return id ? `${window.location.origin}/public/${id}/epg.xml` : ''
+})
+const { copy: copyEpgUrl, copied: epgUrlCopied } = useClipboard({ source: epgUrl, legacy: true })
 
 const copyConfirmation = ref<PlayoutConfigExt>()
 const copyConflicts = computed(() => {
@@ -463,6 +469,38 @@ async function onSubmitPlayout() {
                     </select>
                     <span class="fieldset-label whitespace-normal">{{ t('schedule.storageHelp') }}</span>
                 </label>
+                <fieldset
+                    v-if="configStore.playout.processing.mode === 'playlist' && configStore.playout.playlist.database"
+                    class="fieldset mt-2 min-w-0"
+                >
+                    <label class="fieldset-label text-base-content">
+                        <input
+                            v-model="configStore.playout.playlist.public_epg"
+                            type="checkbox"
+                            class="toggle toggle-sm"
+                        />
+                        {{ t('config.publicEpg') }}
+                    </label>
+                    <p class="fieldset-label whitespace-normal">{{ t('config.publicEpgHelp') }}</p>
+                    <div v-if="configStore.playout.playlist.public_epg && epgUrl" class="join w-full max-w-lg">
+                        <input
+                            :value="epgUrl"
+                            :aria-label="t('config.epgUrl')"
+                            class="input input-sm join-item min-w-0 w-full"
+                            readonly
+                            @focus="($event.target as HTMLInputElement).select()"
+                        />
+                        <button
+                            type="button"
+                            class="btn btn-sm join-item"
+                            :title="t('config.copyEpgUrl')"
+                            :aria-label="t('config.copyEpgUrl')"
+                            @click="copyEpgUrl()"
+                        >
+                            <i :class="epgUrlCopied ? 'bi-check-lg text-success' : 'bi-copy'" aria-hidden="true" />
+                        </button>
+                    </div>
+                </fieldset>
                 <fieldset class="fieldset mt-2 rounded-box w-full">
                     <label class="fieldset-label text-base-content">
                         <input

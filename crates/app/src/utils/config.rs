@@ -974,6 +974,8 @@ pub struct Playlist {
     pub infinit: bool,
     #[serde(default)]
     pub database: bool,
+    #[serde(default)]
+    pub public_epg: bool,
 }
 
 impl Playlist {
@@ -985,6 +987,7 @@ impl Playlist {
             length_sec: None,
             infinit: config.playlist_infinit,
             database: config.playlist_database,
+            public_epg: config.playlist_public_epg,
         }
     }
 }
@@ -2137,6 +2140,10 @@ pub fn string_to_log_level(l: String) -> Level {
 }
 
 impl PlayoutConfig {
+    pub(crate) fn uses_database_playlist(&self) -> bool {
+        self.processing.mode == ProcessMode::Playlist && self.playlist.database
+    }
+
     pub fn active_outputs(&self) -> impl Iterator<Item = &Output> {
         std::iter::once(&self.output)
             .chain(self.outputs.iter())

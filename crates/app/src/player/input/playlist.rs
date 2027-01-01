@@ -1358,6 +1358,72 @@ mod tests {
     }
 
     #[test]
+    fn database_playlist_plays_future_edits_on_the_next_clip_boundary() {
+        use crate::{
+            db::handles::playlists, player::input::source_generator, test_support::channel_manager,
+            utils::time_machine::with_mock_time,
+        };
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (manager, pool) = runtime.block_on(channel_manager());
+        let date = "2026-12-08";
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests_assets/storage/media_sorted/DarkGray_00-00-10.mp4");
+        let replacement = fixture.with_file_name("Indigo_00-00-15.mp4");
+        let config = runtime.block_on(async {
+            let mut config = manager.config.write().await;
+            config.channel.timezone = Some(jiff::tz::TimeZone::UTC);
+            config.general.skip_validation = true;
+            config.playlist.database = true;
+            config.playlist.start_sec = Some(36_000.0);
+            config.clone()
+        });
+        let initial = serde_json::from_value(serde_json::json!({
+            "date": date,
+            "program": [
+                {"source": fixture, "title": "On air", "in": 0.0, "out": 10.0, "duration": 10.0},
+                {"source": fixture, "title": "Original next", "in": 0.0, "out": 10.0, "duration": 10.0}
+            ]
+        })).unwrap();
+        runtime
+            .block_on(playlists::save(&pool, &config, initial, Default::default()))
+            .unwrap();
+
+        let mut player = with_mock_time("2026-12-08T10:00:00Z", || {
+            runtime.block_on(source_generator(manager.clone()))
+        });
+        let playing = with_mock_time("2026-12-08T10:00:00Z", || {
+            runtime.block_on(player.next()).unwrap()
+        });
+        assert_eq!(playing.title.as_deref(), Some("On air"));
+
+        runtime.block_on(async {
+            let mut update = playlists::load(&pool, 1, date).await.unwrap().unwrap();
+            let next = &mut update.program[1].clip;
+            next.source = replacement.to_string_lossy().into_owned();
+            next.duration = 15.0;
+            next.title = Some("Edited next".into());
+            next.seek = 2.0;
+            next.out = 9.0;
+            playlists::save(&pool, &config, update, Default::default())
+                .await
+                .unwrap();
+        });
+
+        let next = with_mock_time("2026-12-08T10:00:10Z", || {
+            runtime.block_on(player.next()).unwrap()
+        });
+        assert!(next.source.ends_with("Indigo_00-00-15.mp4"));
+        assert_eq!(next.title.as_deref(), Some("Edited next"));
+        assert!((next.seek - 2.0).abs() < 0.1);
+        assert_eq!(next.out, 9.0);
+        assert!(!next.is_placeholder);
+    }
+
+    #[test]
     fn database_playlist_resumes_from_the_current_program_time_after_live() {
         use std::{path::Path, sync::atomic::Ordering};
 

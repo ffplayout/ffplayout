@@ -1184,6 +1184,49 @@ async fn media_catalog_views_keep_files_and_entry_values_channel_scoped() {
     assert_eq!(detail["attributes"][0]["value"], serde_json::Value::Null);
     assert_eq!(detail["entries"][0]["values"], json!({"name":"Ada"}));
 
+    storage::query(
+        "INSERT INTO media_files (source_id, filename, name, file_hash, missing_since)
+         VALUES (1, 'missing.mp4', 'Missing', 'missing', 1)",
+    )
+    .execute(&fixture.state.pool)
+    .await
+    .unwrap();
+
+    let (status, sources) = get("/api/file/1/catalog-sources", &user).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        sources,
+        json!([{"id": 1, "name": "Programs", "path": "Programs", "file_count": 1}])
+    );
+
+    let rename = |id, token: &str| {
+        fixture.app.clone().oneshot(json_request(
+            "PUT",
+            &format!("/api/file/1/catalog-sources/{id}"),
+            Some(token),
+            json!({"name": "Edited source", "path": "/wrong"}),
+        ))
+    };
+    assert_eq!(
+        rename(1, &user).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        rename(2, &admin).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        rename(1, &admin).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    let (_, sources) = get("/api/file/1/catalog-sources", &user).await;
+    assert_eq!(sources[0]["name"], "Edited source");
+    assert_eq!(sources[0]["path"], "Programs");
+    let (_, filtered) = get("/api/file/1/catalog?source_id=1", &user).await;
+    assert_eq!(filtered["total"], 1);
+    let (_, filtered) = get("/api/file/1/catalog?source_id=2", &user).await;
+    assert_eq!(filtered["total"], 0);
+
     let (_, overview) = get("/api/file/1/catalog-attributes", &user).await;
     assert_eq!(overview["types"][0]["name"], "Speaker");
 

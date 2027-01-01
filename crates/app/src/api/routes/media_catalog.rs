@@ -11,7 +11,7 @@ use crate::{
         models::media_catalog::{
             CatalogFilters, MediaAttributeType, MediaAttributes, MediaCategory, MediaCategoryEdit,
             MediaEntry, MediaFieldDetail, MediaFileDetail, MediaFileSummary, MediaSeries,
-            MediaTypeField,
+            MediaSource, MediaTypeField,
         },
     },
     file::catalog_import::remove_catalog_file,
@@ -469,6 +469,41 @@ fn require_catalog_admin(user: &AuthUser, channel: i32) -> Result<(), ServiceErr
     }
 
     Ok(())
+}
+
+pub async fn catalog_sources(
+    State(state): State<AppState>,
+    Path(channel): Path<i32>,
+    user: AuthUser,
+) -> Result<Json<Vec<MediaSource>>, ServiceError> {
+    user.ensure_channel_or_admin(channel)?;
+
+    Ok(Json(
+        media_catalog::list_sources(&state.pool, channel).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct MediaSourceEdit {
+    name: String,
+}
+
+pub async fn update_catalog_source(
+    State(state): State<AppState>,
+    Path((channel, id)): Path<(i32, i64)>,
+    user: AuthUser,
+    Json(edit): Json<MediaSourceEdit>,
+) -> Result<axum::http::StatusCode, ServiceError> {
+    require_catalog_admin(&user, channel)?;
+    let name = edit.name.trim();
+    if name.is_empty() || name.chars().count() > 512 {
+        return Err(ServiceError::BadRequest("Invalid source name".into()));
+    }
+    if !media_catalog::rename_source(&state.pool, channel, id, name).await? {
+        return Err(ServiceError::NotFound("Media source not found".into()));
+    }
+
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
 pub async fn catalog_filename_rules(

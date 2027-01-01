@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use jiff::{
     Timestamp,
     civil::{Date, Time},
+    tz::TimeZone,
 };
 use log::*;
 use tokio::fs;
@@ -30,8 +31,16 @@ pub(crate) fn infinite_broadcast_date(config: &PlayoutConfig) -> String {
 }
 
 pub(crate) fn infinite_loop_start(config: &PlayoutConfig, date: &str) -> Option<Timestamp> {
-    let date = date.parse::<Date>().ok()?;
-    let start = config.playlist.start_sec.unwrap_or_default();
+    let now = time_now(&config.channel.timezone);
+
+    broadcast_start(
+        date.parse().ok()?,
+        config.playlist.start_sec.unwrap_or_default(),
+        now.time_zone(),
+    )
+}
+
+pub(crate) fn broadcast_start(date: Date, start: f64, timezone: &TimeZone) -> Option<Timestamp> {
     let time = Time::new(
         (start / 3600.0) as i8,
         ((start / 60.0) % 60.0) as i8,
@@ -39,7 +48,6 @@ pub(crate) fn infinite_loop_start(config: &PlayoutConfig, date: &str) -> Option<
         (start.fract() * 1_000_000_000.0) as i32,
     )
     .ok()?;
-    let timezone = time_now(&config.channel.timezone).time_zone().clone();
 
     timezone.to_timestamp(date.to_datetime(time)).ok()
 }

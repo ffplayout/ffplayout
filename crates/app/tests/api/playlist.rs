@@ -1632,3 +1632,261 @@ async fn weekly_template_previews_fixed_starts_and_dst_without_writing_the_draft
         assert_eq!(plan["notices"][0]["code"], "local_time");
     }
 }
+
+#[tokio::test]
+#[serial]
+async fn xmltv_requires_opt_in_and_only_exports_database_schedules() {
+    use axum::http::header;
+    use ffplayout::utils::config::ProcessMode;
+
+    let fixture = security_fixture().await;
+    let url = "/public/1/epg.xml?from=2026-03-29&days=2";
+    let request = || Request::get(url).body(Body::empty()).unwrap();
+    let disabled = fixture.app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
+
+    let app = fixture.app.clone();
+    let manager = fixture.state.controller.read().await.get(1).unwrap();
+    manager.config.write().await.playlist.public_epg = true;
+    assert_eq!(
+        app.clone().oneshot(request()).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    {
+        let mut config = manager.config.write().await;
+        config.playlist.database = true;
+        config.playlist.start_sec = Some(3600.0);
+        config.channel.timezone = Some(jiff::tz::TimeZone::get("Europe/Berlin").unwrap());
+    }
+    manager.config.write().await.processing.mode = ProcessMode::Folder;
+    assert_eq!(
+        app.clone().oneshot(request()).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    manager.config.write().await.processing.mode = ProcessMode::Playlist;
+
+    let json_day = fixture.root.join("playlists/2026/03/2026-03-30.json");
+    std::fs::create_dir_all(json_day.parent().unwrap()).unwrap();
+    std::fs::write(&json_day, r#"{"date":"2026-03-30","program":[{"source":"file.mp4","title":"JSON-ONLY","in":0,"out":2,"duration":2}]}"#).unwrap();
+
+    storage::raw_sql(
+        "INSERT INTO media_sources (id, channel_id, path, name) VALUES (10, 1, '.', 'Root');
+         INSERT INTO media_files (id, source_id, filename, name, file_hash, description)
+         VALUES (10, 10, 'story.mp4', 'Catalog name', 'hash', 'Story & interview');",
+    )
+    .execute(&fixture.state.pool)
+    .await
+    .unwrap();
+    let admin = access_token(&fixture.state, 2).await;
+    let mut schedule = json!({
+        "date": "2026-03-29",
+        "program": [
+            {"source": "/private/first.mp4", "title": "News & <Weather>", "in": 60, "out": 3660, "duration": 4000},
+            {"source": "/private/ads.mp4", "title": "Sponsor", "in": 0, "out": 30, "duration": 30, "ad": true},
+            {"source": "https://private.invalid/token/stream.m3u8", "in": 0, "out": 10, "duration": 10},
+            {"source": "/private/Report.mp4", "in": 0, "out": 5, "duration": 5},
+            {"source": "story.mp4", "media_file_id": 10, "in": 0, "out": 5, "duration": 5}
+        ]
+    });
+    let save = |schedule| {
+        fixture.app.clone().oneshot(json_request(
+            "POST",
+            "/api/playlist/1",
+            Some(&admin),
+            schedule,
+        ))
+    };
+    let saved = save(schedule.clone()).await.unwrap();
+    assert_eq!(saved.status(), StatusCode::OK);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&to_bytes(saved.into_body(), usize::MAX).await.unwrap()).unwrap();
+
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/xml; charset=utf-8"
+    );
+    let etag = response.headers()[header::ETAG].clone();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let xml = std::str::from_utf8(&body).unwrap();
+    assert!(xml.contains("start=\"20260329010000 +0100\" stop=\"20260329030000 +0200\""));
+    assert!(xml.contains("<title>News &amp; &lt;Weather&gt;</title>"));
+    assert!(xml.contains("<title>Advertisement</title>"));
+    assert!(xml.contains("<title>Report</title>"));
+    assert!(xml.contains("<title>Catalog name</title>"));
+    assert!(xml.contains("<desc>Story &amp; interview</desc>"));
+    assert!(!xml.contains("JSON-ONLY"));
+    assert!(
+        !xml.contains("/private") && !xml.contains("private.invalid") && !xml.contains("Sponsor")
+    );
+
+    if let Some(dtd) = std::env::var_os("FFPLAYOUT_TEST_XMLTV_DTD") {
+        let xml_file = fixture.root.join("guide.xml");
+        std::fs::copy(dtd, fixture.root.join("xmltv.dtd")).unwrap();
+        std::fs::write(&xml_file, &body).unwrap();
+        assert!(
+            std::process::Command::new("xmllint")
+                .args(["--nonet", "--noout", "--valid"])
+                .arg(xml_file)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    let conditional = || {
+        Request::get(url)
+            .header(header::IF_NONE_MATCH, &etag)
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        app.clone().oneshot(conditional()).await.unwrap().status(),
+        StatusCode::NOT_MODIFIED
+    );
+    schedule["revision"] = saved["revision"].clone();
+    schedule["program"][0]["title"] = json!("Updated");
+    let saved = save(schedule).await.unwrap();
+
+    assert_eq!(saved.status(), StatusCode::OK);
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&to_bytes(saved.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let revision = saved["revision"].as_str().unwrap();
+    let updated = app.clone().oneshot(conditional()).await.unwrap();
+    assert_eq!(updated.status(), StatusCode::OK);
+    let updated_etag = updated.headers()[header::ETAG].clone();
+
+    assert_ne!(updated_etag, etag);
+
+    manager.config.write().await.playlist.length_sec = Some(120.0);
+
+    let shorter = app.clone().oneshot(conditional()).await.unwrap();
+    let shorter = to_bytes(shorter.into_body(), usize::MAX).await.unwrap();
+    let shorter = std::str::from_utf8(&shorter).unwrap();
+
+    assert!(
+        shorter.contains("stop=\"20260329010200 +0100\""),
+        "{shorter}"
+    );
+    assert_eq!(shorter.matches("<programme ").count(), 1);
+
+    manager.config.write().await.playlist.length_sec = Some(86_400.0);
+
+    let delete = Request::delete(format!("/api/playlist/1/2026-03-29?revision={revision}"))
+        .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+        .body(Body::empty())
+        .unwrap();
+
+    assert_eq!(
+        fixture.app.clone().oneshot(delete).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let empty = app.clone().oneshot(request()).await.unwrap();
+
+    assert_ne!(empty.headers()[header::ETAG], updated_etag);
+
+    let empty = to_bytes(empty.into_body(), usize::MAX).await.unwrap();
+
+    assert!(!std::str::from_utf8(&empty).unwrap().contains("<programme "));
+
+    let excessive = app
+        .oneshot(
+            Request::get("/public/1/epg.xml?days=8")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(excessive.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+#[serial]
+async fn xmltv_publication_is_saved_per_channel_and_revoked_before_cache_lookup() {
+    use axum::http::header;
+    use ffplayout::utils::config::get_config;
+
+    let fixture = security_fixture().await;
+    let admin = access_token(&fixture.state, 2).await;
+    let user = access_token(&fixture.state, 1).await;
+    let save = |token: &str, data| {
+        fixture.app.clone().oneshot(json_request(
+            "PUT",
+            "/api/playout/config/1",
+            Some(token),
+            data,
+        ))
+    };
+    let feed = |id| {
+        fixture.app.clone().oneshot(
+            Request::get(format!("/public/{id}/epg.xml"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let mut config = get_config(&fixture.state.pool, 1).await.unwrap();
+    assert!(!config.playlist.public_epg);
+    config.playlist.database = true;
+    config.processing.mode = ffplayout::utils::config::ProcessMode::Playlist;
+    let saved = save(&admin, json!(config)).await.unwrap();
+    assert_eq!(saved.status(), StatusCode::OK);
+    assert_eq!(feed(1).await.unwrap().status(), StatusCode::NOT_FOUND);
+
+    let mut config = get_config(&fixture.state.pool, 1).await.unwrap();
+    config.playlist.public_epg = true;
+    assert_eq!(
+        save(&user, json!(config)).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = save(&admin, json!(config)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let result: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(result["requires_restart"], false);
+    assert!(
+        get_config(&fixture.state.pool, 1)
+            .await
+            .unwrap()
+            .playlist
+            .public_epg
+    );
+    assert_eq!(feed(2).await.unwrap().status(), StatusCode::NOT_FOUND);
+    let published = feed(1).await.unwrap();
+    assert_eq!(published.status(), StatusCode::OK);
+
+    config.playlist.public_epg = false;
+    let response = save(&admin, json!(config)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let result: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(result["requires_restart"], false);
+    let cached = fixture
+        .app
+        .clone()
+        .oneshot(
+            Request::get("/public/1/epg.xml")
+                .header(header::IF_NONE_MATCH, &published.headers()[header::ETAG])
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cached.status(), StatusCode::NOT_FOUND);
+
+    config.playlist.database = false;
+    config.playlist.public_epg = true;
+    assert_eq!(
+        save(&admin, json!(config)).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert!(
+        !get_config(&fixture.state.pool, 1)
+            .await
+            .unwrap()
+            .playlist
+            .public_epg
+    );
+}

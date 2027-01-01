@@ -201,4 +201,4 @@ a general use case emerges.
 
 ## 7. Later extensions
 
-- [ ] Reuse planned times and editorial metadata for the [XMLTV EPG](epg_todo.md).
+- [x] Reuse planned times and editorial metadata for the [XMLTV EPG](epg_todo.md).

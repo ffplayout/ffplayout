@@ -396,6 +396,8 @@ export default {
         playlistMode: 'Este canal reproduz uma pasta. A programação está disponível no modo lista de reprodução.',
     },
     mediaLibrary: {
+        showMore: 'Mostrar mais',
+        sources: 'Origens',
         category: 'Categoria',
         categories: 'Categorias',
         newCategory: 'Nova categoria',
@@ -894,6 +896,11 @@ export default {
         ingestCustomFilter:
             'Aplique um filtro personalizado ao fluxo de ingestão da mesma forma que na seção de Processamento.',
         playlistHelp: 'Gerenciamento de playlist.',
+        publicEpg: 'Publicar EPG (XMLTV)',
+        publicEpgHelp:
+            'Após salvar, qualquer pessoa poderá acessar a programação com títulos e descrições sem fazer login.',
+        epgUrl: 'URL do EPG',
+        copyEpgUrl: 'Copiar URL do EPG',
         playlistDayStart:
             'A que horas a playlist deve começar; deixe em branco se a playlist sempre começar do início.',
         playlistLength: 'Duração alvo da playlist; quando estiver em branco, o comprimento real não será considerado.',

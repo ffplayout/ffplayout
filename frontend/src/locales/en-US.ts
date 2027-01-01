@@ -394,6 +394,8 @@ export default {
         playlistMode: 'This channel uses folder playback. Schedule editing is available in playlist mode.',
     },
     mediaLibrary: {
+        showMore: 'Show more',
+        sources: 'Sources',
         category: 'Category',
         categories: 'Categories',
         newCategory: 'New category',
@@ -875,6 +877,11 @@ export default {
             'Optional FFmpeg input options. For RTMP, format=live_flv explicitly selects the live FLV demuxer; otherwise FFmpeg detects the format automatically. For SRT MPEG-TS options, set format=mpegts.',
         ingestCustomFilter: 'Apply a custom filter to the Ingest stream in the same way as in the Processing section.',
         playlistHelp: 'Playlist handling.',
+        publicEpg: 'Publish EPG (XMLTV)',
+        publicEpgHelp:
+            'Once saved, anyone can access the schedule, including titles and descriptions, without signing in.',
+        epgUrl: 'EPG URL',
+        copyEpgUrl: 'Copy EPG URL',
         playlistDayStart:
             'At what time the playlist should start; leave it blank if the playlist should always start at the beginning.',
         playlistLength: 'Target length of the playlist; when it is blank, the real length will not be considered.',

@@ -15,7 +15,8 @@ mod series;
 use crate::db::{
     models::media_catalog::{
         CatalogFilters, MediaAttribute, MediaAttributeType, MediaAttributes, MediaEntry,
-        MediaFieldDetail, MediaFileDetail, MediaFileSummary, MediaTypeField, MediaValue,
+        MediaFieldDetail, MediaFileDetail, MediaFileSummary, MediaSource, MediaTypeField,
+        MediaValue,
     },
     storage::{self, Connection, DbRow, Pool, Row, Transaction},
 };
@@ -1076,6 +1077,13 @@ fn catalog_query(
         "s.path"
     };
 
+    if let Some(source) = filters.source_id {
+        if filters.archived {
+            query.push(" AND 0");
+        } else {
+            query.push(" AND f.source_id = ").push_bind(source);
+        }
+    }
     if let Some(category) = filters.category_id {
         query.push(" AND f.category_id = ").push_bind(category);
     }
@@ -1248,6 +1256,42 @@ pub(crate) async fn file_detail(
         attributes,
         entries,
     }))
+}
+
+pub(crate) async fn list_sources(pool: &Pool, channel: i32) -> storage::Result<Vec<MediaSource>> {
+    storage::query(
+        "SELECT s.id, s.name, s.path, COUNT(f.id) AS file_count
+         FROM media_sources s LEFT JOIN media_files f ON f.source_id = s.id AND f.missing_since IS NULL
+         WHERE s.channel_id = ?1 GROUP BY s.id, s.name, s.path ORDER BY s.name COLLATE NOCASE, s.id",
+    )
+    .bind(channel)
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(|row| Ok(MediaSource {
+        id: row.try_get("id")?,
+        name: row.try_get("name")?,
+        path: row.try_get("path")?,
+        file_count: row.try_get("file_count")?,
+    }))
+    .collect()
+}
+
+pub(crate) async fn rename_source(
+    pool: &Pool,
+    channel: i32,
+    id: i64,
+    name: &str,
+) -> storage::Result<bool> {
+    let result =
+        storage::query("UPDATE media_sources SET name = ?1 WHERE channel_id = ?2 AND id = ?3")
+            .bind(name)
+            .bind(channel)
+            .bind(id)
+            .execute(pool)
+            .await?;
+
+    Ok(result.rows_affected() != 0)
 }
 
 pub(crate) async fn list_attributes(pool: &Pool) -> storage::Result<MediaAttributes> {

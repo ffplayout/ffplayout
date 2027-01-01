@@ -104,6 +104,7 @@ fn append_clip(
         media_archive_id: None,
         audio_archive_id: None,
         media_name: None,
+        media_description: None,
         warnings: Vec::new(),
         clip,
     });

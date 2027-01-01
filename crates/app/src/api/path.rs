@@ -98,6 +98,11 @@ pub fn server_routes() -> Router<AppState> {
                 )
                 .route("/schedule/{id}/recent-media", get(schedule_recent_media))
                 .route("/schedule/{id}/preview", post(preview_weekly_template))
+                .route("/file/{id}/catalog-sources", get(catalog_sources))
+                .route(
+                    "/file/{id}/catalog-sources/{source}",
+                    put(update_catalog_source),
+                )
                 .route("/file/{id}/catalog-series/map", post(map_catalog_series))
                 .route(
                     "/file/{id}/catalog/{file}/filename-rules",
@@ -206,6 +211,7 @@ pub fn server_routes() -> Router<AppState> {
         )
         .nest("/data", sse::routes::data_routes())
         .route("/file/{id}/{*filename}", get(get_file))
+        .merge(epg_routes())
         .route("/public/{id}/{public}/{*file_stem}", get(get_public));
 
     routes.merge(crate::moq::routes())

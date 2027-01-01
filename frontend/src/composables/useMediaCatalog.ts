@@ -33,6 +33,13 @@ export interface MediaCategory {
     ui_color: string
 }
 
+export interface MediaSource {
+    id: number
+    name: string
+    path: string
+    file_count: number
+}
+
 export interface MediaSeries {
     id: number
     name: string

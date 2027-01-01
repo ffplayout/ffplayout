@@ -28,6 +28,7 @@ use tokio_util::io::ReaderStream;
 mod catalog_import;
 mod channel;
 mod control;
+mod epg;
 mod file;
 mod global;
 mod graphics;
@@ -49,6 +50,7 @@ pub use catalog_import::{
 };
 pub use channel::*;
 pub use control::*;
+pub(crate) use epg::epg_routes;
 pub use file::*;
 pub use global::*;
 pub use graphics::{graphics_command, graphics_status};
@@ -56,7 +58,7 @@ pub use log::*;
 pub use media_catalog::{
     catalog_attribute_detail, catalog_attribute_type_detail, catalog_attributes,
     catalog_categories, catalog_entries, catalog_excluded_folders, catalog_file_detail,
-    catalog_file_usage, catalog_filename_rules, catalog_files, catalog_series,
+    catalog_file_usage, catalog_filename_rules, catalog_files, catalog_series, catalog_sources,
     create_catalog_attribute, create_catalog_attribute_type, create_catalog_category,
     create_catalog_entry, create_catalog_series, delete_catalog_attribute,
     delete_catalog_attribute_type, delete_catalog_category, delete_catalog_entry,
@@ -64,6 +66,7 @@ pub use media_catalog::{
     update_catalog_attribute, update_catalog_attribute_type, update_catalog_category,
     update_catalog_entry, update_catalog_excluded_folders, update_catalog_file,
     update_catalog_filename_rules, update_catalog_files_attribute, update_catalog_series,
+    update_catalog_source,
 };
 pub use playlist::*;
 pub use playout_config::*;

@@ -158,6 +158,7 @@ CREATE TABLE config_playlist (
     length TEXT NOT NULL DEFAULT '24:00:00',
     infinit INTEGER NOT NULL DEFAULT 0,
     database INTEGER NOT NULL DEFAULT 0,
+    public_epg INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (config_id) REFERENCES config (id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 

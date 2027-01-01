@@ -387,6 +387,8 @@ rejected.
 | `GET` | `/api/file/{id}/catalog-import/{job}?after=0` | SSE stream of file results for the job. |
 | `DELETE` | `/api/file/{id}/catalog-import/{job}` | Requests cancellation of a running job. |
 | `GET` | `/api/file/{id}/catalog?search=&offset=0` | Channel media files, up to 50 at a time. Returns the filtered `total` and `page_size`. Search matches file name, display name, or folder. |
+| `GET` | `/api/file/{id}/catalog-sources` | List sources for the channel with their display names, storage-relative paths, and counts of available files. Use `source_id` to filter catalog results. |
+| `PUT` | `/api/file/{id}/catalog-sources/{source}` | Channel administrators can update the source display `name`. The directory and associated files retain their paths. |
 | `GET` | `/api/file/{id}/catalog/{file}` | File metadata, preview paths, and assigned attributes and entries. `sprite_vtt` is the storage-relative storyboard path when available. `created_at` is the filesystem creation time in Unix milliseconds, with import time as fallback. Older entries may have a null date until reimported. |
 | `PUT` | `/api/file/{id}/catalog/{file}` | Update `name` and `description`, with optional `attributes` keyed by field ID, `entries` keyed by type ID, and an `episode_assignment` with `series_id`, `season`, and `episode`. Use `category_assignment: {"category_id": 12}` to assign a category, or `null` inside the object to clear it. All changes are saved together. |
 | `GET` | `/api/file/{id}/catalog/{file}/usage` | Returns database playlist references, their offset from broadcast start, whether the file supplies external audio and whether it appears in airing history. |
@@ -571,3 +573,33 @@ http://127.0.0.1:8787/public/1/live/master.m3u8
 
 Use nginx or another web server for production HLS delivery. The built-in route
 is appropriate for previewing and simple deployments.
+
+## XMLTV programme guide
+
+Channel and global admins can enable **Publish EPG (XMLTV)** in **Settings →
+General → Playlist** for a channel using database playlists in playlist mode.
+The setting defaults to off. Save to apply changes immediately without restarting
+playout or the service. The settings page shows the feed URL and a copy button.
+
+`GET /public/1/epg.xml` returns the planned schedule for channel 1 without
+authentication when `playlist.public_epg` is enabled. Disabled channels, folder
+mode and JSON playlists return 404. Saving folder mode or JSON storage clears
+the opt-in. The default window begins on the current broadcast day and covers
+three days.
+Use `?from=2027-01-01&days=7` to choose a start date and a window from one to
+seven broadcast days. Dates follow the channel's timezone and broadcast day
+start. A shorter configured target length limits each daily guide. Infinite
+playlists repeat until a replacement day or the end of the window. The stable
+XMLTV channel ID is `ffplayout-1`.
+
+Titles come from the playlist or media catalog. Untitled local clips use the
+filename stem, and untitled remote clips use “Programme”. Catalog descriptions
+are optional. Keep these fields suitable for public display. Titles and descriptions
+that look like paths or URLs are skipped. Advertising is exported as
+“Advertisement” for the scheduled duration. Live takeovers, manual navigation,
+missing media, filler, runtime timing corrections and later edits can change
+what actually airs.
+
+Successful playlist writes invalidate cached feeds. Other catalog metadata
+changes can take up to 30 seconds to appear. Clients can send `If-None-Match`
+with the last returned ETag. Feeds above 2 MiB require a smaller window.

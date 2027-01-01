@@ -13,9 +13,13 @@ const channel = useMediaChannel()
 const tabs = [
     { name: 'media', icon: 'bi-folder2-open', label: 'mediaLibrary.browser', detail: 'media-filename-rules' },
     { name: 'media-catalog', icon: 'bi-collection-play', label: 'mediaLibrary.catalog', detail: 'media-file' },
+    { name: 'media-series', icon: 'bi-collection', label: 'mediaLibrary.series' },
+    { name: 'media-sources', icon: 'bi-folder', label: 'mediaLibrary.sources' },
     { name: 'media-attributes', icon: 'bi-tags', label: 'mediaLibrary.attributes', detail: 'media-attribute' },
 ] as const
-const activeTab = computed(() => tabs.find((tab) => tab.name === route.name || tab.detail === route.name)?.name)
+const activeTab = computed(
+    () => tabs.find((tab) => tab.name === route.name || ('detail' in tab && tab.detail === route.name))?.name,
+)
 
 useHead({ title: computed(() => t('button.media')) })
 </script>

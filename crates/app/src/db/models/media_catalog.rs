@@ -42,6 +42,7 @@ pub struct CatalogFilters {
     pub offset: i64,
     pub search: String,
     pub series_id: Option<i64>,
+    pub source_id: Option<i64>,
     pub category_id: Option<i64>,
     pub folder: Option<String>,
     pub entry_id: Option<i64>,
@@ -67,6 +68,14 @@ pub struct MediaCategory {
     pub id: i64,
     #[serde(flatten)]
     pub details: MediaCategoryEdit,
+}
+
+#[derive(Serialize)]
+pub struct MediaSource {
+    pub id: i64,
+    pub name: String,
+    pub path: String,
+    pub file_count: i64,
 }
 
 #[derive(Serialize)]

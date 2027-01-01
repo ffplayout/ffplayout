@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { authFetch } from '@/composables/authFetch'
-import type { AttributeField, MediaSeries } from '@/composables/useMediaCatalog'
+import { useMediaDraftGuard, type AttributeField, type MediaSeries } from '@/composables/useMediaCatalog'
 
 const props = defineProps<{ channel: number; series: MediaSeries[]; fields?: AttributeField[] }>()
 const emit = defineEmits<{ refresh: [] }>()
 const { t } = useI18n()
 const selected = ref(0)
+const details = ref<HTMLDetailsElement>()
 const name = ref('')
 const description = ref('')
 const busy = ref(false)
@@ -16,7 +17,32 @@ const error = ref('')
 const mappingField = ref<number>()
 const mapping = ref<{ assigned: number; ambiguous: number[] }>()
 
-function choose(id: number) {
+const dirty = computed(() => {
+    const current = props.series.find((item) => item.id === selected.value)
+    return name.value !== (current?.name ?? '') || description.value !== (current?.description ?? '')
+})
+useMediaDraftGuard(dirty)
+
+defineExpose({ choose, busy })
+
+function choose(id: number, select?: HTMLSelectElement) {
+    if (busy.value) return
+    if (selected.value !== id) {
+        if (dirty.value && !window.confirm(t('mediaLibrary.discardChanges'))) {
+            if (select) select.value = String(selected.value)
+            return
+        }
+        resetEditor(id)
+    }
+    if (id && details.value && !select) {
+        details.value.open = true
+        details.value.scrollIntoView({ block: 'nearest' })
+        details.value.querySelector('input')?.focus({ preventScroll: true })
+    }
+}
+
+function resetEditor(id: number) {
+    error.value = ''
     const series = props.series.find((item) => item.id === id)
     selected.value = id
     name.value = series?.name ?? ''
@@ -75,7 +101,7 @@ async function save(remove = false) {
                   }),
         })
         if (props.channel === channel) {
-            choose(0)
+            resetEditor(0)
             emit('refresh')
         }
     } catch (reason) {
@@ -87,7 +113,7 @@ async function save(remove = false) {
 </script>
 
 <template>
-    <details class="media-panel mb-4 p-3">
+    <details ref="details" class="media-panel mb-4 p-3">
         <summary class="cursor-pointer font-medium">{{ t('mediaLibrary.series') }}</summary>
         <form class="mt-3" @submit.prevent="save()">
             <fieldset :disabled="busy" class="grid gap-2 sm:grid-cols-2">
@@ -95,7 +121,9 @@ async function save(remove = false) {
                     class="select select-sm w-full"
                     :aria-label="t('mediaLibrary.series')"
                     :value="selected"
-                    @change="choose(Number(($event.target as HTMLSelectElement).value))"
+                    @change="
+                        choose(Number(($event.target as HTMLSelectElement).value), $event.target as HTMLSelectElement)
+                    "
                 >
                     <option :value="0">{{ t('mediaLibrary.addEntry') }}</option>
                     <option v-for="item in series" :key="item.id" :value="item.id">{{ item.name }}</option>

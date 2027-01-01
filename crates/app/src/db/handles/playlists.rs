@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use jiff::{Timestamp, civil::Date};
@@ -19,6 +20,9 @@ use crate::{
         host_config::{PlaylistPermissions, playlist_io_error, require},
     },
 };
+
+// A committed playlist mutation invalidates any rendered public schedule.
+pub(crate) static EPG_REVISION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(crate) struct Schedule {
@@ -54,6 +58,8 @@ pub(crate) struct ScheduledClip {
     pub audio_archive_id: Option<i64>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub media_name: Option<String>,
+    #[serde(skip)]
+    pub(crate) media_description: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<ClipWarning>,
     #[serde(flatten)]
@@ -108,6 +114,7 @@ impl FromRow for ScheduledClip {
             media_archive_id: row.try_get("media_archive_id")?,
             audio_archive_id: row.try_get("audio_archive_id")?,
             media_name: row.try_get("media_name")?,
+            media_description: row.try_get("media_description")?,
             warnings,
             clip,
         })
@@ -124,6 +131,7 @@ impl From<Media> for ScheduledClip {
             media_archive_id: None,
             audio_archive_id: None,
             media_name: None,
+            media_description: None,
             warnings: Vec::new(),
             clip,
         }
@@ -230,6 +238,23 @@ pub(crate) async fn load(
     channel: i32,
     date: &str,
 ) -> Result<Option<Schedule>, ServiceError> {
+    load_day(pool, channel, date, false).await
+}
+
+pub(crate) async fn load_for_epg(
+    pool: &Pool,
+    channel: i32,
+    date: &str,
+) -> Result<Option<Schedule>, ServiceError> {
+    load_day(pool, channel, date, true).await
+}
+
+async fn load_day(
+    pool: &Pool,
+    channel: i32,
+    date: &str,
+    include_descriptions: bool,
+) -> Result<Option<Schedule>, ServiceError> {
     validate_date(date)?;
     let mut tx = pool.begin().await?;
     let header: Option<(i64, String, String)> = storage::query_as(
@@ -256,6 +281,7 @@ pub(crate) async fn load(
     let program = storage::query_as(
         "SELECT i.id, i.block_id, i.media_file_id, i.audio_file_id, i.media_archive_id, i.audio_archive_id, i.clip,
                 COALESCE(CASE WHEN vs.id IS NOT NULL THEN v.name END, va.name) AS media_name,
+                CASE WHEN ?2 THEN COALESCE(CASE WHEN vs.id IS NOT NULL THEN v.description END, va.description) END AS media_description,
                 CASE WHEN COALESCE(vs.path, va.path) = '.' THEN COALESCE(v.filename, va.filename)
                      ELSE COALESCE(vs.path, va.path) || '/' || COALESCE(v.filename, va.filename) END AS video_path,
                 CASE WHEN COALESCE(aus.path, aa.path) = '.' THEN COALESCE(a.filename, aa.filename)
@@ -275,6 +301,7 @@ pub(crate) async fn load(
          WHERE i.playlist_id = ?1 ORDER BY i.position",
     )
     .bind(id)
+    .bind(include_descriptions)
     .fetch_all(&mut *tx)
     .await?;
 
@@ -887,6 +914,7 @@ async fn persist(
     }
 
     tx.commit().await?;
+    EPG_REVISION.fetch_add(1, Ordering::Release);
 
     Ok(revision)
 }
@@ -912,6 +940,7 @@ pub(crate) async fn delete(
     if result.rows_affected() != 1 {
         return Err(conflict());
     }
+    EPG_REVISION.fetch_add(1, Ordering::Release);
 
     Ok(())
 }

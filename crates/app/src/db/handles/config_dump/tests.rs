@@ -193,6 +193,15 @@ async fn restores_media_catalog_with_metadata_and_custom_attributes() {
     incomplete.tables.get_mut("config_playlist").unwrap()[0].remove("database");
     assert!(restore(&bad_target, incomplete).await.is_err());
 
+    let mut before_epg = dump.clone();
+    before_epg.tables.get_mut("config_playlist").unwrap()[0].remove("public_epg");
+    let private = pool().await;
+    restore(&private, before_epg).await.unwrap();
+    assert_eq!(
+        export(&private).await.unwrap().tables["config_playlist"][0]["public_epg"],
+        0
+    );
+
     let mut previous = dump.clone();
     previous.tables.remove("media_archive");
     let previous_target = pool().await;

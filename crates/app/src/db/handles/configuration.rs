@@ -115,6 +115,7 @@ pub async fn select_configuration(
         playlist.length AS playlist_length,
         playlist.infinit AS playlist_infinit,
         playlist.database AS playlist_database,
+        playlist.public_epg AS playlist_public_epg,
         storage.filler AS storage_filler,
         storage.extensions AS storage_extensions,
         storage.shuffle AS storage_shuffle,
@@ -362,13 +363,14 @@ pub async fn update_configuration_on(
     }
 
     storage::query(
-        "UPDATE config_playlist SET day_start = ?2, length = ?3, infinit = ?4, database = ?5 WHERE config_id = ?1",
+        "UPDATE config_playlist SET day_start = ?2, length = ?3, infinit = ?4, database = ?5, public_epg = ?6 WHERE config_id = ?1",
     )
     .bind(id)
     .bind(config.playlist.day_start)
     .bind(config.playlist.length)
     .bind(config.playlist.infinit)
     .bind(config.playlist.database)
+    .bind(config.playlist.public_epg)
     .execute(&mut *connection)
     .await?;
     storage::query(

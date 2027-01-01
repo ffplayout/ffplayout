@@ -74,6 +74,18 @@ const router = createRouter({
                     component: () => import('@/components/media/MediaFile.vue'),
                 },
                 {
+                    path: 'series',
+                    name: 'media-series',
+                    component: () => import('@/components/media/CatalogGroups.vue'),
+                    props: { kind: 'series' },
+                },
+                {
+                    path: 'sources',
+                    name: 'media-sources',
+                    component: () => import('@/components/media/CatalogGroups.vue'),
+                    props: { kind: 'sources' },
+                },
+                {
                     path: 'attributes',
                     name: 'media-attributes',
                     component: () => import('@/components/media/MediaAttributes.vue'),

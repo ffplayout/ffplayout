@@ -547,6 +547,7 @@ pub struct Configuration {
     pub playlist_length: String,
     pub playlist_infinit: bool,
     pub playlist_database: bool,
+    pub playlist_public_epg: bool,
 
     pub storage_filler: String,
     pub storage_extensions: String,
@@ -632,6 +633,7 @@ impl storage::FromRow for Configuration {
             playlist_length: row.try_get("playlist_length")?,
             playlist_infinit: row.try_get("playlist_infinit")?,
             playlist_database: row.try_get("playlist_database")?,
+            playlist_public_epg: row.try_get("playlist_public_epg")?,
             storage_filler: row.try_get("storage_filler")?,
             storage_extensions: row.try_get("storage_extensions")?,
             storage_shuffle: row.try_get("storage_shuffle")?,
@@ -719,6 +721,7 @@ impl Configuration {
             playlist_length: config.playlist.length,
             playlist_infinit: config.playlist.infinit,
             playlist_database: config.playlist.database,
+            playlist_public_epg: config.playlist.public_epg,
             storage_filler: config.storage.filler,
             storage_extensions: config.storage.extensions.join(";"),
             storage_shuffle: config.storage.shuffle,

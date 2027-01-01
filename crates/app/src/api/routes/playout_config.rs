@@ -239,7 +239,7 @@ fn recording_encoder_key(config: &PlayoutConfig, id: Option<i32>) -> Option<Stri
     )
 }
 
-fn changes_only_moq_canvas(current: &PlayoutConfig, updated: &PlayoutConfig) -> bool {
+fn changes_only_presentation_settings(current: &PlayoutConfig, updated: &PlayoutConfig) -> bool {
     let (Ok(mut current), Ok(mut updated)) =
         (serde_json::to_value(current), serde_json::to_value(updated))
     else {
@@ -251,6 +251,10 @@ fn changes_only_moq_canvas(current: &PlayoutConfig, updated: &PlayoutConfig) -> 
     }
 
     for config in [&mut current, &mut updated] {
+        if let Some(playlist) = config["playlist"].as_object_mut() {
+            playlist.remove("public_epg");
+        }
+
         if let Some(options) = config["output"]["muxer_options"].as_object_mut() {
             options.remove(MOQ_CANVAS_2D);
         }
@@ -329,6 +333,10 @@ fn requires_playout_restart(current: &PlayoutConfig, updated: &PlayoutConfig) ->
         config.remove("mail");
         config.remove("notification");
         config.remove("ingest");
+        if let Some(playlist) = config.get_mut("playlist").and_then(Value::as_object_mut) {
+            playlist.remove("public_epg");
+        }
+
         if let Some(logging) = config
             .get_mut("logging")
             .and_then(serde_json::Value::as_object_mut)
@@ -594,6 +602,9 @@ pub async fn update_playout_config(
         let mut scoped = config.clone();
         scoped.processing.graphics_cache_mib = data.processing.graphics_cache_mib;
         data = scoped;
+    }
+    if !data.uses_database_playlist() {
+        data.playlist.public_epg = false;
     }
     if !user.is_global_admin() {
         // Host paths are a global administrator's decision, as for the channel
@@ -935,7 +946,7 @@ pub async fn update_playout_config(
             Some(ConfigUpdateScope::Logo | ConfigUpdateScope::GraphicsCache)
         )
         && running_config.is_some()
-        && !changes_only_moq_canvas(&config, &new_config)
+        && !changes_only_presentation_settings(&config, &new_config)
     {
         if !requires_restart && manager.output_status.supports_live_updates() {
             crate::player::output::update_outputs(&manager, &new_config)?;
@@ -1461,8 +1472,26 @@ mod tests {
     }
 
     #[test]
-    fn only_a_canvas_change_skips_output_reconciliation() {
-        use super::{MOQ_CANVAS_2D, changes_only_moq_canvas};
+    fn epg_publication_leaves_playout_and_outputs_untouched() {
+        let mut current = PlayoutConfig::default();
+        current.playlist.database = true;
+        let mut updated = current.clone();
+        updated.playlist.public_epg = true;
+
+        assert!(!requires_playout_restart(&current, &updated));
+        assert!(super::changes_only_presentation_settings(
+            &current, &updated
+        ));
+        updated.playlist.database = false;
+        assert!(requires_playout_restart(&current, &updated));
+        assert!(!super::changes_only_presentation_settings(
+            &current, &updated
+        ));
+    }
+
+    #[test]
+    fn canvas_change_skips_output_reconciliation() {
+        use super::{MOQ_CANVAS_2D, changes_only_presentation_settings};
 
         let mut current = PlayoutConfig::default();
 
@@ -1470,19 +1499,19 @@ mod tests {
 
         let mut updated = current.clone();
 
-        assert!(!changes_only_moq_canvas(&current, &updated));
+        assert!(!changes_only_presentation_settings(&current, &updated));
 
         updated
             .output
             .muxer_options
             .insert(MOQ_CANVAS_2D.into(), "1".into());
 
-        assert!(changes_only_moq_canvas(&current, &updated));
-        assert!(changes_only_moq_canvas(&updated, &current));
+        assert!(changes_only_presentation_settings(&current, &updated));
+        assert!(changes_only_presentation_settings(&updated, &current));
 
         updated.output.audio_bitrate += 16;
 
-        assert!(!changes_only_moq_canvas(&current, &updated));
+        assert!(!changes_only_presentation_settings(&current, &updated));
 
         let mut moq = current.output.clone();
 
@@ -1494,11 +1523,11 @@ mod tests {
             .muxer_options
             .insert(MOQ_CANVAS_2D.into(), "1".into());
 
-        assert!(changes_only_moq_canvas(&current, &updated));
+        assert!(changes_only_presentation_settings(&current, &updated));
 
         updated.outputs[0].enabled = !current.outputs[0].enabled;
 
-        assert!(!changes_only_moq_canvas(&current, &updated));
+        assert!(!changes_only_presentation_settings(&current, &updated));
     }
 
     #[test]
